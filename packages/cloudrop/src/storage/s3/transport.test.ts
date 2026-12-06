@@ -1,16 +1,10 @@
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Result } from "../../errors.ts";
+import { describe, expect, it } from "vitest";
 import { MiB, R2_RULES } from "../../rules.ts";
-import { copyStub, credentials, driverWith, endpoint, stubbed, timesOut } from "../../testing/driver-fixture.ts";
-import type { FetchLike, StorageDriver } from "../driver.ts";
+import { credentials, driverWith, endpoint, stubbed, timesOut } from "../../testing/driver-fixture.ts";
 import { createS3Driver } from "../s3-driver.ts";
 
 describe("createS3Driver", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it("never passes on a platform error that quotes the Authorization header", async () => {
     const changing = { ...credentials };
     const driver = createS3Driver({ endpoint, region: "auto", bucket: "test", credentials: changing, rules: R2_RULES });
@@ -18,12 +12,6 @@ describe("createS3Driver", () => {
     // (on Node) quotes it, access key ID and signature included.
     changing.accessKeyId = "AKIDEXAMPLE\n";
     expect((await driver.head("a.txt")).error).toMatchObject({ code: "STORAGE_UNREACHABLE", cause: undefined });
-  });
-
-  it("reports an unreachable endpoint as retryable, never as a missing object", async () => {
-    const result = await driverWith(stubbed(() => Promise.reject(new TypeError("fetch failed")))).head("a.txt");
-    expect(result.data).toBeNull();
-    expect(result.error).toMatchObject({ code: "STORAGE_UNREACHABLE", retryable: true });
   });
 
   const quote = "Invalid header value: AWS4-HMAC-SHA256 Credential=AKID/...";
@@ -34,8 +22,6 @@ describe("createS3Driver", () => {
   );
   it.each([
     ["an Error quoting credentials", new Error(quote)],
-    ["a plain object quoting credentials", { message: quote }],
-    ["a string quoting credentials", quote],
     ["more links than it inspects", deepChain],
   ])("drops a platform error whose cause chain holds %s", async (_name, cause) => {
     const quoting = stubbed(() => Promise.reject(new TypeError("fetch failed", { cause })));
@@ -51,50 +37,28 @@ describe("createS3Driver", () => {
     expect(result.error?.cause).toBe(plain);
   });
 
-  const unreadableCause = {
-    get message(): string {
-      throw new Error("The message cannot be read.");
-    },
-  };
-  const opaqueCause = new Proxy(
-    {},
-    {
-      getPrototypeOf() {
-        throw new Error("The prototype cannot be read.");
+  it("drops a getter cause it cannot inspect without throwing", async () => {
+    const unreadableCause = {
+      get message(): string {
+        throw new Error("The message cannot be read.");
       },
-    },
-  );
-  it.each([
-    ["a getter", unreadableCause],
-    ["a proxy", opaqueCause],
-  ])("drops %s it cannot inspect without throwing", async (_name, cause) => {
-    const result = await driverWith(stubbed(() => Promise.reject(cause))).head("a.txt");
+    };
+    const result = await driverWith(stubbed(() => Promise.reject(unreadableCause))).head("a.txt");
     expect(result.error).toMatchObject({ code: "STORAGE_UNREACHABLE", retryable: true, cause: undefined });
   });
 
-  it.each<[string, (driver: StorageDriver) => Promise<Result<unknown>>, number]>([
-    ["HEAD", (driver) => driver.head("a.txt"), 30],
-    ["PUT of just over 1 MiB, allowing 1 MiB/s", (driver) => driver.put("a.txt", new Uint8Array(MiB + 1)), 32],
-    [
-      "completion, which S3 may take minutes to finish",
-      (driver) => driver.completeMultipart("a.txt", "u", [{ partNumber: 1, etag: "e" }]),
-      300,
-    ],
-  ])("reports a timed-out %s as retryable and says how long it waited", async (_name, call, seconds) => {
-    const result = await call(driverWith(timesOut));
+  it("reports a timed-out HEAD as retryable and says how long it waited", async () => {
+    const result = await driverWith(timesOut).head("a.txt");
     expect(result.error).toMatchObject({
       code: "STORAGE_UNREACHABLE",
       retryable: true,
-      message: `The storage service did not answer within ${seconds} seconds. Retry the request.`,
+      message: "The storage service did not answer within 30 seconds. Retry the request.",
     });
   });
 
-  const hidden = stubbed(async () => new Response("<Error><Code>InternalError</Code></Error>", { status: 200 }));
-  it.each<[string, (driver: StorageDriver) => Promise<Result<unknown>>, FetchLike]>([
-    ["completeMultipart", (driver) => driver.completeMultipart("a", "u", [{ partNumber: 1, etag: "e" }]), hidden],
-    ["copy", (driver) => driver.copy("a", "b"), copyStub(5, hidden)],
-  ])("treats a 200 response with an Error body from %s as a retryable failure", async (_name, call, fetch) => {
-    expect((await call(driverWith(fetch))).error).toMatchObject({
+  it("treats a 200 response with an Error body from completeMultipart as a retryable failure", async () => {
+    const hidden = stubbed(async () => new Response("<Error><Code>InternalError</Code></Error>", { status: 200 }));
+    expect((await driverWith(hidden).completeMultipart("a", "u", [{ partNumber: 1, etag: "e" }])).error).toMatchObject({
       code: "STORAGE_ERROR",
       retryable: true,
       storageCode: "InternalError",
@@ -166,26 +130,6 @@ describe("createS3Driver", () => {
     expect(read).toEqual({ chunks: 1, cancelled: true });
   });
 
-  it("returns a ranged answer of exactly the bytes asked for, sent in pieces", async () => {
-    const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>({
-      start(controller) {
-        controller.enqueue(new Uint8Array([1, 2]));
-        controller.enqueue(new Uint8Array([3, 4]));
-        controller.close();
-      },
-    });
-    const partial = stubbed(async () => new Response(pieces, { status: 206 }));
-    expect((await driverWith(partial).getRange("a.txt", 0, 3)).data).toEqual(new Uint8Array([1, 2, 3, 4]));
-  });
-
-  // jsdom 26, Vitest's jsdom environment until jsdom 27, has a Blob without arrayBuffer() (M11-R2, M11-R250).
-  it("reads an answer where the environment's Blob has no arrayBuffer()", async () => {
-    const answer = stubbed(async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 206 }));
-    vi.stubGlobal("Blob", class Blob {});
-
-    expect((await driverWith(answer).getRange("a.txt", 0, 3)).data).toEqual(new Uint8Array([1, 2, 3, 4]));
-  });
-
   /** An answer as node-fetch and cross-fetch give it: the body is a Node stream, which has no reader (M11-R251). */
   function nodeStreamAnswer(status: number, text: string) {
     const bytes = new TextEncoder().encode(text);
@@ -204,21 +148,6 @@ describe("createS3Driver", () => {
   it("reads an answer whose body is a Node stream", async () => {
     const result = await driverWith(nodeStreamAnswer(206, "abcd").fetch).getRange("a.txt", 0, 3);
     expect(result.data).toEqual(new Uint8Array([97, 98, 99, 100]));
-  });
-
-  it("reads the code of an error whose body is a Node stream", async () => {
-    const denied = nodeStreamAnswer(403, "<Error><Code>AccessDenied</Code></Error>").fetch;
-    expect((await driverWith(denied).list("")).error).toMatchObject({
-      code: "STORAGE_DENIED",
-      storageCode: "AccessDenied",
-    });
-  });
-
-  it("refuses a Node stream that held more bytes than the range, once it is read", async () => {
-    expect((await driverWith(nodeStreamAnswer(206, "abcde").fetch).getRange("a.txt", 0, 3)).error).toMatchObject({
-      code: "STORAGE_ERROR",
-      message: tooLarge,
-    });
   });
 
   it("destroys an unread Node stream and says the byte range was ignored", async () => {

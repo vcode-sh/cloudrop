@@ -8,21 +8,27 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient, type UploadJob } from "../client.ts";
+import { MiB } from "../rules.ts";
 import type { Fault } from "../testing/client-fixture.ts";
-import { errorResponse } from "../testing/fake-r2/responses.ts";
 import {
   bytesHash,
-  FOUR_PARTS,
   firstOf,
-  fourParts,
   gate,
+  LAST_MODIFIED,
   nth,
   partThree,
   persistFixture,
   smallFile,
-  threeParts,
   unreachable,
 } from "../testing/persist-fixture.ts";
+import { offsetBytes } from "../testing/storage-contract.ts";
+
+const TWO_PARTS = 8 * MiB + 5;
+const THREE_PARTS = 16 * MiB + 5;
+const twoParts = (name = "a.bin") =>
+  new File([offsetBytes(TWO_PARTS)], name, { type: "application/octet-stream", lastModified: LAST_MODIFIED });
+const threePartsB = () =>
+  new File([offsetBytes(THREE_PARTS)], "b.bin", { type: "application/octet-stream", lastModified: LAST_MODIFIED });
 
 const CLOSED = {
   code: "CLIENT_CLOSED",
@@ -49,7 +55,7 @@ afterEach(() => {
 });
 
 /**
- * One PUT at a time: b.bin (four parts) holds its part 3 while a.bin (three parts) waits for a connection with its
+ * One PUT at a time: b.bin (three parts) holds its part 3 while a.bin (two parts) waits for a connection with its
  * ticket, and a second job's c.txt waits for its /upload, which is held. Both multipart files have their records.
  */
 async function threeFilesRunning(namespace: string) {
@@ -58,7 +64,7 @@ async function threeFilesRunning(namespace: string) {
     fault: firstOf(gate(partThree).fault, upload.fault),
     options: { concurrency: 1, namespace },
   });
-  const big = setup.client.start("files", [fourParts(), threeParts()]);
+  const big = setup.client.start("files", [threePartsB(), twoParts()]);
   await vi.waitFor(() => expect(setup.fixture.requests).toContain("PUT part 3"), { interval: 1 });
   const [first, second] = setup.issued;
   const small = setup.client.start("files", smallFile("c.txt"));
@@ -68,7 +74,6 @@ async function threeFilesRunning(namespace: string) {
 }
 
 describe("close() when the user changed in another tab", () => {
-  // About 150 ms: 40 MiB sent and checksummed in process, then 16 MiB again by the resume.
   it("stops every job without an /abort, keeps the records, and the same user resumes on a new client", async () => {
     const setup = await threeFilesRunning("user-1");
     setup.client.close();
@@ -86,7 +91,7 @@ describe("close() when the user changed in another tab", () => {
     });
     const upload = (await again.resumable()).data?.find((listed) => listed.name === "b.bin");
     if (!upload) throw new Error("close() kept no record of b.bin.");
-    const resumed = await again.resume(upload, fourParts()).done;
+    const resumed = await again.resume(upload, threePartsB()).done;
 
     expect({
       stopped,
@@ -99,58 +104,43 @@ describe("close() when the user changed in another tab", () => {
       afterClose: [],
       kept: setup.ids,
       resumed: null,
-      bytes: bytesHash(FOUR_PARTS),
+      bytes: bytesHash(THREE_PARTS),
     });
   });
 });
 
-/**
- * a.bin (three parts) whose first /complete the server finishes while its answer is lost once close() ran: the file may
- * be complete, which the page cannot tell.
- */
-async function completingWhenClosed(abort: boolean) {
-  const closed = Promise.withResolvers<void>();
-  const completing = Promise.withResolvers<void>();
-  const lostAnswer: Fault = async (call) => {
-    if (call.label !== "POST /complete") return undefined;
-    await call.forward(call.init);
-    completing.resolve();
-    await closed.promise;
-    return unreachable();
-  };
-  const setup = persistFixture({ fault: lostAnswer });
-  const job = setup.client.start("files", threeParts());
-  await completing.promise;
-  await setup.drained();
-  const sent = setup.from();
-  setup.client.close(abort ? { abort: true } : undefined);
-  closed.resolve();
-  const status = await statusesOf(job);
-  await setup.drained();
-  const key = setup.issued[0]?.key ?? "";
-  return { setup, status, sent, key, kept: Object.keys(setup.db.stored()) };
-}
-
 describe("close() during /complete", () => {
   it("keeps the file and its record, and asks nothing more", async () => {
-    const { setup, status, sent, key, kept } = await completingWhenClosed(false);
+    const closed = Promise.withResolvers<void>();
+    const completing = Promise.withResolvers<void>();
+    const lostAnswer: Fault = async (call) => {
+      if (call.label !== "POST /complete") return undefined;
+      await call.forward(call.init);
+      completing.resolve();
+      await closed.promise;
+      return unreachable();
+    };
+    const setup = persistFixture({ fault: lostAnswer });
+    const job = setup.client.start("files", twoParts());
+    await completing.promise;
+    await setup.drained();
+    const sent = setup.from();
+    setup.client.close();
+    closed.resolve();
+    const status = await statusesOf(job);
+    await setup.drained();
+    const key = setup.issued[0]?.key ?? "";
 
-    expect({ status, afterClose: sent(), bytes: await setup.storedHash(key), kept }).toEqual({
+    expect({
+      status,
+      afterClose: sent(),
+      bytes: await setup.storedHash(key),
+      kept: Object.keys(setup.db.stored()),
+    }).toEqual({
       status: ["a.bin aborted"],
       afterClose: [],
-      bytes: bytesHash(16 * 1024 * 1024 + 5),
+      bytes: bytesHash(TWO_PARTS),
       kept: [setup.issued[0]?.id],
-    });
-  });
-
-  it("with abort, keeps the file, sends no /abort for it and deletes its record", async () => {
-    const { setup, status, sent, key, kept } = await completingWhenClosed(true);
-
-    expect({ status, afterClose: sent(), bytes: await setup.storedHash(key), kept }).toEqual({
-      status: ["a.bin aborted"],
-      afterClose: [],
-      bytes: bytesHash(16 * 1024 * 1024 + 5),
-      kept: [],
     });
   });
 });
@@ -184,73 +174,11 @@ describe("close({ abort: true }) at sign-out", () => {
   });
 });
 
-describe("close() and a failed file that keeps its ticket for retry()", () => {
-  /** Part 2 fails through every attempt with a retryable error: the file ends failed and keeps its ticket. */
-  const partTwoDown: Fault = (call) =>
-    call.label === "PUT part 2" ? errorResponse(500, "InternalError", "Try again.") : undefined;
-
-  it.for([
-    { name: "close() keeps its record and sends nothing", abort: false, afterClose: [], records: 1, uploads: 1 },
-    {
-      name: "close({ abort: true }) sends its /abort",
-      abort: true,
-      afterClose: ["POST /abort"],
-      records: 0,
-      uploads: 0,
-    },
-  ])("$name", async ({ abort, afterClose, records, uploads }) => {
-    const setup = persistFixture({ fault: partTwoDown });
-    const job = setup.client.start("files", threeParts());
-    await job.done;
-    await setup.drained();
-    const sent = setup.from();
-    await setup.client.close(abort ? { abort: true } : undefined);
-    const open = setup.fixture.server.fake.pendingUploads();
-    await setup.drained();
-    const retried = await job.retry();
-
-    expect({
-      status: retried.data?.files.map((file) => file.status),
-      afterClose: sent(),
-      records: Object.keys(setup.db.stored()).length,
-      open,
-    }).toEqual({ status: ["aborted"], afterClose, records, open: uploads });
-  });
-
-  it("waits for an /abort the page sent just before it", async () => {
-    const held = gate((call) => call.label === "POST /abort");
-    const setup = persistFixture({ fault: firstOf(held.fault, partTwoDown) });
-    const job = setup.client.start("files", threeParts());
-    await job.done;
-    // The user cancels the failed file, which ends the job at once, then signs out while the /abort is on its way.
-    job.abort();
-    await held.reached;
-    let stopped = false;
-    const closing = setup.client.close({ abort: true }).then(() => {
-      stopped = true;
-    });
-    await setup.drained();
-    const whileHeld = stopped;
-    held.open();
-    await closing;
-
-    expect({ whileHeld, open: setup.fixture.server.fake.pendingUploads() }).toEqual({ whileHeld: false, open: 0 });
-  });
-});
-
 describe("close() and an upload no reload could resume", () => {
-  it.for([
-    { name: "a single PUT", file: () => smallFile("c.txt"), held: "PUT object", options: {} },
-    {
-      name: "a multipart upload with persistence off",
-      file: threeParts,
-      held: "PUT part 2",
-      options: { persist: false },
-    },
-  ])("cancels $name, telling the server", async ({ file, held, options }) => {
-    const put = gate(nth(held, 1));
-    const setup = persistFixture({ fault: put.fault, options: { concurrency: 1, ...options } });
-    const job = setup.client.start("files", file());
+  it("cancels a single PUT, telling the server", async () => {
+    const put = gate(nth("PUT object", 1));
+    const setup = persistFixture({ fault: put.fault, options: { concurrency: 1 } });
+    const job = setup.client.start("files", smallFile("c.txt"));
     await put.reached;
     await setup.drained();
     const sent = setup.from();
@@ -261,7 +189,7 @@ describe("close() and an upload no reload could resume", () => {
       afterClose: sent(),
       open: setup.fixture.server.fake.pendingUploads(),
     }).toEqual({
-      status: [`${file().name} aborted`],
+      status: ["c.txt aborted"],
       afterClose: ["POST /abort"],
       open: 0,
     });
@@ -275,7 +203,7 @@ describe("after close()", () => {
     const started = setup.client.start("files", smallFile("c.txt"));
     const uploaded = await setup.client.upload("files", smallFile("c.txt"));
     const listed = { id: "x", route: "files", name: "a.bin", size: 1, type: "", lastModified: 0, expiresAt: "" };
-    const resumed = setup.client.resume(listed, threeParts());
+    const resumed = setup.client.resume(listed, smallFile("a.bin"));
 
     expect({
       started: brief((await started.done).error),

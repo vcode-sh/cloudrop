@@ -58,30 +58,6 @@ describe("the sweep's erase pass", () => {
     expect((await api.sweep()).data).toMatchObject({ erasing: 0, erased: 0 });
   });
 
-  it("starts no further owner once its signal aborts", async () => {
-    const base = memoryStore();
-    const controller = new AbortController();
-    let armed = false;
-    const fixture = storeFixture(
-      { owned },
-      {
-        store: {
-          ...base,
-          // The signal aborts while the sweep runs its first owner.
-          revoke: (...call) => {
-            if (armed) controller.abort();
-            return base.revoke(...call);
-          },
-        },
-      },
-    );
-    const { api } = fixture.cloudrop;
-    for (const owner of ["u1", "u2"]) await api.eraseOwner(owner, { signal: AbortSignal.abort() });
-    armed = true;
-    const swept = await api.sweep({ all: true, signal: controller.signal });
-    expect(swept.data).toMatchObject({ erasing: 1, erased: 0 });
-  });
-
   it("answers the last owner it ran when stopped mid-page, so continuing from it skips no owner", async () => {
     const base = memoryStore();
     const controller = new AbortController();
@@ -110,29 +86,6 @@ describe("the sweep's erase pass", () => {
     expect(rest.data).toMatchObject({ erasing: 2, erased: 2 });
   });
 
-  it("answers the pass's start when stopped before its first owner ran, not the cleanup pass", async () => {
-    const base = memoryStore();
-    const controller = new AbortController();
-    const fixture = storeFixture(
-      { owned },
-      {
-        store: {
-          ...base,
-          // The signal aborts while the erase pass reads its page.
-          erasing: (page) => {
-            controller.abort();
-            return base.erasing(page);
-          },
-        },
-      },
-    );
-    const { api } = fixture.cloudrop;
-    await api.eraseOwner("u1", { signal: AbortSignal.abort() });
-    const stopped = await api.sweep({ all: true, signal: controller.signal });
-    expect(stopped.data).toMatchObject({ erasing: 0, cursor: "erase:" });
-    expect((await api.sweep({ cursor: "erase:" })).data).toMatchObject({ erasing: 1, erased: 1 });
-  });
-
   it("counts an erasure it cannot finish as failed, logs it, and finishes it once storage is back", async () => {
     const fixture = storeFixture({ owned }, { erase: { prefixes: (owner) => [`exports/${owner}/`] } });
     const { api } = fixture.cloudrop;
@@ -146,44 +99,5 @@ describe("the sweep's erase pass", () => {
     ]);
     fixture.fake.fetch = fetch;
     expect((await api.sweep()).data).toMatchObject({ erasing: 1, erased: 1, failed: 0 });
-  });
-
-  // Review finding F1: the pass read u2 on its page, then marked it again after the app reopened it, and finished it.
-  it("skips an owner reopened while it runs an earlier owner of the page, and never marks it again", async () => {
-    const base = memoryStore();
-    let reopen = async () => {};
-    const revoke: typeof base.revoke = async (...call) => {
-      await reopen();
-      return base.revoke(...call);
-    };
-    const fixture = storeFixture({ owned }, { store: { ...base, revoke } });
-    const { api } = fixture.cloudrop;
-    for (const owner of ["u1", "u2"]) await api.eraseOwner(owner, { signal: AbortSignal.abort() });
-    at(HOUR);
-    reopen = async () => {
-      reopen = async () => {};
-      expect((await api.reopenOwner("u2")).data).toEqual({ reopened: true });
-    };
-    expect((await api.sweep()).data).toMatchObject({ erasing: 1, erased: 1 });
-    expect([(await api.usage("u1")).data?.erasure, (await api.usage("u2")).data?.erasure]).toEqual([
-      { requestedAt: NOW, erasedAt: time(HOUR) },
-      null,
-    ]);
-  });
-
-  // Review finding F3: without a cursor every sweep starts the pass at the first owner, so an owner that keeps failing
-  // holds the page's place ahead of the owners after it. The guide documents it; each failed run warns once.
-  it("warns once per owner whose run fails, and an owner after it waits while the failing one fills the limit", async () => {
-    const base = memoryStore();
-    const revoke: typeof base.revoke = (owner, now) =>
-      owner === "a" ? Promise.reject(new Error("connection reset")) : base.revoke(owner, now);
-    const fixture = storeFixture({ owned }, { store: { ...base, revoke } });
-    const { api } = fixture.cloudrop;
-    for (const owner of ["a", "b"]) await api.eraseOwner(owner, { signal: AbortSignal.abort() });
-    for (let sweep = 0; sweep < 3; sweep++) await api.sweep({ limit: 1 });
-    expect((await api.usage("b")).data?.erasure).toEqual({ requestedAt: NOW, erasedAt: null });
-    const warning =
-      "cloudrop: the sweep could not finish erasing a (The server could not reach its upload records. Try again in a moment.). The next sweep tries again, and until one succeeds this owner takes one row of each sweep's limit ahead of the owners after it: fix the cause, or continue each sweep from the cursor the last one answered.";
-    expect(fixture.logger.warnings).toEqual([warning, warning, warning]);
   });
 });

@@ -34,6 +34,13 @@ Load the matching skill from `.claude/skills/` before the work:
   layout and every comment that explains why.
 - Tests live next to the source (`foo.ts` beside `foo.test.ts`); there is no `test/` folder. Endpoint tests run the real
   handler on the fake R2 through `src/testing/server-fixture.ts`.
+- Every test must earn its place by catching a plausible, high-impact production bug (details in `testing-patterns`,
+  `A1`–`A17`). "No new test" is valid when existing tests, `tsc` or `bun run api:check` already protect the change.
+  Never add: type-only `types.test.ts` / `expectTypeOf` files or `as never` wrong-type matrices; tests of internal
+  fakes, fixtures or duplicate `happy-dom`/`jsdom` wrappers; fake-timer/`setTimeout` stepping choreography, permanent
+  slow fuzz/soak suites, or massive DB seeding / `EXPLAIN` query-planner tests; exact error/CLI/log prose pinning or
+  basic DOM/React/JS trivia; or fragmented sibling micro-files (extend the owning test file and prune duplicates before
+  ever splitting at the 400-line cap).
 - The lane is chosen by filename: `*.test.ts` is the unit lane (`bun run test`); `*.integration.test.ts` runs only
   through its lane script and fails, never skips, when its service or credentials are missing; `*.browser.test.ts` runs
   through `bun run test:browser`, which needs Docker and Playwright's Chromium headless shell.

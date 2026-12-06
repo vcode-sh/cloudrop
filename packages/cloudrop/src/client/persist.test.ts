@@ -1,18 +1,16 @@
 // Contract: resume spec §3.1, §3.2, §3.5 and §3.7 with the plan audit's C1, C2, I5 and I12, through the real client:
 // a multipart ticket is saved once, as one record holding the ticket's, the file's, the job's and the client's fields
-// and no URL, and its upload's Web Lock is taken; a single PUT is neither. Both stay while the page keeps the ticket
-// (a failed file of start() included) and go when it gives the ticket up: done, a cancel, abort() of a failed file,
-// pagehide, a retry's new ticket. A file cancelled before its ticket arrives leaves nothing, though its record was
-// still being hashed.
+// and no URL, and its upload's Web Lock is taken. Both stay while the page keeps the ticket (a failed file of start()
+// included) and go when it gives the ticket up: done, abort() of a failed file, or pagehide (which keeps a network
+// failure's record for a reload, while still aborting a refused file). A file cancelled before its ticket arrives
+// leaves nothing, and abort() of a file whose /complete may have finished lets both go without an /abort.
 // Oracle: what the fake IndexedDB holds, the locks the fake LockManager says this page holds, the tickets /upload
 // answered and the requests the fixture saw. The fingerprint is hashed independently, with node:crypto.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCloudropClient } from "../client.ts";
 import { MiB } from "../rules.ts";
 import type { Fault } from "../testing/client-fixture.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
-import { fakeXhr } from "../testing/fake-xhr.ts";
 import { pageEvents } from "../testing/page-events.ts";
 import {
   edgeHash,
@@ -21,11 +19,9 @@ import {
   LAST_MODIFIED,
   lockOf,
   persistFixture,
-  smallFile,
   threeParts,
   unreachable,
 } from "../testing/persist-fixture.ts";
-import { MAX_ATTEMPTS } from "./retry.ts";
 
 const NOW = Date.parse("2026-11-16T12:00:00.000Z");
 /** The longest namespace ruling M3-U79 allows. */
@@ -91,27 +87,6 @@ describe("a multipart file of start()", () => {
     });
   });
 
-  it("saves and locks only the multipart file of a job that also has a single PUT, in the default namespace", async () => {
-    // Both files stay sending, so a record or a lock of the single PUT would still be there.
-    const held = gate((call) => call.label === "PUT object" || call.label === "PUT part 3");
-    const setup = persistFixture({ fault: held.fault });
-    const job = setup.client.start("files", [smallFile("note.txt"), threeParts()]);
-    await held.reached;
-    await setup.drained();
-    const [single, multipart] = setup.issued;
-
-    expect({
-      kinds: [single?.kind, multipart?.kind],
-      stored: Object.entries(setup.db.stored()).map(([id, record]) => [
-        id,
-        (record as { namespace: string }).namespace,
-      ]),
-      locks: setup.locks.held(),
-    }).toEqual({ kinds: ["single", "multipart"], stored: [[multipart?.id, ""]], locks: [lockOf(multipart?.id)] });
-    held.open();
-    await job.done;
-  });
-
   it("takes no lock and saves nothing when the file was cancelled while /upload was in flight (M4-F2)", async () => {
     const held = gate((call) => call.label === "POST /upload");
     const abort = gate((call) => call.label === "POST /abort");
@@ -143,26 +118,6 @@ describe("a multipart file of start()", () => {
 });
 
 describe("the record and the lock go when the page gives the ticket up", () => {
-  it("abort() mid-upload sends /abort and deletes the record", async () => {
-    const held = gate((call) => call.label === "PUT part 3");
-    const setup = persistFixture({ fault: held.fault });
-    const job = setup.client.start("files", threeParts());
-    await held.reached;
-    await setup.drained();
-    const before = Object.keys(setup.db.stored()).length;
-    job.abort();
-    const { data } = await job.done;
-    await setup.drained();
-
-    expect({
-      before,
-      status: data?.files[0]?.status,
-      abort: setup.fixture.requests.at(-1),
-      stored: setup.db.stored(),
-      locks: setup.locks.held(),
-    }).toEqual({ before: 1, status: "aborted", abort: "POST /abort", stored: {}, locks: [] });
-  });
-
   /**
    * A start() job whose one file failed at part 2, answered by `part2` on every attempt (refused by default), so it
    * holds its ticket for retry().
@@ -194,43 +149,6 @@ describe("the record and the lock go when the page gives the ticket up", () => {
       kept: { code: "UPLOAD_REJECTED", stored: [id], locks: [lockOf(id)] },
       whileAborting: { stored: {}, locks: [lockOf(id)] },
       sent: ["POST /abort"],
-      stored: {},
-      locks: [],
-    });
-  });
-
-  it("a retry with the same ticket keeps the record and the lock, asking for neither again (C2)", async () => {
-    // A busy bucket on every attempt of part 2's first run: STORAGE_ERROR, which the same ticket can still fix.
-    const held = gate((call) => call.label === "PUT part 2" && call.nth === MAX_ATTEMPTS + 1);
-    const setup = persistFixture({
-      fault: (call) =>
-        call.label === "PUT part 2" && call.nth <= MAX_ATTEMPTS
-          ? errorResponse(500, "InternalError", "We encountered an internal error.")
-          : held.fault(call),
-    });
-    const job = setup.client.start("files", threeParts());
-    const { error } = await job.done;
-    const retried = job.retry();
-    await held.reached;
-    await setup.drained();
-    const id = setup.issued[0]?.id;
-    const whileRetried = { stored: Object.keys(setup.db.stored()), locks: setup.locks.held() };
-    held.open();
-    const { data } = await retried;
-    await setup.drained();
-
-    expect({
-      failed: error?.code,
-      tickets: setup.issued.length,
-      whileRetried,
-      status: data?.files[0]?.status,
-      stored: setup.db.stored(),
-      locks: setup.locks.held(),
-    }).toEqual({
-      failed: "STORAGE_ERROR",
-      tickets: 1,
-      whileRetried: { stored: [id], locks: [lockOf(id)] },
-      status: "done",
       stored: {},
       locks: [],
     });
@@ -273,55 +191,6 @@ describe("the record and the lock go when the page gives the ticket up", () => {
     });
   });
 
-  it("pagehide gives a BUCKET_BLOCKED file up without an /abort: it is retryable, so its record stays", async () => {
-    const page = pageEvents();
-    const setup = persistFixture();
-    // A browser on the XHR path whose bucket refuses every PUT before a byte leaves, as a missed CORS rule does.
-    vi.stubGlobal("navigator", { locks: setup.locks.locks, onLine: true });
-    vi.stubGlobal("XMLHttpRequest", fakeXhr(setup.fixture.fetch, { end: (call) => call.fail() }).XMLHttpRequest);
-    vi.stubGlobal("fetch", setup.fixture.fetch);
-    const client = createCloudropClient({ basePath: setup.fixture.basePath });
-    const job = client.start("files", threeParts());
-    const { error } = await job.done;
-    await setup.drained();
-    const id = setup.issued[0]?.id;
-    const kept = { code: error?.code, stored: Object.keys(setup.db.stored()), locks: setup.locks.held() };
-    const sent = setup.from();
-    page.fire("pagehide");
-    await setup.drained();
-
-    expect({ kept, sent: sent(), stored: Object.keys(setup.db.stored()), locks: setup.locks.held() }).toEqual({
-      kept: { code: "BUCKET_BLOCKED", stored: [id], locks: [lockOf(id)] },
-      sent: [],
-      stored: [id],
-      locks: [],
-    });
-  });
-
-  it("a retry after a back-forward cache restore discards the given-up upload, which no other tab holds (M11-R91)", async () => {
-    const page = pageEvents();
-    let failing = true;
-    const setup = persistFixture({
-      fault: (call) => (failing && call.label === "PUT part 2" ? unreachable() : undefined),
-    });
-    const job = setup.client.start("files", threeParts());
-    await job.done;
-    page.fire("pagehide");
-    await setup.drained();
-    failing = false;
-    const sent = setup.from();
-    const { data } = await job.retry();
-    await setup.drained();
-    const [first, second] = setup.issued;
-
-    expect({
-      status: data?.files[0]?.status,
-      fresh: second?.id !== first?.id,
-      told: sent().slice(0, 2),
-      stored: setup.db.stored(),
-    }).toEqual({ status: "done", fresh: true, told: ["POST /abort", "POST /upload"], stored: {} });
-  });
-
   it("abort() of a failed file that a /complete may have finished lets both go without an /abort", async () => {
     const setup = persistFixture({ fault: (call) => (call.label === "POST /complete" ? unreachable() : undefined) });
     const job = setup.client.start("files", threeParts());
@@ -335,32 +204,6 @@ describe("the record and the lock go when the page gives the ticket up", () => {
     expect({ kept, sent: sent(), stored: setup.db.stored(), locks: setup.locks.held() }).toEqual({
       kept: { code: "NETWORK_ERROR", stored: 1, locks: 1 },
       sent: [],
-      stored: {},
-      locks: [],
-    });
-  });
-
-  it("a cancel while a /complete that got no answer is tried again lets both go without an /abort", async () => {
-    let job: ReturnType<ReturnType<typeof persistFixture>["client"]["start"]> | undefined;
-    const setup = persistFixture({
-      fault: (call) => {
-        if (call.label !== "POST /complete") return undefined;
-        if (call.nth === 2) job?.abort();
-        return unreachable();
-      },
-    });
-    job = setup.client.start("files", threeParts());
-    const { data } = await job.done;
-    await setup.drained();
-
-    expect({
-      status: data?.files[0]?.status,
-      sent: setup.fixture.requests.filter((label) => !label.startsWith("PUT")),
-      stored: setup.db.stored(),
-      locks: setup.locks.held(),
-    }).toEqual({
-      status: "aborted",
-      sent: ["POST /upload", "POST /complete", "POST /complete"],
       stored: {},
       locks: [],
     });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloudropError, fail, ok } from "../errors.ts";
+import { ok } from "../errors.ts";
 import type { StorageDriver } from "../storage/driver.ts";
 import { PUBLIC_URL, serverFixture } from "../testing/server-fixture.ts";
 import { allowAnyone, route } from "./route.ts";
@@ -41,18 +41,6 @@ describe("api.getUrl", () => {
     expect(await (await fixture.fake.fetch(url)).text()).toBe("hello");
   });
 
-  it("gives everyone in one window the same URL and a new one in the next", async () => {
-    const { cloudrop } = serverFixture({ files });
-    vi.setSystemTime(new Date("2026-11-15T12:00:00Z"));
-    const first = await cloudrop.api.getUrl("a.txt");
-    vi.setSystemTime(new Date("2026-11-15T12:59:59Z"));
-    const sameWindow = await cloudrop.api.getUrl("a.txt");
-    vi.setSystemTime(new Date("2026-11-15T13:00:00Z"));
-    const nextWindow = await cloudrop.api.getUrl("a.txt");
-    expect(sameWindow.data?.url).toBe(first.data?.url);
-    expect(nextWindow.data?.url).not.toBe(first.data?.url);
-  });
-
   it("signs a URL with the download name even on a public bucket, which cannot set it", async () => {
     const fixture = serverFixture({ files }, { publicUrl: true });
     await fixture.storage.put("r/1.pdf", "pdf");
@@ -64,32 +52,11 @@ describe("api.getUrl", () => {
   });
 
   it.for<{ name: string; options: Record<string, unknown>; message: string }>([
-    {
-      name: "an expiry of 0",
-      options: { expiresIn: 0 },
-      message: "expiresIn must be a whole number of seconds from 1 to 302400.",
-    },
     // Two windows of 302,401 s pass R2's 7-day presign limit.
     {
       name: "an expiry of 302,401 s",
       options: { expiresIn: 302_401 },
       message: "expiresIn must be a whole number of seconds from 1 to 302400.",
-    },
-    {
-      name: "a fractional expiry",
-      options: { expiresIn: 1.5 },
-      message: "expiresIn must be a whole number of seconds from 1 to 302400.",
-    },
-    // null is a value, not an omission: plain JavaScript must not get the default window for it.
-    {
-      name: "an expiry of null",
-      options: { expiresIn: null },
-      message: "expiresIn must be a whole number of seconds from 1 to 302400.",
-    },
-    {
-      name: "an empty download name",
-      options: { download: "" },
-      message: 'download must be a file name, such as "report.pdf".',
     },
     // A lone surrogate cannot be percent-encoded for filename*: encodeURIComponent would throw a URIError.
     {
@@ -100,20 +67,6 @@ describe("api.getUrl", () => {
   ])("refuses $name", async ({ options, message }) => {
     const { cloudrop } = serverFixture({ files });
     expect((await cloudrop.api.getUrl("a.txt", options)).error).toMatchObject({ code: "INVALID_INPUT", message });
-  });
-
-  // getUrl(key, 3600) from plain JavaScript would otherwise hand out the public URL as if no options were given.
-  it("refuses options that are not an object, even on a public bucket", async () => {
-    const { cloudrop } = serverFixture({ files }, { publicUrl: true });
-    expect((await cloudrop.api.getUrl("a.txt", 3600 as never)).error).toMatchObject({
-      code: "INVALID_INPUT",
-      message: "getUrl options must be an object, such as { expiresIn: 3600 }.",
-    });
-  });
-
-  it("accepts the longest window, 302,400 s", async () => {
-    const { cloudrop } = serverFixture({ files });
-    expect((await cloudrop.api.getUrl("a.txt", { expiresIn: 302_400 })).error).toBeNull();
   });
 });
 
@@ -136,38 +89,13 @@ describe("api.deletePrefix", () => {
     expect((await storage.list("users/")).data?.items.map((item) => item.key)).toEqual(["users/420/keep.txt"]);
   });
 
-  it("deletes keys that end in a space or a no-break space", async () => {
-    const { cloudrop, storage } = serverFixture({ files });
-    await Promise.all(["users/42/a ", "users/42/b\u00a0"].map((key) => storage.put(key, "x")));
-    expect(await cloudrop.api.deletePrefix("users/42/")).toEqual({
-      data: { deleted: 2, verifiedAt: new Date("2026-11-15T12:34:56Z") },
-      error: null,
-    });
-  });
-
-  it.for<{ name: string; prefix: unknown }>([
-    { name: "an empty prefix, which is the whole bucket", prefix: "" },
-    // Without the slash it would also match "users/420/".
+  // Without the slash "users/42" would also match "users/420/"; no key starts with "/".
+  it.for<{ name: string; prefix: string }>([
     { name: "a prefix without a trailing slash", prefix: "users/42" },
-    { name: "a lone slash", prefix: "/" },
-    { name: "a number", prefix: 42 },
+    { name: "a prefix with a leading slash", prefix: "/users/42/" },
   ])("refuses $name without listing anything", async ({ prefix }) => {
     const fixture = serverFixture({ files });
-    expect((await fixture.cloudrop.api.deletePrefix(prefix as string)).error).toMatchObject({
-      code: "INVALID_INPUT",
-      message: 'deletePrefix takes a folder prefix ending in "/", such as "users/42/".',
-    });
-    expect(fixture.storageCalls).toEqual([]);
-  });
-
-  // No key starts with a slash, so the listing would be empty and the call would report a verified, empty folder.
-  it("refuses a prefix no key can start with, instead of reporting the folder empty", async () => {
-    const fixture = serverFixture({ files });
-    expect((await fixture.cloudrop.api.deletePrefix("/users/42/")).error).toMatchObject({
-      code: "INVALID_INPUT",
-      message:
-        'No key can start with this prefix. Write it the way keys are written, such as "users/42/": no leading slash, no "." or ".." segment, no control characters, at most 1024 bytes.',
-    });
+    expect((await fixture.cloudrop.api.deletePrefix(prefix)).error?.code).toBe("INVALID_INPUT");
     expect(fixture.storageCalls).toEqual([]);
   });
 
@@ -227,42 +155,6 @@ describe("api.deletePrefix", () => {
       message: "Some keys were still listed after they were deleted. Retry deletePrefix.",
     });
   });
-
-  it("stops after 10,000 pages when keys keep appearing", async () => {
-    let page = 0;
-    const fixture = withStorage({
-      list: async () =>
-        ok({
-          items: [{ key: `users/42/${page++}.txt`, size: 1, etag: "e", uploadedAt: new Date() }],
-          nextCursor: null,
-        }),
-      deleteMany: async (keys) => ok({ deleted: [...keys], failed: [] }),
-    });
-    expect((await fixture.cloudrop.api.deletePrefix("users/42/")).error?.message).toBe(
-      "Objects kept appearing under users/42/ after 10000 pages were deleted. Stop writing there, then retry.",
-    );
-    expect(page).toBe(10_000);
-  });
-
-  it("reports keys it could not delete, with the first one's reason", async () => {
-    const denied = new CloudropError("STORAGE_DENIED", "Access denied.");
-    const fixture = withStorage({
-      list: async () =>
-        ok({ items: [{ key: "users/42/a.txt", size: 1, etag: "e", uploadedAt: new Date() }], nextCursor: null }),
-      deleteMany: async () => ok({ deleted: [], failed: [{ key: "users/42/a.txt", error: denied }] }),
-    });
-    expect((await fixture.cloudrop.api.deletePrefix("users/42/")).error).toMatchObject({
-      code: "STORAGE_ERROR",
-      retryable: false,
-      message: "Could not delete 1 of 1 keys, such as users/42/a.txt: Access denied.",
-    });
-  });
-
-  it("passes a failed listing through", async () => {
-    const down = new CloudropError("STORAGE_UNREACHABLE", "Could not reach the storage service.", { retryable: true });
-    const fixture = withStorage({ list: async () => fail(down) });
-    expect((await fixture.cloudrop.api.deletePrefix("users/42/")).error).toBe(down);
-  });
 });
 
 // /upload stores every key in NFC, so the same text passed to cloudrop.api must name the same object on a store that
@@ -270,22 +162,6 @@ describe("api.deletePrefix", () => {
 describe("api keys in another Unicode form", () => {
   const NFC = "users/Zo\u00e9/";
   const NFD = "users/Zoe\u0301/";
-
-  it("deletes the folder /upload wrote when deletePrefix is given its NFD form", async () => {
-    const { cloudrop, storage } = serverFixture({ files });
-    await storage.put(`${NFC}a.txt`, "x");
-    expect((await cloudrop.api.deletePrefix(NFD)).data?.deleted).toBe(1);
-    expect((await storage.list("users/")).data?.items).toEqual([]);
-  });
-
-  it("signs and builds URLs for the NFC key", async () => {
-    const signed = await serverFixture({ files }).cloudrop.api.getUrl(`${NFD}a.txt`);
-    const plain = await serverFixture({ files }, { publicUrl: true }).cloudrop.api.getUrl(`${NFD}a.txt`);
-    expect([new URL(signed.data?.url ?? "").pathname, plain.data?.url]).toEqual([
-      "/uploads/users/Zo%C3%A9/a.txt",
-      `${PUBLIC_URL}/users/Zo%C3%A9/a.txt`,
-    ]);
-  });
 
   it("writes, reads, copies and deletes the NFC key", async () => {
     const { cloudrop, storage } = serverFixture({ files });

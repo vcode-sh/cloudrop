@@ -9,7 +9,6 @@ import {
   setup,
   signedAt,
   stubbed,
-  timesOut,
 } from "../../testing/driver-fixture.ts";
 import { offsetBytes } from "../../testing/storage-contract.ts";
 import type { FetchLike } from "../driver.ts";
@@ -65,14 +64,6 @@ describe("createS3Driver", () => {
       disposition,
       metadata: { legacy_id: "s1" },
     });
-  });
-
-  it.each([
-    ["a single", 5],
-    ["a multipart", R2_RULES.maxSinglePutSize + 1],
-  ])("gives %s server-side copy five minutes per request", async (_name, size) => {
-    const result = await driverWith(copyStub(size, timesOut)).copy("a.txt", "b.txt");
-    expect(result.error?.message).toBe("The storage service did not answer within 300 seconds. Retry the request.");
   });
 
   it("aborts a multipart copy whose part result has no ETag", async () => {

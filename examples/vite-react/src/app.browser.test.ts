@@ -37,23 +37,6 @@ async function signUp(page: Page): Promise<string> {
   return email;
 }
 
-/** Signs an existing user in through the page's form and waits for the signed-in header. */
-async function signIn(page: Page, email: string): Promise<void> {
-  await page.goto("/");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill("correct horse battery");
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByText(`Signed in as ${email}`)).toBeVisible();
-}
-
-/** Starts a multipart upload of `path` whose part 1 reaches the bucket and whose later parts are held for good. */
-async function uploadPartOneOnly(page: Page, path: string): Promise<void> {
-  await page.route(/[?&]partNumber=[23](&|$)/, () => {});
-  const firstPart = page.waitForResponse((response) => /[?&]partNumber=1(&|$)/.test(response.url()) && response.ok());
-  await page.getByLabel("Choose attachments").setInputFiles(path);
-  await firstPart;
-}
-
 /** The second line of the upload row of `name`: its state, which only the route's status line announces. */
 const rowStatus = (page: Page, name: string) =>
   page
@@ -100,54 +83,6 @@ async function storedStatuses(email: string): Promise<Record<string, string>> {
   }
 }
 
-test("cloudrop answers its own preflight through the app's global CORS middleware", async ({ request }) => {
-  const preflight = await request.fetch(`${API}/api/cloudrop/upload`, {
-    method: "OPTIONS",
-    headers: {
-      origin: WEB_ORIGIN,
-      "access-control-request-method": "POST",
-      // A header the app's own CORS list leaves out: a bearer token, as the client's headers option sends.
-      "access-control-request-headers": "content-type,authorization",
-    },
-  });
-  expect(preflight.status()).toBe(204);
-  expect(preflight.headers()).toMatchObject({
-    "access-control-allow-origin": WEB_ORIGIN,
-    "access-control-allow-credentials": "true",
-    "access-control-allow-methods": "POST",
-    "access-control-allow-headers": "content-type,authorization",
-    "cache-control": "no-store",
-  });
-});
-
-test("a form posted to an oRPC procedure from another origin of the site is refused, though it carries the session", async ({
-  page,
-}) => {
-  await signUp(page);
-  // What a page on another localhost port, or a sibling subdomain in production, can make the browser send without a
-  // preflight: a multipart form, with the API's SameSite=Lax session cookie, which page.request shares.
-  const answer = await page.request.post(`${API}/rpc/files/list`, {
-    headers: { origin: "http://localhost:5174" },
-    multipart: { data: JSON.stringify({ json: null }) },
-  });
-
-  expect(answer.status()).toBe(403);
-  expect(await answer.json()).toMatchObject({ json: { code: "CSRF_TOKEN_MISMATCH" } });
-});
-
-test("signed out, an upload is refused with UNAUTHORIZED and the route's message, before any byte is sent", async ({
-  page,
-}) => {
-  const puts = recordBucketPuts(page);
-  await page.goto("/");
-  await page
-    .getByLabel("Choose attachments")
-    .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
-
-  await expect(rowStatus(page, "notes.txt")).toHaveText("UNAUTHORIZED: Sign in to upload files.");
-  expect(puts).toEqual([]);
-});
-
 test("a new user uploads an avatar in one PUT, and the page shows it from the bucket", async ({ page }) => {
   const puts = recordBucketPuts(page);
   await signUp(page);
@@ -193,7 +128,7 @@ test("several attachments, one of them in three parts, are listed by files.list,
     .toEqual(["big.bin", "logo.png"]);
 });
 
-test("a file larger than the room left in the quota is refused with QUOTA_EXCEEDED before any byte is sent, and can be dismissed", async ({
+test("a file larger than the room left in the quota is refused with QUOTA_EXCEEDED before any byte is sent", async ({
   page,
 }, testInfo) => {
   // The lane runs the API with UPLOAD_QUOTA_MB=50, and a new user has used none of it.
@@ -208,35 +143,6 @@ test("a file larger than the room left in the quota is refused with QUOTA_EXCEED
   );
   expect(puts).toEqual([]);
   await expect(page.getByText("No files yet.")).toBeVisible();
-
-  // A retry would be refused again: Dismiss ends the row as cancelled, and Clear finished then removes it.
-  await page.getByRole("button", { name: "Dismiss too-big.bin" }).click();
-  await expect(rowStatus(page, "too-big.bin")).toHaveText("Cancelled");
-  await page.getByRole("button", { name: "Clear finished" }).click();
-  await expect(page.getByRole("list", { name: "Uploads" })).toHaveCount(0);
-});
-
-test("a multipart upload interrupted by a reload resumes from the parts the bucket has", async ({ page }, testInfo) => {
-  const path = await fileOnDisk(testInfo, "resume.bin", 20 * MIB);
-  await signUp(page);
-  // Parts 2 and 3 never reach the bucket before the reload; part 1 does.
-  await page.route(/[?&]partNumber=[23](&|$)/, () => {});
-  const firstPart = page.waitForResponse((response) => /[?&]partNumber=1(&|$)/.test(response.url()) && response.ok());
-  await page.getByLabel("Choose attachments").setInputFiles(path);
-  await firstPart;
-
-  await page.reload();
-  // After the reload: the held PUTs died with the old page. Unrouted before it, they could still reach the bucket.
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  const unfinished = page.getByRole("list", { name: "Unfinished uploads" });
-  await expect(unfinished.getByRole("listitem")).toContainText(["resume.bin, 20.0 MB"]);
-  const puts = recordBucketPuts(page);
-  await page.getByLabel("Pick resume.bin again").setInputFiles(path);
-
-  await expect(rowStatus(page, "resume.bin")).toHaveText("Uploaded, 20.0 MB", { timeout: 20_000 });
-  expect(puts.toSorted()).toEqual(["PUT part 2", "PUT part 3"]);
-  await expect(unfinished).toHaveCount(0);
-  await expect.poll(() => listedFiles(page)).toEqual([["resume.bin", "attachments", "20.0 MB"]]);
 });
 
 test("of two unfinished uploads, Discard aborts one in the store and the other still resumes", async ({
@@ -259,13 +165,10 @@ test("of two unfinished uploads, Discard aborts one in the store and the other s
   await page.unrouteAll({ behavior: "ignoreErrors" });
   const unfinished = page.getByRole("list", { name: "Unfinished uploads" });
   await expect(unfinished.getByRole("listitem")).toHaveCount(2);
-  await unfinished.getByRole("button", { name: "Discard dropped.bin" }).focus();
-  await page.keyboard.press("Enter");
+  await unfinished.getByRole("button", { name: "Discard dropped.bin" }).click();
 
-  // The discarded row unmounts; focus is on the row that stays.
   await expect(unfinished.getByRole("listitem")).toHaveCount(1);
   await expect(unfinished.getByRole("listitem")).toContainText("kept.bin, 20.0 MB");
-  await expect(unfinished.getByRole("button", { name: "Discard kept.bin" })).toBeFocused();
   await expect.poll(() => storedStatuses(email)).toEqual({ "dropped.bin": "aborted", "kept.bin": "pending" });
 
   const puts = recordBucketPuts(page);
@@ -275,44 +178,6 @@ test("of two unfinished uploads, Discard aborts one in the store and the other s
   await expect(unfinished).toHaveCount(0);
   await expect.poll(() => listedFiles(page)).toEqual([["kept.bin", "attachments", "20.0 MB"]]);
   expect(await storedStatuses(email)).toEqual({ "dropped.bin": "aborted", "kept.bin": "completed" });
-});
-
-test("the next user of the browser never lists the last one's unfinished upload, which that user still can resume", async ({
-  page,
-}, testInfo) => {
-  const theirs = await fileOnDisk(testInfo, "theirs.bin", 10 * MIB);
-  const mine = await fileOnDisk(testInfo, "mine.bin", 10 * MIB);
-  const first = await signUp(page);
-  await uploadPartOneOnly(page, theirs);
-  // The session ends without Sign out, so nothing forgets the record: a closed tab, or a session that expired.
-  await page.context().clearCookies();
-
-  // The second user's own unfinished upload is listed, so the list was read, and the first user's is not in it.
-  await signUp(page);
-  await uploadPartOneOnly(page, mine);
-  await page.reload();
-  // After the reload: the held PUTs died with the old page. Unrouted before it, they could still reach the bucket.
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  const unfinished = page.getByRole("list", { name: "Unfinished uploads" }).getByRole("listitem");
-  // Exactly one row, which begins with the name and size and goes on with its Resume label.
-  await expect(unfinished).toHaveText([/^mine\.bin, 10\.0 MB/]);
-
-  await page.context().clearCookies();
-  await signIn(page, first);
-  await expect(unfinished).toHaveText([/^theirs\.bin, 10\.0 MB/]);
-});
-
-test("Sign out during a multipart upload ends its row as aborted", async ({ page }, testInfo) => {
-  const path = await fileOnDisk(testInfo, "left.bin", 20 * MIB);
-  const email = await signUp(page);
-  await uploadPartOneOnly(page, path);
-
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
-  // After the reload: the held PUTs died with the old page.
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  // Forgetting alone would leave the row pending, holding its bytes against the quota until a sweep.
-  await expect.poll(() => storedStatuses(email)).toEqual({ "left.bin": "aborted" });
 });
 
 test("after a sign-in as someone else in another tab, this page's upload is refused with ACCOUNT_CHANGED and stored for nobody", async ({

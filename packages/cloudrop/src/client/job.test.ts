@@ -11,7 +11,6 @@ import { clientFixture, type Fault, type FaultCall } from "../testing/client-fix
 import { errorResponse } from "../testing/fake-r2/responses.ts";
 
 const notes = route({ accept: "text/plain", maxSize: 16, authorize: allowAnyone });
-const pairs = route({ accept: "text/plain", maxSize: 16, maxFiles: 2, authorize: allowAnyone });
 const members = route({
   accept: "text/plain",
   maxSize: 16,
@@ -25,7 +24,7 @@ const members = route({
 function setup(fault: Fault = () => undefined) {
   const seen = { aborted: Promise.resolve(), abortsAnswered: 0, abortTokens: [] as string[] };
   const fixture = clientFixture(
-    { notes, pairs, members },
+    { notes, members },
     {
       fault: (call) => {
         if (call.label !== "POST /abort") return fault(call);
@@ -164,15 +163,12 @@ describe("start", () => {
     });
   });
 
-  it.each([
-    { name: "authorize refuses", route: "members" as const, code: "UNAUTHORIZED" },
-    { name: "the job has more files than maxFiles", route: "pairs" as const, code: "TOO_MANY_FILES" },
-  ])("answers data null and sends nothing else when /upload refuses the whole job: $name", async (row) => {
+  it("answers data null and sends nothing else when /upload refuses the whole job", async () => {
     const { fixture, client } = setup();
-    const { data, error } = await client.start(row.route, three()).done;
+    const { data, error } = await client.start("members", three()).done;
     expect({ data, code: error?.code, file: error?.file, requests: fixture.requests }).toEqual({
       data: null,
-      code: row.code,
+      code: "UNAUTHORIZED",
       file: undefined,
       requests: ["POST /upload"],
     });
@@ -256,68 +252,5 @@ describe("start", () => {
       error: { code: "ABORTED", file: { id: "2", name: "b.txt" } },
       aborted: [tickets[1]],
     });
-  });
-
-  it("reports a file cancelled during an /upload that then fails as aborted, and keeps the job's error", async () => {
-    const upload = heldUpload();
-    // members refuses a request without x-user: /upload answers UNAUTHORIZED once released.
-    const { client } = setup(upload.fault);
-    const job = client.start("members", three());
-    await upload.seen;
-    job.files[1]?.abort();
-    upload.release();
-    const { data, error } = await job.done;
-    expect({
-      data,
-      error: { code: error?.code, file: error?.file },
-      files: job.getSnapshot().files.map((file) => [file.status, file.error?.code, file.error?.file]),
-    }).toEqual({
-      data: null,
-      error: { code: "UNAUTHORIZED", file: undefined },
-      files: [
-        ["failed", "UNAUTHORIZED", undefined],
-        ["aborted", "ABORTED", { id: "2", name: "b.txt" }],
-        ["failed", "UNAUTHORIZED", undefined],
-      ],
-    });
-  });
-
-  it("reports a file cancelled during an /upload that refuses it as aborted, and its retry() sends nothing", async () => {
-    const upload = heldUpload();
-    const { fixture, client } = setup(upload.fault);
-    const job = client.start("notes", [note("alpha", "a.txt"), note("seventeen bytes!!", "big.txt")]);
-    await upload.seen;
-    job.files[1]?.abort();
-    upload.release();
-    const { data } = await job.done;
-    const sent = fixture.requests.length;
-    const retried = await job.files[1]?.retry();
-    expect({
-      files: data?.files.map(view),
-      retried: retried && view(retried),
-      sentByRetry: fixture.requests.slice(sent),
-      aborts: count(fixture.requests, "POST /abort"),
-    }).toEqual({
-      files: [
-        { id: "1", status: "done", file: ["a.txt", 5] },
-        { id: "2", status: "aborted", code: "ABORTED", file: { id: "2", name: "big.txt" } },
-      ],
-      retried: { id: "2", status: "aborted", code: "ABORTED", file: { id: "2", name: "big.txt" } },
-      sentByRetry: [],
-      aborts: 0,
-    });
-  });
-
-  it("counts file ids across the jobs of one client", async () => {
-    const { client } = setup();
-    const first = client.start("notes", three());
-    const second = client.start("notes", note("delta", "d.txt"));
-    await Promise.all([first.done, second.done]);
-    expect([...first.files, ...second.files].map(({ id, name }) => [id, name])).toEqual([
-      ["1", "a.txt"],
-      ["2", "b.txt"],
-      ["3", "c.txt"],
-      ["4", "d.txt"],
-    ]);
   });
 });

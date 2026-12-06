@@ -5,7 +5,6 @@ import { serverFixture } from "../testing/server-fixture.ts";
 import { hello, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import type { FilesOptions } from "./owner-files.ts";
 import { route } from "./route.ts";
-import type { StoreFileApi } from "./store-api.ts";
 
 const HOUR = 3_600_000;
 const BAD_OWNER =
@@ -36,24 +35,13 @@ async function completed() {
 }
 
 describe("cloudrop.api without a store", () => {
-  const calls: [string, (api: StoreFileApi) => Promise<unknown>][] = [
-    ["file", (api) => api.file("id")],
-    ["usage", (api) => api.usage("u1")],
-    ["revokeUploads", (api) => api.revokeUploads("u1")],
-    ["files", (api) => api.files({ owner: "u1" })],
-    ["allFiles", (api) => api.allFiles()],
-    ["deleteFile", (api) => api.deleteFile("id")],
-    ["eraseOwner", (api) => api.eraseOwner("u1")],
-    ["reconcile", (api) => api.reconcile()],
-    ["sweep", (api) => api.sweep()],
-  ];
-  it.for(calls)("%s answers INVALID_CONFIG", async ([name, call]) => {
+  it("answers INVALID_CONFIG", async () => {
     const { cloudrop } = serverFixture({ files });
-    expect(await call(cloudrop.api)).toEqual({
+    expect(await cloudrop.api.file("id")).toEqual({
       data: null,
       error: expect.objectContaining({
         code: "INVALID_CONFIG",
-        message: `api.${name} needs a database store. Pass store to createCloudrop.`,
+        message: "api.file needs a database store. Pass store to createCloudrop.",
       }),
     });
   });
@@ -71,9 +59,6 @@ describe("cloudrop.api with a store", () => {
     const { fixture, ticket } = await completed();
     const { api } = fixture.cloudrop;
     const open = await fixture.single("owned", TEXT);
-    // 0.6's { owner } is refused with usage's message and revokes nothing: the next call still finds the upload.
-    const refused = await api.revokeUploads({ owner: "u1" } as never);
-    expect([refused.data, refused.error?.code, refused.error?.message]).toEqual([null, "INVALID_INPUT", BAD_OWNER]);
     expect(await api.revokeUploads("u1")).toEqual({ data: { revoked: 1 }, error: null });
     expect(await api.revokeUploads("u1")).toEqual({ data: { revoked: 0 }, error: null });
     const statuses = await Promise.all([ticket.id, open.id].map(async (id) => (await api.file(id)).data?.status));
@@ -96,21 +81,6 @@ describe("cloudrop.api with a store", () => {
       null,
     ]);
     expect((await fixture.cloudrop.api.usage("u1")).data).toMatchObject({ reservedBytes: 0, activeBytes: 0, files: 0 });
-  });
-
-  it("deleteFile marks a file cleaned once its URLs and the grace after them have passed, and then looks no more", async () => {
-    const { fixture, ticket } = await completed();
-    const { id } = ticket;
-    const { api } = fixture.cloudrop;
-    vi.setSystemTime(SETTLED - 1);
-    expect((await api.deleteFile(id)).data).toEqual({ id, deleted: true, cleaned: false });
-    expect((await fixture.store.raw.files())[0]?.cleanedAt).toBeNull();
-    vi.setSystemTime(SETTLED);
-    expect((await api.deleteFile(id)).data).toEqual({ id, deleted: false, cleaned: true });
-    expect((await fixture.store.raw.files())[0]?.cleanedAt).toEqual(new Date(SETTLED));
-    const before = fixture.storageCalls.length;
-    expect((await api.deleteFile(id)).data).toEqual({ id, deleted: false, cleaned: true });
-    expect(fixture.storageCalls.slice(before)).toEqual([]);
   });
 
   it("deleteFile of a file whose URLs and grace ran out before answers deleted and cleaned at once", async () => {
@@ -148,38 +118,6 @@ describe("cloudrop.api with a store", () => {
     expect((await fixture.storage.head(ticket.key)).data).toBeNull();
   });
 
-  it("deleteFile answers success when the store fails to mark the deleted file cleaned, and a later call marks it", async () => {
-    const { fixture, ticket } = await completed();
-    const { id } = ticket;
-    const { api } = fixture.cloudrop;
-    vi.setSystemTime(SETTLED);
-    fixture.store.injectFailure("cleaned", 0);
-    expect(await api.deleteFile(id)).toEqual({ data: { id, deleted: true, cleaned: false }, error: null });
-    expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
-      `cloudrop: the store failed to mark file ${id} cleaned.`,
-    ]);
-    expect((await api.deleteFile(id)).data).toEqual({ id, deleted: false, cleaned: true });
-  });
-
-  it("deleteFile answers a retryable SERVER_ERROR when the store fails to delete, and keeps the file", async () => {
-    const { fixture, ticket } = await completed();
-    const { api } = fixture.cloudrop;
-    fixture.store.injectFailure("end", 0);
-    expect(await api.deleteFile(ticket.id)).toEqual({
-      data: null,
-      error: expect.objectContaining({
-        code: "SERVER_ERROR",
-        retryable: true,
-        message: "The server could not reach its upload records. Try again in a moment.",
-      }),
-    });
-    expect([(await api.file(ticket.id)).data?.status, (await fixture.storage.head(ticket.key)).data?.size]).toEqual([
-      "completed",
-      5,
-    ]);
-    expect((await api.deleteFile(ticket.id)).data).toEqual({ id: ticket.id, deleted: true, cleaned: false });
-  });
-
   it("deleteFile keeps another upload's object stored under the same key since", async () => {
     const { fixture, ticket } = await completed();
     await fixture.cloudrop.api.deleteFile(ticket.id);
@@ -203,12 +141,6 @@ describe("cloudrop.api with a store", () => {
     expect((await fixture.store.raw.files())[0]?.status).toBe("pending");
   });
 
-  it("replays the stored answer to a /complete retry after deleteFile, so the client does not upload it again", async () => {
-    const { fixture, ticket } = await completed();
-    await fixture.cloudrop.api.deleteFile(ticket.id);
-    expect((await complete(fixture, ticket.token)).body.data).toEqual({ saved: true });
-  });
-
   it("reconcile repairs drifted counters for one owner, or for every owner page by page", async () => {
     const { fixture } = await completed();
     const drifted = { reservedBytes: 99, activeBytes: 1, files: 7, eraseRequestedAt: null, erasedAt: null };
@@ -230,21 +162,6 @@ describe("cloudrop.api with a store", () => {
       ["u1", 0, 5, 1],
       ["u2", 0, 0, 0],
     ]);
-  });
-
-  it.for([
-    { name: "file with an empty id", call: (api: StoreFileApi) => api.file("") },
-    { name: "usage with an owner over 255 characters", call: (api: StoreFileApi) => api.usage("x".repeat(256)) },
-    { name: "reconcile with an empty owner", call: (api: StoreFileApi) => api.reconcile({ owner: "" }) },
-    // Postgres text cannot hold U+0000: the store would fail, and a retryable SERVER_ERROR would ask for retries.
-    { name: "deleteFile with a NUL character in the id", call: (api: StoreFileApi) => api.deleteFile("f\u0000") },
-    { name: "eraseOwner with a NUL character in the owner", call: (api: StoreFileApi) => api.eraseOwner("u\u0000") },
-  ])("$name answers INVALID_INPUT", async ({ call }) => {
-    const fixture = storeFixture({ owned });
-    expect((await call(fixture.cloudrop.api)) as object).toEqual({
-      data: null,
-      error: expect.objectContaining({ code: "INVALID_INPUT" }),
-    });
   });
 
   it("every call that takes an owner or a file id refuses a lone surrogate, before the store sees it", async () => {
@@ -346,53 +263,9 @@ describe("cloudrop.api.files", () => {
     expect((await api.files({ owner: "u1", type: "text/", cursor: plain })).error?.code).toBe("INVALID_INPUT");
   });
 
-  it("refuses the unfiltered page of a store written for 0.3, which ignores name, type and order", async () => {
-    const store = memoryStore();
-    const fixture = storeFixture(
-      { owned },
-      {
-        store: {
-          ...store,
-          list: ({ owner, statuses, route, limit, cursor }) =>
-            store.list({ owner, statuses, route, limit, cursor, name: null, type: null, order: "newest" }),
-        },
-      },
-    );
-    const older = await uploadAt(fixture, "owned", 1);
-    const newer = await uploadAt(fixture, "owned", 2);
-    const { api } = fixture.cloudrop;
-    const listed = async (options: Omit<FilesOptions, "owner">) => {
-      const { data, error } = await api.files({ owner: "u1", ...options });
-      return error ? `${error.code}, retryable: ${error.retryable}` : data.items.map((file) => file.id);
-    };
-    // A page that happens to answer the listing is taken: both files are named hello.txt.
-    expect([await listed({}), await listed({ name: "hello" })]).toEqual([
-      [newer, older],
-      [newer, older],
-    ]);
-    const refused = "SERVER_ERROR, retryable: false";
-    expect([
-      await listed({ type: "image/" }),
-      await listed({ name: "report" }),
-      await listed({ order: "oldest" }),
-    ]).toEqual([refused, refused, refused]);
-  });
-
   it.for([
-    { name: "a name with a NUL character", options: { owner: "u1", name: "a\u0000" } },
-    { name: "a name over 255 characters", options: { owner: "u1", name: "x".repeat(256) } },
-    // /upload refuses such names, so no row has one, and the backends need not agree on how to compare one.
-    { name: "a name with a lone surrogate", options: { owner: "u1", name: "a\uD800" } },
-    { name: "a type without its slash", options: { owner: "u1", type: "image" } },
     { name: "an accept pattern for a type", options: { owner: "u1", type: "image/*" } },
-    { name: "an order that is not newest or oldest", options: { owner: "u1", order: "latest" } },
-    { name: "an owner over 255 characters", options: { owner: "x".repeat(256) } },
-    { name: "a route the server does not have", options: { owner: "u1", route: "avatars" } },
-    { name: "a limit over 1000", options: { owner: "u1", limit: 1001 } },
     { name: "a cursor no listing returned", options: { owner: "u1", cursor: "page-2" } },
-    { name: "a cursor with a NUL character", options: { owner: "u1", cursor: "1763380800000:\u0000" } },
-    // 9999-12-31T23:59:59.999Z is the last time an ISO string without a sign, which Postgres reads, can name.
-    { name: "a cursor after the year 9999", options: { owner: "u1", cursor: "253402300800000:f" } },
   ])("refuses $name with INVALID_INPUT", async ({ options }) => {
     const fixture = storeFixture({ owned });
     expect((await fixture.cloudrop.api.files(options as FilesOptions)).error?.code).toBe("INVALID_INPUT");

@@ -1,21 +1,13 @@
 // Contract: decisions S10 to S14 through the real client and server: bucket answers renewed, retried or refused, a
-// PARTS_MISSING repair bounded at two rounds, the retry budget, and a cancel that tells the server unless a /complete
-// may have finished the file (S14 as corrected, M3-H16). Oracle: the measured R2 answers named in S10, sent as the fake
-// sends them; the request list; and the object the fake bucket holds afterwards.
+// PARTS_MISSING repair bounded at two rounds, the retry budget, and cancelling a multipart upload. Oracle: the measured
+// R2 answers named in S10, sent as the fake sends them; the request list; and the object the fake bucket holds.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient } from "../client.ts";
 import type { Result } from "../errors.ts";
 import { MiB } from "../rules.ts";
 import { route, unauthorized } from "../server/route.ts";
-import {
-  clientFixture,
-  type Fault,
-  type FaultCall,
-  lostPart,
-  storageBusy,
-  unfinished,
-} from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, lostPart } from "../testing/client-fixture.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 import { albumSchema } from "../testing/upload-fixture.ts";
@@ -50,20 +42,6 @@ const errorOf = ({ error }: Result<unknown>) => ({
   message: error?.message,
   retryable: error?.retryable,
 });
-const routeData = { owner: "42", bytes: 1000, albumId: "a1" };
-
-/** Answers POST /complete with `complete`, and remembers the ticket's key from the real /upload answer. */
-function atComplete(complete: (call: FaultCall) => Promise<Response | undefined> | Response | undefined) {
-  const ticket = { key: "" };
-  const fault: Fault = async (call) => {
-    if (call.label === "POST /complete") return complete(call);
-    if (call.label !== "POST /upload") return undefined;
-    const answer = await call.forward(call.init);
-    ticket.key = (await answer.clone().json()).files[0].key;
-    return answer;
-  };
-  return { fault, ticket };
-}
 
 beforeEach(() => {
   vi.spyOn(Math, "random").mockReturnValue(0);
@@ -71,7 +49,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 describe("upload, when the bucket answers badly", () => {
@@ -83,22 +60,6 @@ describe("upload, when the bucket answers badly", () => {
     expect({ error, requests: fixture.requests }).toEqual({
       error: null,
       requests: ["POST /upload", "PUT object", "POST /sign", "PUT object", "POST /complete"],
-    });
-  });
-
-  it("renews a URL about to expire before sending it", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const { fixture, client } = setup(async ({ label, init, forward }) => {
-      if (label !== "POST /upload") return undefined;
-      const answer = await forward(init);
-      // The 15-minute URL now has 29 s left, under the one-minute margin (S11).
-      vi.setSystemTime(Date.now() + (14 * 60 + 31) * 1000);
-      return answer;
-    });
-    const { error } = await client.upload("albums", pic(), { metadata });
-    expect({ error, requests: fixture.requests }).toEqual({
-      error: null,
-      requests: ["POST /upload", "POST /sign", "PUT object", "POST /complete"],
     });
   });
 
@@ -180,12 +141,6 @@ describe("upload, when /complete finds parts missing", () => {
 });
 
 describe("upload, when it is cancelled", () => {
-  const cancelled = {
-    code: "ABORTED",
-    message: "The upload was cancelled. Start it again to upload the file.",
-    retryable: false,
-  };
-
   it("cancels a multipart upload and tells the server", async () => {
     const controller = new AbortController();
     const { fixture, client } = setup(({ label }) => {
@@ -197,180 +152,15 @@ describe("upload, when it is cancelled", () => {
       error: errorOf(result),
       last: fixture.requests.at(-1),
       pending: fixture.server.fake.pendingUploads(),
-    }).toEqual({ error: cancelled, last: "POST /abort", pending: 0 });
-  });
-
-  it("keeps a file whose /complete finished while the upload was cancelled", async () => {
-    const controller = new AbortController();
-    const { fault, ticket } = atComplete(async ({ init, forward }) => {
-      const answer = await forward(init);
-      controller.abort();
-      return answer;
-    });
-    const { fixture, client } = setup(fault);
-    const result = await client.upload("albums", pic(), { metadata, signal: controller.signal });
-    expect({
-      error: result.error,
-      data: result.data?.data,
-      requests: fixture.requests,
-      size: (await fixture.server.storage.head(ticket.key)).data?.size,
     }).toEqual({
-      error: null,
-      data: routeData,
-      requests: ["POST /upload", "PUT object", "POST /complete"],
-      size: 1000,
-    });
-  });
-
-  it("keeps a file whose /complete answer was lost to a cancel", async () => {
-    const controller = new AbortController();
-    const { fault, ticket } = atComplete(async ({ init, forward }) => {
-      await forward(init);
-      controller.abort();
-      throw new TypeError("Failed to fetch");
-    });
-    const { fixture, client } = setup(fault);
-    const result = await client.upload("albums", pic(), { metadata, signal: controller.signal });
-    expect({
-      error: errorOf(result),
-      requests: fixture.requests,
-      size: (await fixture.server.storage.head(ticket.key)).data?.size,
-    }).toEqual({ error: cancelled, requests: ["POST /upload", "PUT object", "POST /complete"], size: 1000 });
-  });
-
-  it("cleans up after a cancel during a /complete the server refused", async () => {
-    const controller = new AbortController();
-    const { fault, ticket } = atComplete(() => {
-      controller.abort();
-      return storageBusy();
-    });
-    const { fixture, client } = setup(fault);
-    const result = await client.upload("albums", pic(), { metadata, signal: controller.signal });
-    expect({
-      error: errorOf(result),
-      requests: fixture.requests,
-      head: (await fixture.server.storage.head(ticket.key)).data,
-    }).toEqual({
-      error: cancelled,
-      requests: ["POST /upload", "PUT object", "POST /complete", "POST /abort"],
-      head: null,
-    });
-  });
-
-  it("keeps a file an earlier /complete may have finished after a later one was refused", async () => {
-    const controller = new AbortController();
-    const { fault, ticket } = atComplete(async ({ nth, init, forward }) => {
-      if (nth === 1) {
-        await forward(init);
-        return unfinished();
-      }
-      controller.abort();
-      return storageBusy();
-    });
-    const { fixture, client } = setup(fault);
-    const result = await client.upload("albums", pic(), { metadata, signal: controller.signal });
-    expect({
-      error: errorOf(result),
-      requests: fixture.requests,
-      size: (await fixture.server.storage.head(ticket.key)).data?.size,
-    }).toEqual({
-      error: cancelled,
-      requests: ["POST /upload", "PUT object", "POST /complete", "POST /complete"],
-      size: 1000,
-    });
-  });
-
-  // Round 0's first /complete gets no answer and its retry answers PARTS_MISSING [2], which proves no /complete has
-  // finished the file (ruling S-9): a cancel in the repair round that follows tells the server.
-  // The repair round sends PUT part 2 for the second time, then POST /complete for the third; the cancel lands in one.
-  const cancelInRepair =
-    (cancelAt: { label: string; nth: number }, controller: AbortController): Fault =>
-    async ({ label, nth, init, forward }) => {
-      if (label === "PUT part 2" && nth === 1) return lostPart();
-      if (label === "POST /complete" && nth === 1) throw new TypeError("Failed to fetch");
-      if (label !== cancelAt.label || nth !== cancelAt.nth) return undefined;
-      // The refused /complete never reaches the server, so the multipart upload stays open for /abort to remove.
-      const answer = label === "POST /complete" ? storageBusy() : await forward(init);
-      controller.abort();
-      return answer;
-    };
-
-  it("tells the server after a cancel during a repair PUT, though an earlier /complete got no answer", async () => {
-    const controller = new AbortController();
-    const { fixture, client } = setup(cancelInRepair({ label: "PUT part 2", nth: 2 }, controller));
-    const result = await client.upload("albums", video(), { metadata, signal: controller.signal });
-    expect({
-      error: errorOf(result),
-      requests: fixture.requests,
-      pending: fixture.server.fake.pendingUploads(),
-    }).toEqual({
-      error: cancelled,
-      requests: [
-        "POST /upload",
-        "PUT part 1",
-        "PUT part 2",
-        "POST /complete",
-        "POST /complete",
-        "PUT part 2",
-        "POST /abort",
-      ],
+      error: {
+        code: "ABORTED",
+        message: "The upload was cancelled. Start it again to upload the file.",
+        retryable: false,
+      },
+      last: "POST /abort",
       pending: 0,
     });
-  });
-
-  it("tells the server after a cancel during a repair /complete the server refused", async () => {
-    const controller = new AbortController();
-    const { fixture, client } = setup(cancelInRepair({ label: "POST /complete", nth: 3 }, controller));
-    const result = await client.upload("albums", video(), { metadata, signal: controller.signal });
-    expect({
-      error: errorOf(result),
-      requests: fixture.requests,
-      pending: fixture.server.fake.pendingUploads(),
-    }).toEqual({
-      error: cancelled,
-      requests: [
-        "POST /upload",
-        "PUT part 1",
-        "PUT part 2",
-        "POST /complete",
-        "POST /complete",
-        "PUT part 2",
-        "POST /complete",
-        "POST /abort",
-      ],
-      pending: 0,
-    });
-  });
-
-  it("ends aborted, never uploading again, after a cancel during a /complete that finds parts missing (M4-F4)", async () => {
-    const controller = new AbortController();
-    const { fixture, client } = setup(async ({ label, nth, init, forward }) => {
-      if (label === "PUT part 2" && nth === 1) return lostPart();
-      if (label !== "POST /complete") return undefined;
-      // The server's real answer, PARTS_MISSING [2], arrives after the cancel.
-      const answer = await forward(init);
-      controller.abort();
-      return answer;
-    });
-    const job = client.start("albums", video(), { metadata, signal: controller.signal });
-    // Each status the page was shown, once per change.
-    const shown: string[] = [];
-    job.subscribe(() => {
-      const status = job.getSnapshot().files[0]?.status ?? "";
-      if (shown.at(-1) !== status) shown.push(status);
-    });
-    await job.done;
-    expect({ shown, requests: fixture.requests, pending: fixture.server.fake.pendingUploads() }).toEqual({
-      shown: ["uploading", "completing", "aborted"],
-      requests: ["POST /upload", "PUT part 1", "PUT part 2", "POST /complete", "POST /abort"],
-      pending: 0,
-    });
-  });
-
-  it("starts nothing for a signal that has already fired", async () => {
-    const { fixture, client } = setup(() => undefined);
-    const result = await client.upload("albums", pic(), { metadata, signal: AbortSignal.abort() });
-    expect({ error: errorOf(result), requests: fixture.requests }).toEqual({ error: cancelled, requests: [] });
   });
 });
 

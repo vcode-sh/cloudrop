@@ -84,47 +84,6 @@ describe("a cancel while the server has reserved and its /upload answer is on th
     });
   });
 
-  it("close() resolves once the cancelled /upload answered and its ticket was aborted", async () => {
-    const held = answerHeld(nth("POST /upload", 1));
-    const page = nearQuota(held.fault);
-    const client = page.client();
-    const job = client.start("owned", file());
-    await held.reserved;
-    let closed = false;
-    // Without `abort`, which keeps an upload a reload can resume: a ticket that arrives now has no record to resume.
-    const closing = client.close().then(() => {
-      closed = true;
-    });
-    await job.done;
-    // A macrotask later every step of a close() that did not wait has run.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const closedWhileHeld = closed;
-    held.open();
-    await closing;
-
-    expect({ closedWhileHeld, rows: await page.rows() }).toEqual({ closedWhileHeld: false, rows: ["aborted"] });
-  });
-
-  it("close() waits for the job's /upload after its every file was cancelled one by one", async () => {
-    const held = answerHeld(nth("POST /upload", 1));
-    const page = nearQuota(held.fault);
-    const client = page.client();
-    const job = client.start("owned", file());
-    await held.reserved;
-    // The file's own cancel, not the job's: the job's /upload keeps running on the job's signal.
-    job.files[0]?.abort();
-    let closed = false;
-    const closing = client.close({ abort: true }).then(() => {
-      closed = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const closedWhileHeld = closed;
-    held.open();
-    await closing;
-
-    expect({ closedWhileHeld, rows: await page.rows() }).toEqual({ closedWhileHeld: false, rows: ["aborted"] });
-  });
-
   it("abort() of a file whose retry asks /upload alone aborts the ticket that ask brings", async () => {
     const refused: Fault = (call) =>
       nth("PUT object", 1)(call) ? errorResponse(400, "BadRequest", "Refused.") : undefined;

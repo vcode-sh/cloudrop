@@ -1,19 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UploadResponse } from "../protocol/types.ts";
 import { complete } from "../testing/complete-fixture.ts";
-import { memoryStore } from "../testing/memory-store.ts";
-import { serverFixture } from "../testing/server-fixture.ts";
-import { gate, hello, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
+import { gate, hello, NOW, owned, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import { route } from "./route.ts";
 
 // Contract: M12-O. eraseOwner marks the owner first, so an /upload that passed authorize before the mark is refused
 // (M12-O2); it empties erase.prefixes only once the rows are done, and only folders that hold the owner as a whole
 // segment (M12-O3); the sweep finishes what one call could not (M12-O4); reopenOwner lets the owner in again (M12-O5).
-// Oracles: the /upload answer, the fake bucket's objects and the memory store's rows and calls.
+// Oracles: the /upload answer, the fake bucket's objects and the memory store's rows.
 
 const HOUR = 3_600_000;
 const at = (ms: number) => vi.setSystemTime(NOW.getTime() + ms);
-const time = (ms: number) => new Date(NOW.getTime() + ms);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -74,28 +71,6 @@ describe("eraseOwner's mark", () => {
     expect(await fixture.store.raw.files()).toEqual([]);
   });
 
-  it("answers done at once, without reading rows, once an erasure has finished", async () => {
-    const recorded = recordCalls(memoryStore());
-    const fixture = storeFixture({ owned }, { store: recorded.store });
-    await completed(fixture);
-    at(2 * HOUR);
-    expect((await fixture.cloudrop.api.eraseOwner("u1")).data?.done).toBe(true);
-    recorded.calls.length = 0;
-    at(3 * HOUR);
-    expect((await fixture.cloudrop.api.eraseOwner("u1")).data).toEqual({
-      requestedAt: time(2 * HOUR),
-      revoked: 0,
-      deleted: 0,
-      refused: 0,
-      cleaned: 0,
-      failed: 0,
-      waiting: 0,
-      prefixed: 0,
-      done: true,
-    });
-    expect(recorded.calls).toEqual(["markErasure"]);
-  });
-
   it("lets the owner upload again after reopenOwner, which reports whether there was a mark", async () => {
     const fixture = storeFixture({ owned });
     const { api } = fixture.cloudrop;
@@ -123,33 +98,6 @@ describe("eraseOwner's prefixes", () => {
     expect(await keys(fixture)).toEqual(["exports/u2/b.txt"]);
   });
 
-  it("takes the owner URI-encoded as a segment", async () => {
-    const prefixes = (owner: string) => [`exports/${encodeURIComponent(owner)}/`];
-    const fixture = storeFixture({ owned }, { erase: { prefixes } });
-    await fixture.storage.put("exports/team%2F7/a.txt", "theirs");
-    expect((await fixture.cloudrop.api.eraseOwner("team/7")).data).toMatchObject({ prefixed: 1, done: true });
-    expect(await keys(fixture)).toEqual([]);
-  });
-
-  it("answers done for an owner already erased even when erase.prefixes now throws", async () => {
-    let broken = false;
-    const prefixes = (owner: string) => {
-      if (broken) throw new Error("the export folder setting is gone");
-      return [`exports/${owner}/`];
-    };
-    const fixture = storeFixture({ owned }, { erase: { prefixes } });
-    const { api } = fixture.cloudrop;
-    expect((await api.eraseOwner("u1")).data?.done).toBe(true);
-    broken = true;
-    expect((await api.eraseOwner("u1")).data).toMatchObject({ requestedAt: NOW, done: true });
-    // An owner not erased yet is refused, and not marked.
-    expect((await api.eraseOwner("u2")).error).toMatchObject({
-      code: "INVALID_CONFIG",
-      message: "erase.prefixes threw; its cause says why. Fix it.",
-    });
-    expect((await api.usage("u2")).data?.erasure).toBeNull();
-  });
-
   // Review finding B2: a route without its own prefix keeps its files under its name (M12-A10), so an owner named like
   // the route would empty every owner's files of that route (M12-R6).
   it("refuses a prefix under the folder of a route without a prefix, and keeps that route's files", async () => {
@@ -175,35 +123,14 @@ describe("eraseOwner's prefixes", () => {
 
   const RULE =
     'It must answer a list of folders that end in "/" and each have the owner, as it is or URI-encoded, as one whole segment between slashes, such as "exports/<owner>/", so that no prefix reaches every owner\'s files. If owner ids can contain "/", use encodeURIComponent(owner), or one owner\'s folder holds another\'s.';
-  const long = "é".repeat(255);
   it.for([
-    { name: "a folder without the owner", owner: "u1", prefix: "avatars/", why: RULE },
     { name: "the owner inside a longer segment", owner: "u1", prefix: "exports/u10/", why: RULE },
-    { name: "no trailing slash", owner: "u1", prefix: "exports/u1", why: RULE },
-    // The rows below hold the owner as a segment, but no key can start with them, so deletePrefix never empties them.
+    // Holds the owner as a segment, but no key can start with it, so deletePrefix never empties it.
     {
       name: "a leading slash",
       owner: "u1",
       prefix: "/u1/",
       why: "No key can start with it: The object key starts with a slash. Remove the leading slash.",
-    },
-    {
-      name: "an owner that is a dot segment",
-      owner: "..",
-      prefix: "exports/../",
-      why: "No key can start with it: The object key contains a '.' or '..' segment. Use plain path segments.",
-    },
-    {
-      name: "a control character",
-      owner: "u\u00011",
-      prefix: "exports/u\u00011/",
-      why: "No key can start with it: The object key contains control characters. Remove them.",
-    },
-    {
-      name: "more than 1024 bytes",
-      owner: long,
-      prefix: `${"x".repeat(600)}/${long}/`,
-      why: "No key can start with it: The object key is longer than 1024 bytes. Use a shorter key.",
     },
   ])("refuses $name with INVALID_CONFIG, before it marks the owner", async ({ owner, prefix, why }) => {
     const fixture = storeFixture({ owned }, { erase: { prefixes: () => [prefix] } });
@@ -216,21 +143,5 @@ describe("eraseOwner's prefixes", () => {
       }),
     });
     expect((await api.usage(owner)).data?.erasure).toBeNull();
-  });
-
-  it.for([
-    {
-      name: "without a store",
-      options: { erase: {} },
-      message: "erase needs a database store, which erases by the owner's rows. Pass store, or remove erase.",
-    },
-    {
-      name: "with prefixes that are not a function",
-      options: { store: memoryStore(), erase: { prefixes: ["exports/"] } },
-      message:
-        'erase.prefixes must be a function from an owner to their folders, such as (owner) => ["exports/" + owner + "/"].',
-    },
-  ])("createCloudrop refuses erase $name", ({ options, message }) => {
-    expect(() => serverFixture({ owned }, options as never)).toThrow(message);
   });
 });

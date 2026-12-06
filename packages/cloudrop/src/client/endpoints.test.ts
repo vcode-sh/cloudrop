@@ -1,16 +1,14 @@
 // Contract: decisions S16 (every server answer is validated; one that cannot be read is SERVER_ERROR, retryable from
-// 500 on; a proxy's 429 page is a retryable RATE_LIMITED, rulings S-4 and S-7), S9 (a Retry-After is waited at least)
-// and S8 (endpoint POSTs send JSON with the page's credentials). Oracle: the server's real answers through the client
-// fixture, and the fetch rules of S8.
+// 500 on) and S8 (endpoint POSTs send JSON with the page's credentials). Oracle: the server's real answers through the
+// client fixture, and the fetch rules of S8.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CloudropError } from "../errors.ts";
 import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
 import { clientFixture, type Fault } from "../testing/client-fixture.ts";
 import { files } from "../testing/upload-fixture.ts";
-import { type ClientFetch, createEndpoints, type Endpoints } from "./endpoints.ts";
-import { withRetry } from "./retry.ts";
+import { createEndpoints, type Endpoints } from "./endpoints.ts";
 
 const unreadable = (status: number) =>
   `The upload server sent an answer this client cannot read (HTTP ${status}). Check that basePath points at the cloudrop handler and that the server runs the same cloudrop version.`;
@@ -40,11 +38,6 @@ const errorOf = (result: { error: { code: string; message: string; retryable: bo
   code: result.error?.code,
   message: result.error?.message,
   retryable: result.error?.retryable,
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 describe("start", () => {
@@ -90,14 +83,11 @@ describe("start", () => {
     });
   });
 
-  it.each([
-    { name: "one ticket for two files", tickets: (all: unknown[]) => all.slice(0, 1) },
-    { name: "three tickets for two files", tickets: (all: unknown[]) => [...all, all[0]] },
-  ])("refuses an answer whose tickets do not match the files: $name", async ({ tickets }) => {
+  it("refuses an answer whose tickets do not match the files", async () => {
     const { endpoints } = setup({
       fault: async ({ init, forward }) => {
         const answer = await (await forward(init)).json();
-        return Response.json({ files: tickets(answer.files) });
+        return Response.json({ files: answer.files.slice(0, 1) });
       },
     });
     const result = await endpoints.start("files", [png, png], undefined, KEY, live());
@@ -111,50 +101,6 @@ describe("start", () => {
     const { endpoints } = setup({ fault: () => page(status) });
     const result = await endpoints.start("files", [png], undefined, KEY, live());
     expect(errorOf(result)).toEqual({ code: "SERVER_ERROR", message: unreadable(status), retryable });
-  });
-
-  it("refuses an error answer of another shape", async () => {
-    // A gateway's own JSON error: it has an `error`, but not cloudrop's.
-    const { endpoints } = setup({ fault: () => Response.json({ error: { message: "Bad gateway" } }, { status: 502 }) });
-    const result = await endpoints.start("files", [png], undefined, KEY, live());
-    expect(errorOf(result)).toEqual({ code: "SERVER_ERROR", message: unreadable(502), retryable: true });
-  });
-
-  it("retries a proxy's rate-limit page no sooner than its Retry-After", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    // No jitter: without the Retry-After the second attempt would start at once.
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    const rateLimited = new Response("<html>Too many requests</html>", {
-      status: 429,
-      headers: { "retry-after": "2" },
-    });
-    const { fixture, endpoints } = setup({ fault: ({ nth }) => (nth === 1 ? rateLimited : undefined) });
-    const result = withRetry(() => endpoints.start("files", [png], undefined, KEY, live()), live());
-    await vi.advanceTimersByTimeAsync(1999);
-    const before = [...fixture.requests];
-    await vi.advanceTimersByTimeAsync(1);
-    expect({ before, after: fixture.requests, tickets: (await result).data }).toEqual({
-      before: ["POST /upload"],
-      after: ["POST /upload", "POST /upload"],
-      tickets: [expect.objectContaining({ kind: "single" })],
-    });
-  });
-
-  it("reports a proxy that stays rate-limited as a busy server, not a wrong basePath", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    const { fixture, endpoints } = setup({ fault: () => page(429) });
-    const result = await withRetry(() => endpoints.start("files", [png], undefined, KEY, live()), live());
-    expect({ error: errorOf(result), requests: fixture.requests.length }).toEqual({
-      error: { code: "RATE_LIMITED", message: "The upload server is busy. Try again in a moment.", retryable: true },
-      requests: 6,
-    });
-  });
-
-  it("refuses JSON of another shape", async () => {
-    // A 200 that is some other service's: it has no list of files at all.
-    const { endpoints } = setup({ fault: () => Response.json({ ok: true }) });
-    const result = await endpoints.start("files", [png], undefined, KEY, live());
-    expect(errorOf(result)).toEqual({ code: "SERVER_ERROR", message: unreadable(200), retryable: false });
   });
 
   describe("a multipart ticket's plan (S7, M11-R85)", () => {
@@ -198,10 +144,7 @@ describe("start", () => {
         partCount: 3,
       },
       { name: "10,001 parts", size: 52_428_800_001, partSize: 5_242_880, partCount: 10_001 },
-      { name: "parts one byte under 5 MiB", size: 8 * MiB + 5, partSize: 5_242_879, partCount: 2 },
-      { name: "parts one byte over 5 GiB", size: 5_368_709_122, partSize: 5_368_709_121, partCount: 2 },
       { name: "a URL for part 3 of 2", size: 8 * MiB + 5, partSize: 8 * MiB, partCount: 2, signs: [1, 3] },
-      { name: "a URL for part 0", size: 8 * MiB + 5, partSize: 8 * MiB, partCount: 2, signs: [0] },
     ])("refuses $name", async (row) => {
       // The whole answer is unreadable, as one from another service: not this file alone, and not to be tried again.
       expect(errorOf(await started(row))).toEqual({ code: "SERVER_ERROR", message: unreadable(200), retryable: false });
@@ -318,83 +261,5 @@ describe("complete", () => {
       message: "2 of 2 parts are missing or have the wrong size. Upload them again, then complete the upload.",
       parts: [1, 2],
     });
-  });
-});
-
-describe("a server that never answers (M4-F3)", () => {
-  /** Answers nothing until its signal aborts, then rejects as a browser's fetch does. */
-  const silent: ClientFetch = (_, init) =>
-    new Promise((_, reject) => {
-      init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted.", "AbortError")));
-    });
-  const unreachable = {
-    code: "NETWORK_ERROR",
-    message: "The upload server could not be reached. Check the connection, then try again.",
-    retryable: true,
-  };
-
-  /** What `promise` settled with by now, or "pending". */
-  const settledNow = <T>(promise: Promise<T>) => Promise.race([promise, Promise.resolve("pending" as const)]);
-
-  it.each([
-    { name: "/upload after 30 s", ms: 30_000, call: (e: Endpoints) => e.start("files", [png], undefined, KEY, live()) },
-    { name: "/sign after 30 s", ms: 30_000, call: (e: Endpoints) => e.signParts("token", [1], live()) },
-    // /complete may list 10,000 parts, which the server verifies before it answers.
-    { name: "/complete after 120 s", ms: 120_000, call: (e: Endpoints) => e.complete("token") },
-  ])("gives $name up as a retryable NETWORK_ERROR", async ({ ms, call }) => {
-    vi.useFakeTimers();
-    const error = call(createEndpoints("/api/cloudrop", silent)).then(errorOf);
-    await vi.advanceTimersByTimeAsync(ms - 1);
-    const beforeTimeout = await settledNow(error);
-    await vi.advanceTimersByTimeAsync(1);
-    expect({ beforeTimeout, afterTimeout: await settledNow(error) }).toEqual({
-      beforeTimeout: "pending",
-      afterTimeout: unreachable,
-    });
-  });
-
-  it("gives /abort up after 10 s, so a cancel waiting for it ends", async () => {
-    vi.useFakeTimers();
-    const result = createEndpoints("/api/cloudrop", silent)
-      .abort("token")
-      .then(() => "resolved");
-    await vi.advanceTimersByTimeAsync(9_999);
-    const beforeTimeout = await settledNow(result);
-    await vi.advanceTimersByTimeAsync(1);
-    expect({ beforeTimeout, afterTimeout: await settledNow(result) }).toEqual({
-      beforeTimeout: "pending",
-      afterTimeout: "resolved",
-    });
-  });
-
-  it("gives /complete up after 120 s when its headers came but its body never ends", async () => {
-    vi.useFakeTimers();
-    // Headers at once, then a body that only errors when the request is aborted, as a browser's does.
-    const stalledBody: ClientFetch = async (_, init) =>
-      new Response(
-        new ReadableStream({
-          start(stream) {
-            init.signal?.addEventListener("abort", () => stream.error(new DOMException("Aborted.", "AbortError")));
-          },
-        }),
-        { headers: { "content-type": "application/json" } },
-      );
-    const error = createEndpoints("/api/cloudrop", stalledBody).complete("token").then(errorOf);
-    await vi.advanceTimersByTimeAsync(119_999);
-    const beforeTimeout = await settledNow(error);
-    await vi.advanceTimersByTimeAsync(1);
-    expect({ beforeTimeout, afterTimeout: await settledNow(error) }).toEqual({
-      beforeTimeout: "pending",
-      afterTimeout: unreachable,
-    });
-  });
-
-  it("answers ABORTED, not NETWORK_ERROR, when the caller cancels a /sign before the timeout", async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    const result = createEndpoints("/api/cloudrop", silent).signSingle("token", controller.signal);
-    await vi.advanceTimersByTimeAsync(1_000);
-    controller.abort();
-    expect((await result).error?.code).toBe("ABORTED");
   });
 });

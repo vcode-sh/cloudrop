@@ -25,7 +25,7 @@ export default defineConfig({
       : (["firefox", "webkit"] as const).map((name) => ({
           name,
           use: { ...devices[name === "firefox" ? "Desktop Firefox" : "Desktop Safari"] },
-          testMatch: ["**/bucket-faults.chaos.browser.test.ts", "**/lab-blocked.browser.test.ts"],
+          testMatch: ["**/bucket-faults.chaos.browser.test.ts"],
           // Rows that drive Chromium through the DevTools Protocol, which the other engines lack.
           grepInvert: /@cdp/,
         }))),

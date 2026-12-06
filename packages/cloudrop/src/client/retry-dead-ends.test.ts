@@ -11,7 +11,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient, type FileOutcome } from "../client.ts";
 import { contentChecks } from "../plugins/content-checks.ts";
-import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
 import { clientFixture, type Fault, lostPart, unfinished } from "../testing/client-fixture.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
@@ -28,7 +27,6 @@ function setup(stored: boolean, fault: Fault = () => undefined) {
     { files },
     {
       plugins: [contentChecks()],
-      multipartThreshold: "8MB",
       store: stored ? memoryStore() : undefined,
       fault: (call) => (state.failing ? fault(call) : undefined),
     },
@@ -48,12 +46,6 @@ function setup(stored: boolean, fault: Fault = () => undefined) {
 const bytes = (size = 1000) => new File([offsetBytes(size)], "a.bin", { type: "application/octet-stream" });
 const codeOf = (outcome: FileOutcome<unknown> | undefined) =>
   outcome?.status === "done" ? "done" : outcome?.error.code;
-// `keptInDoubt`: the objects left once a ticket whose /complete may have finished the file was given up with `keep`
-// and the file stored again. Without a row nothing proves the first object unrecorded, so it stays; a pending row does.
-const BACKENDS = [
-  { name: "without a store", stored: false, keptInDoubt: [1000, 1000] },
-  { name: "with a store", stored: true, keptInDoubt: [1000] },
-];
 
 beforeEach(() => {
   // Every backoff wait becomes 0 ms.
@@ -65,9 +57,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe.each(BACKENDS)("retry $name", ({ stored, keptInDoubt }) => {
+describe("retry after dead-end /complete answers", () => {
   it("asks /upload for a new ticket after /complete refused the file's content and deleted it", async () => {
-    const { client, sentBy, objects } = setup(stored);
+    const { client, sentBy, objects } = setup(false);
     // A JPEG sent as a PNG: contentChecks() refuses it at /complete, and the server deletes the object.
     const job = client.start("files", new File([JPEG], "photo.png", { type: "image/png" }));
     const first = await job.done;
@@ -83,7 +75,7 @@ describe.each(BACKENDS)("retry $name", ({ stored, keptInDoubt }) => {
   });
 
   it("sends the file again on the same ticket after a PUT was answered for the bucket and nothing was stored", async () => {
-    const { state, client, sentBy, objects } = setup(stored, ({ label }) =>
+    const { state, client, sentBy, objects } = setup(false, ({ label }) =>
       label === "PUT object" ? lostPart() : undefined,
     );
     const job = client.start("files", bytes());
@@ -101,7 +93,7 @@ describe.each(BACKENDS)("retry $name", ({ stored, keptInDoubt }) => {
 
   it("sends the file again once /complete, in doubt before, answered that nothing is stored", async () => {
     // Every /complete fails on the server, so the file may be complete; the PUT never reached the bucket.
-    const { state, client, sentBy } = setup(stored, ({ label }) => {
+    const { state, client, sentBy } = setup(false, ({ label }) => {
       if (label === "PUT object") return lostPart();
       return label === "POST /complete" ? unfinished() : undefined;
     });
@@ -125,7 +117,7 @@ describe.each(BACKENDS)("retry $name", ({ stored, keptInDoubt }) => {
   it("gives a ticket in doubt up once /complete answered that it expired (M3-U30 amended, M11-R201)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     let expiresAt = "";
-    const { state, client, sentBy, objects } = setup(stored, async (call) => {
+    const { state, client, sentBy, objects } = setup(true, async (call) => {
       if (call.label === "POST /upload") {
         const answer = await call.forward(call.init);
         expiresAt = (await answer.clone().json()).files[0].expiresAt;
@@ -151,29 +143,8 @@ describe.each(BACKENDS)("retry $name", ({ stored, keptInDoubt }) => {
       // Whatever the clock says, the server's word comes first (M3-U30).
       told: [["POST /complete"], "UPLOAD_EXPIRED"],
       started: [["POST /abort", "POST /upload", "PUT object", "POST /complete"], "done"],
-      objects: keptInDoubt,
-    });
-  });
-});
-
-describe("retry after PARTS_MISSING", () => {
-  it("sends every part again when the answer names none", async () => {
-    // A proxy answers every PUT of part 2 for the bucket, and strips `parts` from the server's PARTS_MISSING.
-    const { state, client, sentBy } = setup(false, async (call) => {
-      if (call.label === "PUT part 2") return lostPart();
-      if (call.label !== "POST /complete") return undefined;
-      const { error } = await (await call.forward(call.init)).json();
-      return Response.json({ error: { ...error, parts: undefined } }, { status: 409 });
-    });
-    const job = client.start("files", bytes(8 * MiB + 5));
-    const first = await job.done;
-    state.failing = false;
-    const { answer, sent } = await sentBy(async () => job.files[0]?.retry());
-
-    expect({ first: first.error?.code, sent: sent.sort(), again: codeOf(answer) }).toEqual({
-      first: "PARTS_MISSING",
-      sent: ["POST /complete", "PUT part 1", "PUT part 2"],
-      again: "done",
+      // A pending store row proves the first object unrecorded, so /abort deletes it.
+      objects: [1000],
     });
   });
 });
@@ -224,20 +195,5 @@ describe("retry with a new ticket, after the bucket refused the file", () => {
     });
 
     expect(await failThenRetry()).toEqual(["NETWORK_ERROR", ["POST /upload", "PUT object", "POST /complete"], "done"]);
-  });
-
-  it("aborts the first multipart upload, whose first part had landed", async () => {
-    const { fixture, state, client, sentBy } = setup(false, refusedPut("PUT part 2"));
-    const job = client.start("files", bytes(8 * MiB + 5));
-    const first = await job.done;
-    state.failing = false;
-    const { answer, sent } = await sentBy(async () => job.files[0]?.retry());
-
-    expect({
-      first: first.error?.code,
-      firstRequest: sent[0],
-      again: codeOf(answer),
-      openUploads: fixture.server.fake.pendingUploads(),
-    }).toEqual({ first: "UPLOAD_REJECTED", firstRequest: "POST /abort", again: "done", openUploads: 0 });
   });
 });

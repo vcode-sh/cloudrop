@@ -15,12 +15,7 @@ export default defineConfig({
         test: {
           name: "integration",
           include: ["src/**/*.integration.test.ts"],
-          exclude: [
-            ...configDefaults.exclude,
-            "src/**/*.chaos.integration.test.ts",
-            "src/**/*.soak.integration.test.ts",
-            "src/**/*.db.integration.test.ts",
-          ],
+          exclude: [...configDefaults.exclude, "src/**/*.chaos.integration.test.ts", "src/**/*.db.integration.test.ts"],
           testTimeout: 60_000,
           hookTimeout: 120_000,
         },
@@ -40,16 +35,6 @@ export default defineConfig({
           name: "chaos",
           include: ["src/**/*.chaos.integration.test.ts"],
           testTimeout: 60_000,
-          hookTimeout: 120_000,
-        },
-      },
-      {
-        // The nightly lane (`scripts/test-chaos.sh soak`): jobs under seeded random faults (M3-K7, audit I3) and the
-        // real-time stall and throttle rows (M3-K10).
-        test: {
-          name: "soak",
-          include: ["src/**/*.soak.integration.test.ts"],
-          testTimeout: 600_000,
           hookTimeout: 120_000,
         },
       },

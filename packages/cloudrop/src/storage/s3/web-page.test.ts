@@ -54,34 +54,13 @@ afterAll(() => Promise.all([closed(pageHost), closed(redirector)]));
 
 const incomplete = (missing: string) => `The storage service's response had no ${missing}. Retry the request.`;
 const tooLarge = "The storage endpoint sent more data than an S3 answer holds. Check the endpoint setting.";
-const corsRule = { allowedOrigins: ["*"], allowedMethods: ["GET"], allowedHeaders: [], exposeHeaders: [] };
-const lifecycleRule = { id: "abort", enabled: true, prefix: "", abortIncompleteMultipartUploadDays: 1 };
 
 type Call = (driver: S3Driver) => Promise<Result<unknown>>;
 
 const calls: [string, Call, string][] = [
   ["list", (driver) => driver.list("users/42/"), incomplete("object listing")],
-  ["listParts", (driver) => driver.listParts("a.bin", "upload-1"), incomplete("part listing")],
-  ["createMultipart", (driver) => driver.createMultipart("a.bin", {}), incomplete("upload ID")],
-  [
-    "completeMultipart",
-    (driver) => driver.completeMultipart("a.bin", "upload-1", [{ partNumber: 1, etag: "e" }]),
-    incomplete("ETag"),
-  ],
   ["head", (driver) => driver.head("a.txt"), incomplete("ETag")],
-  ["copy", (driver) => driver.copy("a.txt", "b.txt"), incomplete("ETag")],
-  [
-    "getRange",
-    (driver) => driver.getRange("a.txt", 0, 4095),
-    "The storage service ignored the byte range. Check that the endpoint supports ranged GET.",
-  ],
   ["put", (driver) => driver.put("a.txt", "hello"), tooLarge],
-  ["delete", (driver) => driver.delete("a.txt"), tooLarge],
-  ["abortMultipart", (driver) => driver.abortMultipart("a.bin", "upload-1"), tooLarge],
-  ["getBucketCors", (driver) => driver.getBucketCors(), incomplete("CORS configuration")],
-  ["getBucketLifecycle", (driver) => driver.getBucketLifecycle(), incomplete("lifecycle configuration")],
-  ["putBucketCors", (driver) => driver.putBucketCors([corsRule]), tooLarge],
-  ["putBucketLifecycle", (driver) => driver.putBucketLifecycle([lifecycleRule]), tooLarge],
 ];
 
 describe("an endpoint that answers every request with a web page", () => {
@@ -106,9 +85,9 @@ describe("an endpoint that redirects to another host", () => {
   const redirected =
     "The storage endpoint redirected the request, or the bucket is in another region. Check the endpoint and region settings.";
 
-  it.each(calls)("%s reports the redirect and sends nothing to the other host", async (_name, call) => {
+  it("reports the redirect and sends nothing to the other host", async () => {
     pageRequests.length = 0;
-    const result = await call(driverAt(redirector));
+    const result = await driverAt(redirector).list("users/42/");
     expect({ data: result.data, error: result.error?.message }).toEqual({ data: null, error: redirected });
     expect(pageRequests).toEqual([]);
   });

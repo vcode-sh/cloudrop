@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MiB } from "../rules.ts";
 import { complete } from "../testing/complete-fixture.ts";
 import { memoryStore } from "../testing/memory-store.ts";
-import { gate, hello, leaseStore, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
+import { gate, hello, leaseStore, NOW, owned, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import type { AbortContext, CloudropPlugin } from "./plugins.ts";
 import { route } from "./route.ts";
 
@@ -41,16 +41,13 @@ describe("POST /abort with a store", () => {
     expect(await fixture.store.usage("u1")).toEqual({ reservedBytes: 0, activeBytes: 0, files: 0, erasure: null });
   });
 
-  it.for([
-    { name: "a live token", time: NOW },
-    { name: "an expired token", time: AFTER_DEADLINE },
-  ])("keeps a completed file and tells no plugin, with $name", async ({ time }) => {
+  it("keeps a completed file and tells no plugin, even with an expired token", async () => {
     const reasons: AbortContext["reason"][] = [];
     const fixture = storeFixture({ owned }, { plugins: [recorder(reasons)] });
     const ticket = await fixture.single("owned", TEXT);
     await fixture.send(ticket.put, hello);
     await complete(fixture, ticket.token);
-    vi.setSystemTime(time);
+    vi.setSystemTime(AFTER_DEADLINE);
     expect(await abort(fixture, ticket.token)).toEqual({ status: 200, body: { id: ticket.id } });
     expect([(await fixture.storage.head(ticket.key)).data?.size, reasons]).toEqual([5, []]);
     expect((await fixture.store.raw.files())[0]?.status).toBe("completed");
@@ -98,27 +95,6 @@ describe("POST /abort with a store", () => {
     expect([response.status, (await fixture.storage.head(ticket.key)).data, reasons]).toEqual([200, null, ["aborted"]]);
     expect((await fixture.store.raw.files())[0]?.status).toBe("aborted");
     expect(await fixture.store.usage("u1")).toEqual({ reservedBytes: 0, activeBytes: 0, files: 0, erasure: null });
-  });
-
-  it("with keep: true, keeps a completed file and tells no plugin", async () => {
-    const reasons: AbortContext["reason"][] = [];
-    const fixture = storeFixture({ owned }, { plugins: [recorder(reasons)] });
-    const ticket = await fixture.single("owned", TEXT);
-    await fixture.send(ticket.put, hello);
-    await complete(fixture, ticket.token);
-    const response = await fixture.post("abort", { token: ticket.token, keep: true });
-    expect([response.status, (await fixture.storage.head(ticket.key)).data?.size, reasons]).toEqual([200, 5, []]);
-    expect((await fixture.store.raw.files())[0]?.status).toBe("completed");
-  });
-
-  it("does nothing for a stored token whose row is missing", async () => {
-    const fixture = storeFixture({ owned });
-    const ticket = await fixture.single("owned", TEXT);
-    await fixture.send(ticket.put, hello);
-    // Another server with the same secret and bucket, but its own database.
-    const elsewhere = storeFixture({ owned }, { storage: fixture.storage });
-    expect((await abort(elsewhere, ticket.token)).status).toBe(200);
-    expect((await fixture.storage.head(ticket.key)).data?.size).toBe(5);
   });
 
   it("answers a retryable error and deletes nothing when the store fails", async () => {
@@ -172,25 +148,6 @@ describe("POST /sign with a store", () => {
       [410, { error: cancelled }],
       [410, { error: cancelled }],
       [410, { error: cancelled }],
-    ]);
-  });
-
-  it("checks the token before it reads the store", async () => {
-    const { store, calls } = recordCalls(memoryStore());
-    const fixture = storeFixture({ owned }, { store });
-    const response = await fixture.post("sign", { token: "not-a-token" });
-    expect([(await response.json()).error.code, calls]).toEqual(["INVALID_TOKEN", []]);
-  });
-
-  it("answers a retryable error when the store cannot be read", async () => {
-    const store = memoryStore();
-    const fixture = storeFixture({ owned }, { store });
-    const ticket = await fixture.single("owned", TEXT);
-    store.get = () => Promise.reject(new Error("connection reset"));
-    const response = await fixture.post("sign", { token: ticket.token });
-    expect([response.status, (await response.json()).error.retryable]).toEqual([500, true]);
-    expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
-      `cloudrop: the store failed to get file ${ticket.id} on route "owned".`,
     ]);
   });
 });

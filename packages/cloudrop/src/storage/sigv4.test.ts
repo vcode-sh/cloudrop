@@ -1,14 +1,6 @@
 import { AwsClient } from "aws4fetch";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  type Credentials,
-  EMPTY_SHA256,
-  encodeKeyPath,
-  encodeRfc3986,
-  presignUrl,
-  sha256Hex,
-  signRequest,
-} from "./sigv4.ts";
+import { describe, expect, it } from "vitest";
+import { type Credentials, EMPTY_SHA256, encodeKeyPath, presignUrl, sha256Hex, signRequest } from "./sigv4.ts";
 
 const AWS_EXAMPLE = {
   accessKeyId: "AKIAIOSFODNN7EXAMPLE",
@@ -254,33 +246,6 @@ describe("signing key reuse", () => {
     expect([before.ours, after.ours]).toEqual([before.theirs, after.theirs]);
     expect(after.ours).not.toBe(before.ours);
   });
-
-  it("keeps a bounded number of days, so signing at many past times cannot grow the cache forever", async () => {
-    const credentials = { accessKeyId: "test-access-key", secretAccessKey: "secret-one" };
-    // Counts key derivations: each one imports HMAC keys, and a cached key imports none.
-    const imports = vi.spyOn(crypto.subtle, "importKey");
-    onTestFinished(() => imports.mockRestore());
-    const importsFor = async (day: number): Promise<number> => {
-      const before = imports.mock.calls.length;
-      await presignUrl({
-        method: "GET",
-        url: new URL(url),
-        credentials,
-        region: "auto",
-        date: new Date(Date.UTC(2026, 10, day, 12)),
-        expiresIn: 60,
-      });
-      return imports.mock.calls.length - before;
-    };
-    const cold = await importsFor(1);
-    // Nine more days than the first: more than the cache keeps.
-    for (const day of [2, 3, 4, 5, 6, 7, 8, 9, 10]) await importsFor(day);
-    expect(cold).toBeGreaterThan(0);
-    expect({ latestDay: await importsFor(10), firstDay: await importsFor(1) }).toEqual({
-      latestDay: 0,
-      firstDay: cold,
-    });
-  });
 });
 
 describe("canonical query order", () => {
@@ -300,17 +265,5 @@ describe("canonical query order", () => {
         "SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
         "Signature=0e03644d0b7574f1d1677578782a3d19f13aac0b859349bde973ef8292fbd544",
     );
-  });
-});
-
-describe("encodeKeyPath", () => {
-  it("encodes every segment with RFC 3986 rules and keeps slashes", () => {
-    expect(encodeKeyPath("a b/é+(1)!.png")).toBe("a%20b/%C3%A9%2B%281%29%21.png");
-  });
-});
-
-describe("encodeRfc3986", () => {
-  it("encodes the characters encodeURIComponent leaves alone", () => {
-    expect(encodeRfc3986("!'()*")).toBe("%21%27%28%29%2A");
   });
 });

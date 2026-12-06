@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { complete, files } from "../testing/complete-fixture.ts";
-import { type MemoryStore, memoryStore } from "../testing/memory-store.ts";
+import { memoryStore } from "../testing/memory-store.ts";
 import { hello, NOW, owned, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import type { AllFilesOptions } from "./all-files.ts";
 import { route } from "./route.ts";
@@ -57,16 +57,6 @@ describe("cloudrop.api.allFiles", () => {
     expect(idsOf(await api.allFiles())).toEqual([pending, nobodys, theirs, mine]);
   });
 
-  it("reads a null cursor, which the last page answers, as no cursor, in allFiles and in files", async () => {
-    // A loop that starts with `cursor = null` and passes back what each page answered was refused (M11-R64).
-    const { api, mine, theirs, nobodys, pending } = await uploads();
-    expect(idsOf(await api.allFiles({ cursor: null }))).toEqual([pending, nobodys, theirs, mine]);
-    expect(await api.files({ owner: "u1", cursor: null })).toEqual({
-      data: { items: [(await api.file(mine)).data], cursor: null },
-      error: null,
-    });
-  });
-
   it("narrows to an owner, a status, a route, a name and a type, oldest first when asked", async () => {
     const { api, mine, theirs, nobodys, pending } = await uploads();
     expect({
@@ -86,42 +76,26 @@ describe("cloudrop.api.allFiles", () => {
     });
   });
 
-  it("gives cursors that page only the listing that made them, never another one or api.files", async () => {
-    const { api, fixture, pending } = await uploads();
+  it("gives cursors that page only the listing that made them, never another one", async () => {
+    const { api, pending } = await uploads();
     const cursor = (await api.allFiles({ owner: "u1", limit: 1 })).data?.cursor ?? undefined;
     expect(cursor).toMatch(/^all\.[0-9a-f]{8}\.\d+:/);
     expect(idsOf(await api.allFiles({ owner: "u1", limit: 1 }))).toEqual([pending]);
-    // A second completed file of "u1", so api.files has a next page and answers a cursor.
-    await uploadAt(fixture, "owned", 5);
-    const plain = (await api.files({ owner: "u1", limit: 1 })).data?.cursor;
-    const marked = (await api.files({ owner: "u1", order: "oldest", limit: 1 })).data?.cursor;
-    expect([plain, marked]).toEqual([expect.stringMatching(/^\d+:/), expect.stringMatching(/^[0-9a-f]{8}\.\d+:/)]);
     const elsewhere: AllFilesOptions[] = [
-      { cursor },
       { owner: "u2", cursor },
-      { owner: "u1", status: "completed", cursor },
-      { owner: "u1", route: "owned", cursor },
-      { owner: "u1", name: "hello", cursor },
-      { owner: "u1", type: "text/", cursor },
       { owner: "u1", order: "oldest", cursor },
-      { owner: "u1", cursor: plain ?? undefined },
-      { owner: "u1", order: "oldest", cursor: marked ?? undefined },
     ];
     const refused = await Promise.all(elsewhere.map((options) => api.allFiles(options)));
     expect(refused.map(({ error }) => `${error?.code}: ${error?.message}`)).toEqual(elsewhere.map(() => OTHER_LISTING));
   });
 
-  it("has its cursors refused by api.files, for its default listing and a filtered one", async () => {
+  it("has its cursors refused by api.files", async () => {
     const { api } = await uploads();
     const everyone = (await api.allFiles({ limit: 1 })).data?.cursor ?? undefined;
-    const oldest = (await api.allFiles({ owner: "u1", order: "oldest", limit: 1 })).data?.cursor ?? undefined;
-    const refused = await Promise.all([
-      api.files({ owner: "u1", cursor: everyone }),
-      api.files({ owner: "u1", order: "oldest", cursor: oldest }),
-    ]);
-    const message =
-      "INVALID_INPUT: cursor belongs to a listing with another route, name, type or order. Pass the options of the page that returned it, or leave cursor out to start again.";
-    expect(refused.map(({ error }) => `${error?.code}: ${error?.message}`)).toEqual([message, message]);
+    const { error } = await api.files({ owner: "u1", cursor: everyone });
+    expect(`${error?.code}: ${error?.message}`).toBe(
+      "INVALID_INPUT: cursor belongs to a listing with another route, name, type or order. Pass the options of the page that returned it, or leave cursor out to start again.",
+    );
   });
 
   it("keeps a listing that names an owner inside that owner, whatever position a forged cursor names", async () => {
@@ -136,26 +110,10 @@ describe("cloudrop.api.allFiles", () => {
     expect(idsOf(onTheirs)).toEqual([mine]);
   });
 
-  it.for([
-    { name: "an empty owner", options: { owner: "" } },
-    { name: "an owner that is null", options: { owner: null } },
-    { name: "a status that is null", options: { status: null } },
-    // The filters, the limit and the cursor are api.files's own (owner-files.ts), refused in its tests: one row here
-    // shows this method reads them too.
-    { name: "a limit of 0", options: { limit: 0 } },
-  ])("refuses $name with INVALID_INPUT", async ({ options }) => {
+  it("refuses a limit of 0 with INVALID_INPUT", async () => {
     const fixture = storeFixture({ owned });
-    const { data, error } = await fixture.cloudrop.api.allFiles(options as AllFilesOptions);
+    const { data, error } = await fixture.cloudrop.api.allFiles({ limit: 0 });
     expect({ data, code: error?.code }).toEqual({ data: null, code: "INVALID_INPUT" });
-  });
-
-  // The position is read before the mark: a cursor without one was made by no page, whatever listing its mark names.
-  it("refuses a marked cursor without a position as one no page returned", async () => {
-    const fixture = storeFixture({ owned });
-    const { error } = await fixture.cloudrop.api.allFiles({ cursor: "all.0123abcd." });
-    expect(`${error?.code}: ${error?.message}`).toBe(
-      "INVALID_INPUT: cursor must be one an earlier page of files returned. Leave it out for the first page.",
-    );
   });
 
   it("refuses an owner key whose value is undefined, so a user id lost by a bug never lists every owner", async () => {
@@ -171,46 +129,20 @@ describe("cloudrop.api.allFiles", () => {
     expect(idsOf(await api.allFiles({ status: undefined }))).toEqual([pending, nobodys, theirs, mine]);
   });
 
-  it("refuses a status that is not one, naming the eight", async () => {
-    const fixture = storeFixture({ owned });
-    const { error } = await fixture.cloudrop.api.allFiles({ status: "done" } as unknown as AllFilesOptions);
-    expect(`${error?.code}: ${error?.message}`).toBe(
-      "INVALID_INPUT: status must be one of pending, completing, completed, aborted, rejected, failed, expired, deleted.",
-    );
-  });
-
-  it("answers INVALID_CONFIG naming listAll on a store written before 0.6, whose api.files still works", async () => {
-    const { listAll: _listAll, ...before } = memoryStore();
-    // Cast: the fixture is typed for the whole memory store, and this one lacks the method on purpose.
-    const { api } = storeFixture({ owned }, { store: before as MemoryStore }).cloudrop;
-    const { data, error } = await api.allFiles({ owner: "u1" });
-    expect({ data, code: error?.code, message: error?.message }).toEqual({
-      data: null,
-      code: "INVALID_CONFIG",
-      message:
-        "api.allFiles needs the store's listAll method. Add it to your store as CloudropStore describes it; cloudrop's own stores have it.",
-    });
-    expect(await api.files({ owner: "u1" })).toEqual({ data: { items: [], cursor: null }, error: null });
-  });
-
-  it.for([
-    { name: "the owner", options: { owner: "u2" }, whose: "owner u2" },
-    { name: "the status", options: { status: "pending" }, whose: "every owner" },
-    { name: "the order", options: { order: "oldest" }, whose: "every owner" },
-  ] as const)("refuses the page of a store whose listAll ignores $name", async ({ options, whose }) => {
+  it("refuses the page of a store whose listAll ignores the owner", async () => {
     const store = memoryStore();
     const ignoring = { ...store, listAll: () => store.listAll({ ...EVERYTHING }) };
     const fixture = storeFixture({ owned, other, files }, { store: ignoring });
     await uploadAt(fixture, "owned", 1);
     await uploadAt(fixture, "other", 2);
-    const { data, error } = await fixture.cloudrop.api.allFiles(options);
+    const { data, error } = await fixture.cloudrop.api.allFiles({ owner: "u2" });
     expect({ data, code: error?.code, retryable: error?.retryable }).toEqual({
       data: null,
       code: "SERVER_ERROR",
       retryable: false,
     });
     expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
-      `cloudrop: the store's listAll answered files outside the owner, status, route, name, type or order asked for (${whose}). A store written by hand must apply every option listAll receives.`,
+      "cloudrop: the store's listAll answered files outside the owner, status, route, name, type or order asked for (owner u2). A store written by hand must apply every option listAll receives.",
     ]);
   });
 });

@@ -18,6 +18,8 @@ cleanup or production changes outside the task.
 > - Every test must earn its place. Tests challenge the code and check that the output is what the code was written
 >   for (its purpose/contract), never merely that code runs or exists.
 > - No tests that only confirm execution or existence — real developers don't write those.
+> - No low-signal filler: never re-test TypeScript or `api:check`, never test internal fakes/fixtures, never pin exact
+>   prose or DOM/JS trivia, never add timer choreography, permanent fuzz/soak suites or fragmented micro-files.
 > - Tests live next to the source files (colocated), never in separate legacy `test/`/`__tests__` folders.
 > - Tests must be fast. No excess tests that add nothing.
 
@@ -46,8 +48,13 @@ valid outcome. Prefer extending the owning test over adding a near-duplicate.
 - Assert the **exact promised value**: `toBe`/`toEqual`, the `CloudropError` `code` (and `retryable`), the stored
   object, the prohibited request. A bare `toThrow()`, `toBeTruthy()` or `toBeDefined()` is a smell.
 - For a bug, write the regression test first and **watch it fail for the right reason**, then fix.
-- For a rule over a whole input domain (the part planner), use a fast-check property plus one or two hand-worked
-  examples. Keep a shrunk counterexample as a literal case.
+- For a pure mathematical rule over a whole input domain (the part planner, checksums), a fast (< 50 ms) fast-check
+  property plus one or two hand-worked examples is fine. Never commit slow or async fuzz/soak suites: when a fuzzer
+  finds a bug, keep only the shrunk counterexample as a fast literal regression case.
+- Keep payloads small and fixtures cheap: do not allocate multi-MiB buffers in unit tests unless the multipart boundary
+  itself requires it.
+- Extend the owning test file instead of creating sibling micro-files per edge case or ruling ID. When a test file
+  approaches the 400-line cap, prune redundant or low-signal rows before splitting.
 - When it is not obvious that an assertion can go red, **prove it**: break the code with a one-line fault probe, watch
   the test fail, restore. Procedure in anti-slop.md.
 - Tests never depend on another test's state or order.
@@ -70,6 +77,11 @@ valid outcome. Prefer extending the owning test over adding a near-duplicate.
 | A10 | Logic in tests: `if` around assertions, loops computing expectations, `try/catch` swallowing failures | `if (backend === "r2") expect(...)` in a contract case |
 | A11 | Assertion roulette, magic numbers, empty or lazy tests, redundant prints | ten unexplained `expect`s in one test |
 | A12 | Green by force: `retry`, `.skip`, an ownerless `test.fails`, loosened assertions, re-recorded baselines | `retry: 3` on a flaky test |
+| A13 | Type/compiler-redundant: `expectTypeOf`-only `types.test.ts` files or `as never` wrong-type runtime matrices | testing `client.upload("banner", file)` at runtime when `tsc` and `api:check` already own the public types |
+| A14 | Self-testing test doubles: unit tests for internal fakes, proxies, fixtures or duplicate DOM-env wrappers | `fake-r2.test.ts`, `chaos-proxy.test.ts`, `memory-store.test.ts`, `testing.happy-dom.test.ts` |
+| A15 | Timer choreography, permanent slow fuzz/soak tests, or DB query-planner pins | `useFakeTimers()` + `setImmediate` loops, 1 s+ async fuzzers, 60 s wall-clock soaks, seeding 100k rows for `EXPLAIN ANALYZE` |
+| A16 | Prose pinning and basic DOM/React/JS/CLI trivia | asserting exact multi-sentence error/CLI advice wording, drag/focus event counters, React rerender identity, `URL` parsing |
+| A17 | Micro-file fragmentation and redundant matrix multiplication | splitting one feature into 6 tiny `foo-*.test.ts` files or re-running a 100-test contract suite per driver wrapper that shares one SQL implementation |
 
 ## Doubles
 
@@ -85,9 +97,9 @@ the signer (Task 3's AWS vectors do that). Never `vi.mock` our own modules. Deta
 - The storage contract suite (`src/testing/storage-contract.ts`) runs the same cases against every backend. A backend
   that genuinely lacks a feature declares a capability, and the case calls `ctx.skip(reason)` with a reason naming the
   gap. That is the only allowed skip.
-- Budgets: whole unit lane ≤ 5 s cold; one test ≤ 50 ms typical, and anything over 250 ms states its reason in a
-  comment. Measure with `--reporter=verbose` (repository.md). Over budget: speed it up, move it to a backend lane, or
-  justify it in the test.
+- Budgets: whole unit lane ≤ 3 s cold; one test ≤ 25 ms typical, and anything over 150 ms states its concrete reason in
+  a comment. Measure with `--reporter=verbose` (repository.md). Over budget: shrink the payload, remove timers/fuzzing,
+  move it to a backend lane, or delete it if existing protection suffices.
 
 ## Trustworthy
 

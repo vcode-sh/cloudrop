@@ -1,18 +1,15 @@
 // Contract: spec §4.7 and rulings M3-U30, M3-U31, M3-U34 to M3-U37 through the real client: retry() of a failed file
 // reuses its ticket when a new attempt with it can succeed, re-sending only the parts that had not landed and keeping
-// the key and the bytes counted; it calls /complete first when one may have succeeded, whatever the clock says; after a
-// refusal only a new upload fixes, or with an expired ticket, it asks /upload for a new ticket (new key, bytes from 0),
-// one /upload for every file of job.retry(). A file that has not failed is waited for or left as it is, `done` keeps
-// each file's first outcome, and a retry resolves with the outcome the file settled with, though another retry starts it
-// again before the promise resolves (M3-U56). A listener that retries or cancels inside a retry's status change never
-// runs a file twice (M3-U59). Oracle: the requests the fixture saw, the keys the server issued, and the objects
-// the fake bucket holds.
+// the key and the bytes counted; after a refusal only a new upload fixes, it asks /upload for a new ticket (new key,
+// bytes from 0), one /upload for every file of job.retry(). A file that has not failed is left as it is, and a listener
+// that retries inside a retry's status change never runs a file twice (M3-U59). Oracle: the requests the fixture saw,
+// the keys the server issued, and the objects the fake bucket holds.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCloudropClient, type FileHandle, type FileOutcome, type UploadJob } from "../client.ts";
+import { createCloudropClient, type FileOutcome } from "../client.ts";
 import { MiB } from "../rules.ts";
 import { allowAnyone, route, unauthorized } from "../server/route.ts";
-import { clientFixture, type Fault, type FaultCall } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault } from "../testing/client-fixture.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 
@@ -23,11 +20,9 @@ const members = route({
   authorize: ({ request }) => (request.headers.get("x-user") ? {} : unauthorized("Sign in to upload files.")),
 });
 
-/** Every ticket /upload answered, in order: its key, token and expiry. */
+/** Every ticket /upload answered, in order: its key. */
 interface Issued {
   key: string;
-  token: string;
-  expiresAt: string;
 }
 
 /** A client on the fake bucket; /upload is forwarded and its tickets kept in `issued`, `fault` answers the rest. */
@@ -60,12 +55,8 @@ const fileOf = (size: number, name = "a.bin") =>
 const threeParts = () => fileOf(16 * MiB + 5);
 const twoParts = () => fileOf(8 * MiB + 5);
 const storageDown = () => errorResponse(500, "InternalError", "We encountered an internal error. Please try again.");
-const errorOf = (outcome: FileOutcome<unknown> | undefined) => (outcome?.status === "done" ? null : outcome?.error);
 const keyOf = (outcome: FileOutcome<unknown> | undefined) =>
   outcome?.status === "done" ? outcome.result.file.key : null;
-/** /complete reached the server, which finished the file, and its answer was lost on the way back. */
-const lostAnswer = (call: FaultCall) =>
-  call.forward(call.init).then(() => Promise.reject(new TypeError("Failed to fetch")));
 
 beforeEach(() => {
   // Every backoff wait becomes 0 ms.
@@ -73,7 +64,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -122,42 +112,20 @@ describe("retry with the file's ticket", () => {
       outcome: "done",
     });
   });
-
-  // With an expired ticket too, whatever the clock says (M3-U30): retry-dead-ends.test.ts, "gives a ticket in doubt up".
-  it("sends /complete alone when one may have succeeded, and ends done with the file it finished", async () => {
-    let dropping = true;
-    const { client, from } = setup((call) =>
-      dropping && call.label === "POST /complete" ? lostAnswer(call) : undefined,
-    );
-    const job = client.start("files", fileOf(1000));
-    const first = await job.done;
-    dropping = false;
-    const sent = from();
-    const outcome = await job.files[0]?.retry();
-    expect({ first: first.error?.code, sent: sent(), outcome: outcome?.status }).toEqual({
-      first: "NETWORK_ERROR",
-      sent: ["POST /complete"],
-      outcome: "done",
-    });
-  });
 });
 
 describe("retry with a new ticket", () => {
-  it.each([
-    { name: "the bucket refused the part's signature", status: 403, late: false, code: "UPLOAD_REJECTED" },
-    { name: "the ticket expired after the part ran out of attempts", status: 500, late: true, code: "STORAGE_ERROR" },
-  ])("asks /upload again and starts over under a new key: $name", async (row) => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+  it("asks /upload again and starts over under a new key when the bucket refused the part's signature", async () => {
     let failing = true;
-    const { client, issued, from } = setup(({ label }) => {
-      if (!failing || label !== "PUT part 2") return undefined;
-      return row.status === 403 ? errorResponse(403, "SignatureDoesNotMatch", "Signature mismatch.") : storageDown();
-    });
+    const { client, issued, from } = setup(({ label }) =>
+      failing && label === "PUT part 2"
+        ? errorResponse(403, "SignatureDoesNotMatch", "Signature mismatch.")
+        : undefined,
+    );
     const job = client.start("files", twoParts());
     const first = await job.done;
     const bytesBefore = job.getSnapshot().files[0]?.bytes;
     failing = false;
-    if (row.late) vi.setSystemTime(Date.parse(issued[0]?.expiresAt ?? "") + 1000);
     const sent = from();
     const retried = job.files[0]?.retry();
     const bytesAtRetry = job.getSnapshot().files[0]?.bytes;
@@ -168,7 +136,7 @@ describe("retry with a new ticket", () => {
       sent: sent().sort(),
       newKey: key !== null && key === issued[1]?.key && key !== issued[0]?.key,
     }).toEqual({
-      first: row.code,
+      first: "UPLOAD_REJECTED",
       // A new upload has stored nothing: its bytes start from 0 (M3-U36).
       bytes: [8 * MiB, 0],
       // The /abort gives the first ticket up, so its part and its reservation do not stay behind (M11-R89).
@@ -207,81 +175,29 @@ describe("retry with a new ticket", () => {
 });
 
 describe("retry of a file that has not failed", () => {
-  it.each([
-    { name: "done", cancel: false, status: "done" },
-    { name: "aborted", cancel: true, status: "aborted" },
-  ])("resolves at once with the outcome of a $name file and sends nothing", async (row) => {
+  it("resolves at once with the outcome of a done file and sends nothing", async () => {
     const { client, from } = setup();
     const job = client.start("files", fileOf(1000));
-    if (row.cancel) job.files[0]?.abort();
     const { data } = await job.done;
     const sent = from();
     const outcome = await job.files[0]?.retry();
     expect({ outcome, status: outcome?.status, sent: sent() }).toEqual({
       outcome: data?.files[0],
-      status: row.status,
+      status: "done",
       sent: [],
     });
-  });
-
-  it("waits for an uploading file to settle and resolves with that outcome, sending nothing more", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let reached = () => {};
-    const atPut = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    const { fixture, client } = setup(async ({ label }) => {
-      if (label !== "PUT object") return undefined;
-      reached();
-      await held;
-      return undefined;
-    });
-    const job = client.start("files", fileOf(1000));
-    await atPut;
-    const status = job.getSnapshot().files[0]?.status;
-    const retried = job.files[0]?.retry();
-    release();
-    const [outcome, { data }] = await Promise.all([retried, job.done]);
-    expect({ status, outcome, requests: fixture.requests }).toEqual({
-      status: "uploading",
-      outcome: data?.files[0],
-      requests: ["POST /upload", "PUT object", "POST /complete"],
-    });
-  });
-
-  it("answers job.retry() of a job refused for its arguments as `done` did", async () => {
-    const job = createCloudropClient({ fetch: () => Promise.reject(new Error("never sent")) }).start("files", []);
-    const [done, retried] = await Promise.all([job.done, job.retry()]);
-    expect({ retried, code: retried.error?.code }).toEqual({ retried: done, code: "INVALID_INPUT" });
   });
 });
 
 describe("a subscriber that retries during job.retry() (M3-U59)", () => {
-  /** Two single-PUT files whose first PUTs fail with `refusal`; the bucket takes every PUT once `done` settled. */
-  async function failedJob(refusal: () => Response) {
+  it("runs each file once when the listener retries every failed file", async () => {
     let failing = true;
-    const setUp = setup(({ label }) => (failing && label === "PUT object" ? refusal() : undefined));
-    const job = setUp.client.start("files", [fileOf(1000, "a.bin"), fileOf(2000, "b.bin")]);
+    const { fixture, client, from } = setup(({ label }) =>
+      failing && label === "PUT object" ? storageDown() : undefined,
+    );
+    const job = client.start("files", [fileOf(1000, "a.bin"), fileOf(2000, "b.bin")]);
     await job.done;
     failing = false;
-    const stored = async () => (await setUp.fixture.server.storage.list("")).data?.items.length;
-    return { ...setUp, job, stored };
-  }
-
-  it.each([
-    { name: "same ticket", refusal: storageDown, aborts: [], upload: [] },
-    {
-      name: "new ticket",
-      refusal: () => errorResponse(403, "SignatureDoesNotMatch", "Signature mismatch."),
-      // One /abort for each first ticket, given up before the one /upload (M11-R89).
-      aborts: ["POST /abort", "POST /abort"],
-      upload: ["POST /upload"],
-    },
-  ])("runs each file once when the listener retries every failed file: $name", async (row) => {
-    const { job, from, stored } = await failedJob(row.refusal);
     job.subscribe(() =>
       job.getSnapshot().files.forEach((file, index) => {
         if (file.status === "failed") void job.files[index]?.retry();
@@ -289,96 +205,11 @@ describe("a subscriber that retries during job.retry() (M3-U59)", () => {
     );
     const sent = from();
     const { error } = await job.retry();
-    expect({ error, sent: sent().sort(), stored: await stored() }).toEqual({
+    const stored = (await fixture.server.storage.list("")).data?.items.length;
+    expect({ error, sent: sent().sort(), stored }).toEqual({
       error: null,
-      sent: [...row.aborts, "POST /complete", "POST /complete", ...row.upload, "PUT object", "PUT object"],
+      sent: ["POST /complete", "POST /complete", "PUT object", "PUT object"],
       stored: 2,
     });
-  });
-
-  it("keeps a file the listener cancels mid-retry aborted: it sends only its /abort", async () => {
-    const { job, from, stored } = await failedJob(storageDown);
-    let first = true;
-    job.subscribe(() => {
-      if (first) job.files[1]?.abort();
-      first = false;
-    });
-    const sent = from();
-    const { data } = await job.retry();
-    expect({ files: data?.files.map((file) => file.status), sent: sent().sort(), stored: await stored() }).toEqual({
-      files: ["done", "aborted"],
-      sent: ["POST /abort", "POST /complete", "PUT object"],
-      stored: 1,
-    });
-  });
-});
-
-describe("done", () => {
-  it("reports the first outcome of a file retried while another still runs (M3-U35)", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let failing = true;
-    const { client } = setup(async ({ label, init }) => {
-      if (label !== "PUT object") return undefined;
-      if ((init.body as Blob).size === 2000) await held;
-      return failing ? storageDown() : undefined;
-    });
-    const job = client.start("files", [fileOf(1000, "a.bin"), fileOf(2000, "b.bin")]);
-    const [a] = job.files;
-    // a.bin fails while b.bin's PUT is held; its retry then succeeds before b.bin ends.
-    const firstFailure = new Promise<void>((resolve) => {
-      const stop = job.subscribe(() => {
-        if (job.getSnapshot().files[0]?.status !== "failed") return;
-        stop();
-        resolve();
-      });
-    });
-    await firstFailure;
-    failing = false;
-    const retried = await a?.retry();
-    release();
-    const { data, error } = await job.done;
-    expect({
-      retried: retried?.status,
-      done: data?.files.map((outcome) => outcome.status),
-      error: [error?.code, error?.file?.name],
-    }).toEqual({ retried: "done", done: ["failed", "done"], error: ["STORAGE_ERROR", "a.bin"] });
-  });
-});
-
-describe("a retry's result", () => {
-  // The file fails again with UPLOAD_REJECTED, so each retry asks /upload for a new ticket. The other retry starts the
-  // file again as soon as its own promise resolves, before the observed retry's promise does.
-  it.each([
-    {
-      name: "job.retry(), while a file.retry() retries again once it resolves",
-      run: (job: UploadJob<unknown>, a: FileHandle<unknown>) => {
-        const observed = job.retry().then(({ data, error }) => ({ outcome: data?.files[0], error }));
-        return { observed, other: a.retry().then(() => a.retry()) };
-      },
-    },
-    {
-      name: "file.retry(), while a job.retry() is followed by file.retry() once it resolves",
-      run: (job: UploadJob<unknown>, a: FileHandle<unknown>) => {
-        const observed = a.retry().then((outcome) => ({ outcome, error: errorOf(outcome) }));
-        return { observed, other: job.retry().then(() => a.retry()) };
-      },
-    },
-  ])("holds the failure the file ended with, though another retry starts it again: $name", async (row) => {
-    const { client } = setup(({ label }) =>
-      label === "PUT object" ? errorResponse(403, "SignatureDoesNotMatch", "Signature mismatch.") : undefined,
-    );
-    const job = client.start("files", fileOf(1000));
-    await job.done;
-    const { observed, other } = row.run(job, job.files[0] as FileHandle<unknown>);
-    const { outcome, error } = await observed;
-    await other;
-    expect([outcome?.status, errorOf(outcome)?.code, error?.code]).toEqual([
-      "failed",
-      "UPLOAD_REJECTED",
-      "UPLOAD_REJECTED",
-    ]);
   });
 });

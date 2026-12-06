@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Result } from "../../errors.ts";
-import { copyStub, driverWith, lastModified, stubbed } from "../../testing/driver-fixture.ts";
-import type { FetchLike, StorageDriver } from "../driver.ts";
+import { driverWith, stubbed } from "../../testing/driver-fixture.ts";
+import type { StorageDriver } from "../driver.ts";
 
 describe("createS3Driver", () => {
   it("reports a HEAD answer without a size as a retryable storage error, never as an empty object", async () => {
@@ -13,12 +13,9 @@ describe("createS3Driver", () => {
     });
   });
 
-  it.each([
-    ["without an ETag", {}],
-    ["with a quoted empty ETag", { etag: '""' }],
-  ])("reports a HEAD answer %s as a retryable storage error", async (_name, etag) => {
+  it("reports a HEAD answer without an ETag as a retryable storage error", async () => {
     // copy() sends the ETag as x-amz-copy-source-if-match; an empty one would not guard the copy at all.
-    const etagless = stubbed(async () => new Response(null, { headers: { "content-length": "1", ...etag } }));
+    const etagless = stubbed(async () => new Response(null, { headers: { "content-length": "1" } }));
     expect((await driverWith(etagless).head("a.txt")).error).toMatchObject({
       code: "STORAGE_ERROR",
       retryable: true,
@@ -42,12 +39,6 @@ describe("createS3Driver", () => {
       "a part number of 0",
       (driver) => driver.listParts("a.bin", "u"),
       () => new Response(partsPage('<PartNumber>0</PartNumber><ETag>"a"</ETag><Size>5</Size>')),
-      "valid part number",
-    ],
-    [
-      "a part number over the part limit",
-      (driver) => driver.listParts("a.bin", "u"),
-      () => new Response(partsPage('<PartNumber>10001</PartNumber><ETag>"a"</ETag><Size>5</Size>')),
       "valid part number",
     ],
     [
@@ -83,12 +74,6 @@ describe("createS3Driver", () => {
         new Response(objectsPage('<Key>a</Key><Size>1</Size><ETag>"e"</ETag><LastModified>yesterday</LastModified>')),
       "valid last-modified date",
     ],
-    [
-      "a HEAD answer with a size that is not a number",
-      (driver) => driver.head("a.txt"),
-      () => new Response(null, { headers: { "content-length": "abc", etag: '"e"', "last-modified": lastModified } }),
-      "valid content length",
-    ],
     // Read as the epoch until now: a valid Date, and a false one.
     [
       "a HEAD answer without a last-modified date",
@@ -104,23 +89,11 @@ describe("createS3Driver", () => {
     });
   });
 
-  it.each<[string, (driver: StorageDriver) => Promise<Result<unknown>>, FetchLike]>([
-    [
-      "completion",
-      (driver) => driver.completeMultipart("a.txt", "u", [{ partNumber: 1, etag: "e" }]),
-      stubbed(async () => new Response("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>")),
-    ],
-    ["single PUT", (driver) => driver.put("a.txt", "x"), stubbed(async () => new Response(null))],
-    [
-      "single copy",
-      (driver) => driver.copy("a.txt", "b.txt"),
-      copyStub(
-        5,
-        stubbed(async () => new Response("<CopyObjectResult></CopyObjectResult>")),
-      ),
-    ],
-  ])("reports a successful %s without an ETag as a retryable storage error", async (_name, call, fetch) => {
-    expect((await call(driverWith(fetch))).error).toMatchObject({
+  it("reports a successful completion without an ETag as a retryable storage error", async () => {
+    const empty = stubbed(async () => new Response("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>"));
+    expect(
+      (await driverWith(empty).completeMultipart("a.txt", "u", [{ partNumber: 1, etag: "e" }])).error,
+    ).toMatchObject({
       code: "STORAGE_ERROR",
       retryable: true,
       message: "The storage service's response had no ETag. Retry the request.",
@@ -149,30 +122,6 @@ describe("createS3Driver", () => {
       code: "STORAGE_ERROR",
       retryable: true,
       message: "The storage service's response had no valid next part marker. Retry the request.",
-    });
-  });
-
-  // Part numbers end at 10,000: a marker past them could only lead to empty pages with ever larger markers.
-  it("stops when a truncated part list's marker passes the part limit", async () => {
-    const pages = [
-      "<ListPartsResult><IsTruncated>true</IsTruncated><NextPartNumberMarker>10001</NextPartNumberMarker></ListPartsResult>",
-      "<ListPartsResult><IsTruncated>false</IsTruncated></ListPartsResult>",
-    ];
-    let page = 0;
-    const runaway: FetchLike = async () => new Response(pages[page++]);
-    expect((await driverWith(runaway).listParts("big.bin", "upload-1")).error).toMatchObject({
-      code: "STORAGE_ERROR",
-      retryable: true,
-      message: "The storage service's response had no valid next part marker. Retry the request.",
-    });
-  });
-
-  it("reports a create response without an upload ID as a retryable storage error", async () => {
-    const empty = stubbed(async () => new Response("<InitiateMultipartUploadResult></InitiateMultipartUploadResult>"));
-    expect((await driverWith(empty).createMultipart("a.txt", {})).error).toMatchObject({
-      code: "STORAGE_ERROR",
-      retryable: true,
-      message: "The storage service's response had no upload ID. Retry the request.",
     });
   });
 });

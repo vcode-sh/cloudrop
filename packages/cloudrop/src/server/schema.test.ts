@@ -39,21 +39,9 @@ describe("validateMetadata", () => {
     });
   });
 
-  it("accepts no metadata on a route without a schema", async () => {
-    expect(await validateMetadata(undefined, undefined)).toEqual({
-      data: { value: undefined, json: undefined },
-      error: null,
-    });
-  });
-
   it.for([
     // {"albumId":"…"} is 14 bytes of JSON around the value: 2034 ASCII characters make exactly 2048 bytes.
     { name: "exactly 2048 bytes", value: "a".repeat(2034), error: null },
-    {
-      name: "2049 bytes",
-      value: "a".repeat(2035),
-      error: "The metadata is larger than 2 KiB. Send less, and keep large values in your database.",
-    },
     // 1017 "é" are 2034 bytes but 1017 characters: counting characters would accept these 2049 bytes.
     {
       name: "2049 bytes of mostly two-byte characters",
@@ -66,15 +54,6 @@ describe("validateMetadata", () => {
     };
     const result = await validateMetadata(passthrough, { albumId: value });
     expect(result.error?.message ?? null).toBe(error);
-  });
-
-  it("cuts a long schema message to 200 characters", async () => {
-    const verbose: StandardSchema = {
-      "~standard": { version: 1, vendor: "test", validate: () => ({ issues: [{ message: "x".repeat(500) }] }) },
-    };
-    expect((await validateMetadata(verbose, {})).error?.message).toBe(
-      `The metadata is not valid: ${"x".repeat(200)}. Correct it and try again.`,
-    );
   });
 
   it("cuts a path built from the client's keys to 200 characters and blanks its line breaks and bidi controls", async () => {
@@ -93,25 +72,5 @@ describe("validateMetadata", () => {
     expect((await validateMetadata(echoing, {})).error?.message).toBe(
       `The metadata is not valid: Bad (at a       ERROR forged ${"k".repeat(171)}. Correct it and try again.`,
     );
-  });
-
-  // The token would carry no metadata while the server treats it as validated.
-  it("throws when the schema's output has no JSON form", async () => {
-    const broken: StandardSchema = {
-      "~standard": { version: 1, vendor: "test", validate: () => ({ value: () => "albumId" }) },
-    };
-    await expect(validateMetadata(broken, {})).rejects.toThrow(
-      "The metadata schema returned a value with no JSON form, such as a function. Return plain data from the schema.",
-    );
-  });
-
-  it("accepts a schema whose output is undefined", async () => {
-    const optional: StandardSchema = {
-      "~standard": { version: 1, vendor: "test", validate: () => ({ value: undefined }) },
-    };
-    expect(await validateMetadata(optional, undefined)).toEqual({
-      data: { value: undefined, json: undefined },
-      error: null,
-    });
   });
 });

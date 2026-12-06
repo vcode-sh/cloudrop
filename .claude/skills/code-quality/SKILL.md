@@ -76,9 +76,11 @@ Run it on your own code before committing and on every diff you review. Each ste
    script output. Done when every new name, comment and message passes its table.
 6. **Performance pass** ([references/performance.md](references/performance.md)): hot-path allocations, waterfalls,
    timeouts, bundle weight. A speed claim carries a number or is marked unverified.
-7. **Gates**: `bun run check`, `bun run typecheck`, `bun run test`, plus the backend lane scripts when the change
-   touches the driver, signer or contract suite. Existing tests pass **unchanged** unless they asserted
-   implementation detail; say which and why.
+7. **Gates & test discipline**: `bun run check`, `bun run typecheck`, `bun run test`, plus the backend lane scripts when
+   the change touches the driver, signer or contract suite. Every new or edited test in the diff must earn its place
+   under `testing-patterns` (`A1`–`A17`: no type-redundant tests, self-tested fakes, timer choreography, prose pinning,
+   DOM/JS trivia, slow fuzzers or fragmented micro-files), and any deleted tests must leave no dead test helpers behind.
+   Existing tests pass **unchanged** unless they asserted implementation detail; say which and why.
 8. **Report** findings by severity. For each simplification: file, `before → after` code lines and concepts, what
    went and why, and the behaviour evidence. For each rejected candidate: the gate or golf rule it failed. Whole files
    and dependencies you did not delete go under "for owner confirmation".

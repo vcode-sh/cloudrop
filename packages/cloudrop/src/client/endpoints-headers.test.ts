@@ -45,7 +45,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -112,63 +111,8 @@ describe("the headers option", () => {
     });
   });
 
-  it("stops waiting for a function that never settles at the request's timeout, and sends nothing", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { fixture, client } = page();
-    const hung = client({ headers: () => new Promise<HeadersInit>(() => {}) });
-    const result = hung.upload("files", note());
-    // Six attempts of 30 s each; the fake clock runs each 0 ms backoff for 1 ms, so one more second covers them.
-    await vi.advanceTimersByTimeAsync(6 * 30_000 + 1000);
-
-    expect({ code: (await result).error?.code, requests: fixture.requests }).toEqual({
-      code: "NETWORK_ERROR",
-      requests: [],
-    });
-  });
-
-  it("answers a cancel while it waits for a function with ABORTED, and sends nothing", async () => {
-    const { fixture, client } = page();
-    const called = Promise.withResolvers<void>();
-    const hung = client({
-      headers: () => {
-        called.resolve();
-        return new Promise<HeadersInit>(() => {});
-      },
-    });
-    const cancel = new AbortController();
-    const result = hung.upload("files", note(), { signal: cancel.signal });
-    await called.promise;
-    cancel.abort();
-
-    expect({ code: (await result).error?.code, requests: fixture.requests }).toEqual({
-      code: "ABORTED",
-      requests: [],
-    });
-  });
-
-  it("calls a function where AbortSignal has no throwIfAborted or reason, as on older React Native", async () => {
-    // The abort-controller polyfill older React Native ships gives a signal only `aborted` and its events.
-    class PolyfillController extends AbortController {
-      constructor() {
-        super();
-        Object.defineProperties(this.signal, { throwIfAborted: { value: undefined }, reason: { value: undefined } });
-      }
-    }
-    vi.stubGlobal("AbortController", PolyfillController);
-    const { seen, client } = page();
-    const { error } = await client({ headers: async () => ({ authorization: "Bearer rn" }) }).upload("files", note());
-
-    expect({ error, seen }).toEqual({
-      error: null,
-      seen: ["POST /upload Bearer rn", "PUT object null", "POST /complete Bearer rn"],
-    });
-  });
-
-  it.for([
-    { name: "a number", headers: 42 },
-    { name: "a header name a browser refuses", headers: { "bad name": "x" } },
-  ])("refuses $name when the client is created", ({ headers }) => {
-    expect(() => createCloudropClient({ headers } as unknown as ClientOptions)).toThrow(
+  it("refuses a header name a browser refuses when the client is created", () => {
+    expect(() => createCloudropClient({ headers: { "bad name": "x" } })).toThrow(
       expect.objectContaining({
         code: "INVALID_CONFIG",
         message:

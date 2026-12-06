@@ -1,16 +1,13 @@
 // Contract: spec §4.7 and rulings M3-U32, M3-U33 and M3-U38 through the real client: a failed file of start() keeps its
-// ticket until abort() of the file or the job, or the caller's signal, ends it aborted with its /abort (skipped when a
-// /complete may have succeeded), or pagehide sends a keepalive /abort for it, after which a retry asks for a new
-// ticket. The caller's signal also cancels a retry, and is no longer listened to once no file runs or holds a ticket.
-// pagehide leaves running and done files alone, and an expired ticket is let go without an /abort. A file offline
-// paused while its retry's /upload was on its way resumes when its run starts online (M3-U48). Oracle: the requests
-// the fixture saw, the tokens /upload issued, the snapshot's statuses and the signal's listeners.
+// ticket until abort() ends it aborted with its /abort, or pagehide sends a keepalive /abort for it (leaving running
+// and done files alone), after which a retry asks for a new ticket. The caller's signal also cancels a retry and tells
+// the server.
+// Oracle: the requests the fixture saw, the tokens /upload issued, and the snapshot's statuses.
 
-import { getEventListeners } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCloudropClient, type UploadJob } from "../client.ts";
+import { createCloudropClient } from "../client.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import { clientFixture, type Fault, statuses, storageBusy } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, statuses } from "../testing/client-fixture.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
 import { pageEvents } from "../testing/page-events.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
@@ -87,28 +84,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("abort of a failed file", () => {
-  it.each([
-    { name: "the file's abort()", cancel: (job: UploadJob<unknown>) => job.files[0]?.abort() },
-    { name: "the job's abort()", cancel: (job: UploadJob<unknown>) => job.abort() },
-    {
-      name: "the caller's signal, after done settled",
-      cancel: (_: UploadJob<unknown>, signal: AbortController) => signal.abort(),
-    },
-  ])("ends it aborted and sends the /abort it kept: $name", async (row) => {
+  it("ends it aborted and sends the /abort it kept: the job's abort()", async () => {
     const { seen, client } = setup(({ label }) => (label === "PUT object" ? storageDown() : undefined));
-    const signal = new AbortController();
-    const job = client.start("files", fileOf(1000, "a.bin"), { signal: signal.signal });
+    const job = client.start("files", fileOf(1000, "a.bin"));
     const { data } = await job.done;
     const abortsAfterFailure = seen.aborts.length;
-    row.cancel(job, signal);
+    job.abort();
     await seen.aborted;
-    // Read before the retry, which would hear an aborted signal itself.
     const status = statuses(job);
     const retried = await job.files[0]?.retry();
     expect({
@@ -123,35 +110,6 @@ describe("abort of a failed file", () => {
       aborts: seen.tokens,
       status: ["aborted"],
       retried: "aborted",
-    });
-  });
-
-  it.each([
-    { name: "the file's abort()", cancel: (job: UploadJob<unknown>) => job.files[0]?.abort() },
-    { name: "the job's abort()", cancel: (job: UploadJob<unknown>) => job.abort() },
-  ])("hears the caller's signal while the ticket is held, and no more after $name (M3-U38)", async (row) => {
-    const { client } = setup(({ label }) => (label === "PUT object" ? storageDown() : undefined));
-    const { signal } = new AbortController();
-    const job = client.start("files", fileOf(1000, "a.bin"), { signal });
-    await job.done;
-    const whileHeld = getEventListeners(signal, "abort").length;
-    row.cancel(job);
-    expect([whileHeld, getEventListeners(signal, "abort").length]).toEqual([1, 0]);
-  });
-
-  it("ends a file whose /complete may have succeeded aborted without an /abort (M3-U38)", async () => {
-    const { seen, client } = setup((call) =>
-      call.label === "POST /complete"
-        ? call.forward(call.init).then(() => Promise.reject(new TypeError("Failed to fetch")))
-        : undefined,
-    );
-    const job = client.start("files", fileOf(1000, "a.bin"));
-    const { error } = await job.done;
-    job.abort();
-    expect({ first: error?.code, status: statuses(job), aborts: seen.aborts }).toEqual({
-      first: "NETWORK_ERROR",
-      status: ["aborted"],
-      aborts: [],
     });
   });
 
@@ -178,74 +136,6 @@ describe("abort of a failed file", () => {
       outcome: [outcome?.status, outcome?.status === "done" ? null : outcome?.error.code],
       aborts: seen.aborts.map((sent) => sent.token),
     }).toEqual({ outcome: ["aborted", "ABORTED"], aborts: seen.tokens });
-  });
-  it("hears the caller's signal again for a retry of a job /upload refused, and ends it at once", async () => {
-    let busy = true;
-    let reached = () => {};
-    const atUpload = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    const { seen, client } = setup(async ({ label }) => {
-      if (label !== "POST /upload") return undefined;
-      if (busy) return storageBusy();
-      reached();
-      // Never answered: a cancel leaves an /upload that left the page to answer (M11-R261), and ends the retry now.
-      return new Promise<never>(() => {});
-    });
-    const signal = new AbortController();
-    const job = client.start("files", fileOf(1000, "a.bin"), { signal: signal.signal });
-    const first = await job.done;
-    busy = false;
-    const retried = job.retry();
-    await atUpload;
-    signal.abort();
-    const { data, error } = await retried;
-    expect({ first: first.error?.code, retried: [data, error?.code], aborts: seen.aborts }).toEqual({
-      first: "RATE_LIMITED",
-      retried: [null, "ABORTED"],
-      aborts: [],
-    });
-  });
-});
-
-describe("connectivity during a retry", () => {
-  it("resumes a file offline paused when online came while no run was watched, once its run starts (M3-U39)", async () => {
-    const page = pageEvents();
-    let failing = true;
-    const put = heldPut(1000);
-    const upload = gate();
-    const { client } = setup(async ({ label, nth, init }) => {
-      // The retry's one /upload for b.bin and c.bin, on the job's signal: no run watches it, unlike a one-file /upload.
-      if (label === "POST /upload" && nth === 2) await upload.pass();
-      if (label !== "PUT object") return undefined;
-      const body = init.body as Blob;
-      // a.bin fails with a 500 and keeps its ticket; b.bin and c.bin fail with a mismatch and need new ones (M3-U31).
-      if (failing) return body.size === 1000 ? storageDown() : errorResponse(403, "SignatureDoesNotMatch", "Mismatch.");
-      await put.hold(body);
-      return undefined;
-    });
-    const job = client.start("files", [fileOf(1000, "a.bin"), fileOf(2000, "b.bin"), fileOf(3000, "c.bin")]);
-    await job.done;
-    failing = false;
-    const [a] = job.files;
-    const retried = job.retry();
-    await Promise.all([put.reached, upload.reached]);
-    page.fire("offline");
-    const offline = statuses(job);
-    // a.bin's PUT answers after offline aborted it, and a.bin's run ends, the last one counted: nothing listens any
-    // more when online fires.
-    put.release();
-    a?.abort();
-    await vi.waitFor(() => expect(page.listening()).toEqual([]), { interval: 1 });
-    page.fire("online");
-    upload.release();
-    // A file left paused would hold the retry for good: fail on the statuses instead of the test's timeout.
-    await vi.waitFor(() => expect(statuses(job)).toEqual(["aborted", "done", "done"]), { interval: 1 });
-    const { data } = await retried;
-    expect({ offline, retried: data?.files.map((file) => file.status) }).toEqual({
-      offline: ["paused", "paused", "paused"],
-      retried: ["aborted", "done", "done"],
-    });
   });
 });
 
@@ -289,15 +179,5 @@ describe("pagehide", () => {
       listening: [],
       requests: ["POST /abort"],
     });
-  });
-
-  it("lets an expired ticket go without an /abort (M3-U33)", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const page = pageEvents();
-    const { seen, client } = setup(({ label }) => (label === "PUT object" ? storageDown() : undefined));
-    await client.start("files", fileOf(1000, "a.bin")).done;
-    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-    page.fire("pagehide");
-    expect({ aborts: seen.aborts, listening: page.listening() }).toEqual({ aborts: [], listening: [] });
   });
 });

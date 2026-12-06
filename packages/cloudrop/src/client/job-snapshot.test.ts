@@ -6,7 +6,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient, type JobSnapshot, type UploadJob } from "../client.ts";
-import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
 import { clientFixture } from "../testing/client-fixture.ts";
 import { fakeXhr } from "../testing/fake-xhr.ts";
@@ -17,12 +16,12 @@ const upTo2000 = route({ accept: "*/*", maxSize: 2000, authorize: allowAnyone })
 const single = route({ accept: "*/*", maxSize: 2000, maxFiles: 1, authorize: allowAnyone });
 
 /** A browser client: no fetch option, so bucket PUTs go through the fake XHR; `hold` leaves each one open. */
-function setup({ hold = false, concurrency = 4 } = {}) {
+function setup({ hold = false } = {}) {
   const fixture = clientFixture({ files, upTo2000, single }, { multipartThreshold: "8MB" });
   const xhr = fakeXhr(fixture.fetch, { hold });
   vi.stubGlobal("XMLHttpRequest", xhr.XMLHttpRequest);
   vi.stubGlobal("fetch", fixture.fetch);
-  return { xhr, client: createCloudropClient({ basePath: fixture.basePath, concurrency }) };
+  return { xhr, client: createCloudropClient({ basePath: fixture.basePath }) };
 }
 
 const fileOf = (size: number, name = "a.bin") =>
@@ -44,8 +43,6 @@ const publishBytes = () => vi.advanceTimersByTime(100);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  // Every backoff wait becomes 0 ms.
-  vi.spyOn(Math, "random").mockReturnValue(0);
 });
 
 afterEach(() => {
@@ -82,31 +79,6 @@ describe("a job's snapshot", () => {
         result: data?.files[0]?.status === "done" ? data.files[0].result : "no result",
       },
     });
-  });
-
-  it("never lowers a file's bytes when a part is sent again", async () => {
-    const { xhr, client } = setup({ hold: true });
-    const job = client.start("files", fileOf(16 * MiB + 1000));
-    const puts = [await xhr.next(), await xhr.next(), await xhr.next()];
-    const first = puts.find((put) => put.label === "PUT part 1");
-    const bytes: number[] = [];
-    const read = () => bytes.push(job.getSnapshot().files[0]?.bytes ?? -1);
-    first?.progress(4 * MiB);
-    publishBytes();
-    read();
-    first?.fail();
-    // The part's retry waits 0 ms, then sends again.
-    await vi.advanceTimersByTimeAsync(0);
-    const again = await xhr.next();
-    again.progress(1 * MiB);
-    publishBytes();
-    read();
-    again.progress(5 * MiB);
-    publishBytes();
-    read();
-    job.abort();
-    await job.done;
-    expect({ again: again.label, bytes }).toEqual({ again: "PUT part 1", bytes: [4 * MiB, 4 * MiB, 5 * MiB] });
   });
 
   it("calls a listener once for ten progress events within 50 ms, 100 ms after the last publish", async () => {
@@ -149,28 +121,6 @@ describe("a job's snapshot", () => {
     });
   });
 
-  it("shows the speed and the time left from the bytes sent per second since the file got its slot", async () => {
-    const { xhr, client } = setup({ hold: true, concurrency: 1 });
-    const job = client.start("files", [fileOf(1000, "first.bin"), fileOf(10_000)]);
-    // The second file waits 5 s for the only slot: that wait is not part of its speed.
-    const first = await xhr.next();
-    vi.advanceTimersByTime(5000);
-    await first.finish();
-    const put = await xhr.next();
-    vi.advanceTimersByTime(1000);
-    put.progress(1000);
-    vi.advanceTimersByTime(1000);
-    put.progress(2000);
-    // The last publish was more than 100 ms ago, so these bytes publish without the clock moving.
-    vi.advanceTimersByTime(0);
-    const file = job.getSnapshot().files[1];
-    expect(file?.bytes).toBe(2000);
-    expect(file?.speed).toBeCloseTo(486.58, 1);
-    expect(file?.eta).toBeCloseTo(16.44, 1);
-    job.abort();
-    await job.done;
-  });
-
   it("totals only the files that did not fail", async () => {
     const { xhr, client } = setup({ hold: true });
     const job = client.start("upTo2000", [fileOf(1000, "a.bin"), fileOf(2000, "b.bin"), fileOf(2001, "big.bin")]);
@@ -197,18 +147,6 @@ describe("a job's snapshot", () => {
     await job.done;
   });
 
-  it("shows an empty file at 0 until it is done, then at 1", async () => {
-    const { client } = setup();
-    const job = client.start("files", new File([], "empty.txt", { type: "text/plain" }));
-    const before = job.getSnapshot();
-    await job.done;
-    const after = job.getSnapshot();
-    expect({
-      before: [before.files[0]?.progress, before.totals.progress],
-      after: [after.files[0]?.progress, after.totals.progress],
-    }).toEqual({ before: [0, 0], after: [1, 1] });
-  });
-
   it("shows every file failed and the job at 0 when /upload refuses it", async () => {
     const { client } = setup();
     const job = client.start("single", [fileOf(10, "a.bin"), fileOf(20, "b.bin")]);
@@ -221,26 +159,5 @@ describe("a job's snapshot", () => {
       ],
       totals: { bytes: 0, size: 0, progress: 0, speed: 0, eta: null, done: 0, failed: 2, aborted: 0, count: 2 },
     });
-  });
-
-  it("is empty for a job refused for its arguments", () => {
-    const { client } = setup();
-    const { subscribe, getSnapshot } = client.start("files", "not a file" as unknown as File);
-    subscribe(() => {})();
-    expect(getSnapshot()).toEqual({
-      files: [],
-      totals: { bytes: 0, size: 0, progress: 0, speed: 0, eta: null, done: 0, failed: 0, aborted: 0, count: 0 },
-    });
-  });
-
-  it("finishes the job when a listener throws, and throws the error again from a timer", async () => {
-    const { client } = setup();
-    const { subscribe, done } = client.start("files", fileOf(1000));
-    subscribe(() => {
-      throw new Error("listener failed");
-    });
-    const { data } = await done;
-    expect(data?.files[0]?.status).toBe("done");
-    expect(() => vi.runOnlyPendingTimers()).toThrow("listener failed");
   });
 });

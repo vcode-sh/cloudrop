@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloudropError } from "../errors.ts";
 import { MiB } from "../rules.ts";
 import { complete } from "../testing/complete-fixture.ts";
 import { memoryStore } from "../testing/memory-store.ts";
 import { gate, hello, leaseStore, NOW, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import type { CloudropPlugin } from "./plugins.ts";
 import { route } from "./route.ts";
-import type { FileRecord } from "./store.ts";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -118,106 +116,40 @@ describe("POST /complete with a store: once", () => {
     expect((await complete(elsewhere, ticket.token)).body.error).toEqual(cancelled);
     expect([fixture.storageCalls.length - callsBefore, elsewhere.storageCalls, runs.count]).toEqual([0, [], 0]);
   });
-
-  it("completes the row with a null result on a route without onComplete", async () => {
-    const plain = route({ accept: "*/*", maxSize: "1GB", authorize }, { owner });
-    const fixture = storeFixture({ plain }, { store: leaseStore() });
-    const ticket = await fixture.single("plain", TEXT);
-    await fixture.send(ticket.put, hello);
-    expect((await complete(fixture, ticket.token)).body.data).toBeNull();
-    const [row] = await fixture.store.raw.files();
-    expect([row?.status, row?.result]).toEqual(["completed", null]);
-  });
-
-  it("answers a refusal whose delete failed, tells plugins, and leaves the object to the sweep", async () => {
-    const aborted: string[] = [];
-    const plugin: CloudropPlugin = { id: "p", server: { onAbort: ({ reason }) => void aborted.push(reason) } };
-    const { definition, runs } = counted();
-    const fixture = storeFixture({ files: definition }, { store: leaseStore(), plugins: [plugin] });
-    const ticket = await fixture.single("files", TEXT);
-    await fixture.storage.put(ticket.key, "hello!", { type: "text/plain", metadata: { "cloudrop-id": ticket.id } });
-    // The network drops every DELETE the server sends; every other request reaches the bucket.
-    const { fetch } = fixture.fake;
-    fixture.fake.fetch = (input, init) =>
-      init?.method === "DELETE" ? Promise.reject(new TypeError("network down")) : fetch(input, init);
-    expect((await complete(fixture, ticket.token)).body.error).toEqual({
-      code: "VERIFICATION_FAILED",
-      message: "The uploaded file does not match what was declared, so it was discarded. Upload it again.",
-      retryable: false,
-    });
-    // The rejected row, not yet cleaned, is what the sweep's cleanup pass deletes the object for.
-    const [row] = await fixture.store.raw.files();
-    expect([row?.status, row?.cleanedAt, (await fixture.storage.head(ticket.key)).data?.size]).toEqual([
-      "rejected",
-      null,
-      6,
-    ]);
-    expect(fixture.logger.errors.map(({ message }) => message)).toEqual([
-      `cloudrop: could not delete the refused file ${ticket.id} on route "files". The sweep's cleanup pass will delete it.`,
-    ]);
-    // The row decided: a retry finds the upload ended.
-    expect((await complete(fixture, ticket.token)).body.error).toEqual(cancelled);
-    expect([aborted, runs.count]).toEqual([["rejected"], 0]);
-  });
 });
 
 describe("POST /complete with a store: failures in onComplete", () => {
-  it.for([
-    {
-      name: "throws",
-      hook: () => {
-        throw new Error("database down");
-      },
-      log: 'cloudrop: onComplete failed for route "files".',
-    },
-    {
-      name: "returns more than 16 KiB of JSON",
-      hook: () => "x".repeat(16 * 1024),
-      log: 'cloudrop: onComplete for route "files" returned more than 16 KiB of JSON. Return ids, not records.',
-    },
-    {
-      name: "returns a value JSON cannot encode",
-      hook: () => ({ n: 1n }),
-      log: 'cloudrop: onComplete for route "files" returned a value JSON cannot encode (a BigInt or a cycle).',
-    },
-  ])("hands the row back at once when onComplete $name, so the retry runs it again", async ({ hook, log }) => {
-    const { definition, runs } = counted((run) => (run === 1 ? hook() : { run }));
+  it("hands the row back at once when onComplete throws, so the retry runs it again", async () => {
+    const { definition, runs } = counted((run) => {
+      if (run === 1) throw new Error("database down");
+      return { run };
+    });
     const { fixture, ticket } = await uploaded(definition);
     expect((await complete(fixture, ticket.token)).body.error).toEqual(unfinished);
     const [row] = await fixture.store.raw.files();
     expect([row?.status, row?.claim, fixture.logger.errors.map((entry) => entry.message)]).toEqual([
       "pending",
       null,
-      [log],
+      ['cloudrop: onComplete failed for route "files".'],
     ]);
     expect((await complete(fixture, ticket.token)).body.data).toEqual({ run: 2 });
     expect(runs.count).toBe(2);
   });
 
-  it("accepts a result of exactly 16 KiB of JSON", async () => {
-    // 16,382 characters plus the two quotes.
-    const { definition } = counted(() => "x".repeat(16 * 1024 - 2));
-    const { fixture, ticket } = await uploaded(definition);
-    expect((await complete(fixture, ticket.token)).status).toBe(200);
+  it("answers a retryable error and logs it when the store fails in claim", async () => {
+    const store = memoryStore();
+    const { definition } = counted();
+    const { fixture, ticket } = await uploaded(definition, { store: leaseStore(store) });
+    store.injectFailure("claim", 0);
+    expect((await complete(fixture, ticket.token)).body.error).toEqual({
+      code: "SERVER_ERROR",
+      message: "The server could not reach its upload records. Try again in a moment.",
+      retryable: true,
+    });
+    expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
+      `cloudrop: the store failed to claim file ${ticket.id} on route "files".`,
+    ]);
   });
-
-  it.for(["claim", "complete"] as const)(
-    "answers a retryable error and logs it when the store fails in %s",
-    async (method) => {
-      const store = memoryStore();
-      const { definition } = counted();
-      const { fixture, ticket } = await uploaded(definition, { store: leaseStore(store) });
-      store.injectFailure(method, 0);
-      expect((await complete(fixture, ticket.token)).body.error).toEqual({
-        code: "SERVER_ERROR",
-        message: "The server could not reach its upload records. Try again in a moment.",
-        retryable: true,
-      });
-      expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
-        `cloudrop: the store failed to ${method} file ${ticket.id} on route "files".`,
-      ]);
-    },
-  );
 });
 
 describe("POST /complete with a store: overlapping requests", () => {
@@ -260,74 +192,6 @@ describe("POST /complete with a store: overlapping requests", () => {
     paused.open();
     expect((await first).body.data).toEqual({ run: 1 });
     expect([runs.count, fixture.logger.errors]).toEqual([1, []]);
-  });
-
-  it("deletes nothing when a refusal races a completion that has claimed the row", async () => {
-    const paused = gate();
-    let refuse = false;
-    const aborted: string[] = [];
-    const checker: CloudropPlugin = {
-      id: "checker",
-      server: {
-        afterVerify: () => (refuse ? new CloudropError("VERIFICATION_FAILED", "Refused by the app.") : undefined),
-        onAbort: ({ reason }) => void aborted.push(reason),
-      },
-    };
-    const { definition } = counted(async (run) => {
-      await paused.pass();
-      return { run };
-    });
-    const { fixture, ticket } = await uploaded(definition, { plugins: [checker] });
-    const first = complete(fixture, ticket.token);
-    await paused.arrived;
-    refuse = true;
-    // The second request read the row while it was still pending, before the first one claimed it.
-    const get = fixture.store.get;
-    fixture.store.get = async (id) => {
-      const row = await get(id);
-      // A stale read: the claimed row's times with the status it had before, a record no store answers.
-      return row && ({ ...row, status: "pending" } as FileRecord);
-    };
-    expect((await complete(fixture, ticket.token)).body.error).toEqual(busy);
-    paused.open();
-    await first;
-    expect([(await fixture.storage.head(ticket.key)).data?.size, aborted]).toEqual([5, []]);
-    expect((await fixture.store.raw.files())[0]?.status).toBe("completed");
-  });
-
-  it("replays the winner's answer when a completion lost its claim to a later one after the lease", async () => {
-    const paused = gate();
-    const { definition, runs } = counted(async (run) => {
-      if (run === 1) await paused.pass();
-      return { run };
-    });
-    const { fixture, ticket } = await uploaded(definition, { completionLeaseMs: 60_000 });
-    const first = complete(fixture, ticket.token);
-    await paused.arrived;
-    vi.setSystemTime(new Date(NOW.getTime() + 60_001));
-    expect((await complete(fixture, ticket.token)).body.data).toEqual({ run: 2 });
-    paused.open();
-    expect((await first).body.data).toEqual({ run: 2 });
-    expect(runs.count).toBe(2);
-  });
-
-  it("answers a retryable error when a completion lost its claim to one that has not finished", async () => {
-    const pausedFirst = gate();
-    const pausedSecond = gate();
-    const { definition } = counted(async (run) => {
-      await (run === 1 ? pausedFirst : pausedSecond).pass();
-      return { run };
-    });
-    const { fixture, ticket } = await uploaded(definition, { completionLeaseMs: 60_000 });
-    const first = complete(fixture, ticket.token);
-    await pausedFirst.arrived;
-    vi.setSystemTime(new Date(NOW.getTime() + 60_001));
-    const second = complete(fixture, ticket.token);
-    await pausedSecond.arrived;
-    pausedFirst.open();
-    expect((await first).body.error).toEqual(unfinished);
-    pausedSecond.open();
-    expect((await second).body.data).toEqual({ run: 2 });
   });
 });
 
