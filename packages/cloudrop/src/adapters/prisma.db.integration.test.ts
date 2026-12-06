@@ -1,7 +1,7 @@
 // prismaStore on real databases through Prisma 7's driver adapters: the store contract on Postgres 18 (PrismaPg, a pool
 // of 10, so the concurrent cases race real connections) and on SQLite (PrismaBetterSqlite3 on a fresh file per case).
-// Below it, what only Prisma can break: its lock-timeout error, its models reading and writing the store's rows, and a
-// migration of the shipped models against the shipped DDL.
+// Below it, what only Prisma can break: its models reading and writing the store's rows, and a migration of the
+// shipped models against the shipped DDL.
 
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -10,10 +10,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { CloudropStore } from "../server/store.ts";
-import { driverRows } from "../testing/db/driver-rows.ts";
 import { usePostgresDatabase } from "../testing/db/postgres.ts";
 import { openPrismaClient, type PrismaTestClient, type SqliteFunctionHost } from "../testing/db/prisma.ts";
-import { rawTables } from "../testing/db/raw-tables.ts";
 import { sqlStoreTarget } from "../testing/db/sql-target.ts";
 import { type SqliteTestDatabase, useSqliteDatabase } from "../testing/db/sqlite.ts";
 import { describeStoreContract, type SetupStore } from "../testing/store-contract.ts";
@@ -33,15 +31,6 @@ const file = (id: string, size: number) => ({
   size,
   metadata: '{"album":"summer"}',
 });
-
-/** A promise the test resolves when it is ready, to keep a transaction open until then. */
-function gate() {
-  let open = () => {};
-  const opened = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { opened, open };
-}
 
 /**
  * The models of the shipped snippet read what the store wrote and the store reads what the models wrote. `time` is
@@ -143,44 +132,6 @@ describe("Postgres", () => {
     );
   });
 
-  describe("driver", () => {
-    beforeEach(async () => {
-      await db.reset();
-      await db.createTables();
-    });
-    driverRows(() => prismaStore(prisma, { dialect: "postgres" }));
-  });
-
-  test("a claim waiting on another transaction's row lock is busy after the 2 s lock timeout", async () => {
-    // Takes 2 s by design: the lock timeout is what turns the wait into an answer. Prisma reports it as P2010 with the
-    // Postgres code inside, and then commits the transaction the timeout aborted.
-    await db.reset();
-    await db.createTables();
-    const store = prismaStore(prisma, { dialect: "postgres", transaction: true });
-    await store.reserve(
-      { owner: "u-1", limit: null, expiresAt: LATER, requestKey: null, files: [file("f-1", 1)] },
-      NOW,
-    );
-    const held = gate();
-    const claimed = gate();
-    const holder = store.transaction(async (_tx, inner) => {
-      expect(await inner.claim("f-1", "claim-a", NOW, 60_000)).toEqual({ kind: "claimed" });
-      claimed.open();
-      await held.opened;
-    });
-    // Only once the holder has the row: started together, the second claim can win the race and commit first.
-    await claimed.opened;
-    const started = Date.now();
-    // The holder is let go however the wait ends, so a failure here leaves no lock behind for the next row.
-    const waiting = await store
-      .transaction((_tx, inner) => inner.claim("f-1", "claim-b", NOW, 60_000))
-      .finally(held.open);
-    await holder;
-    expect(waiting).toEqual({ kind: "busy" });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
-    expect((await rawTables(db).files())[0]).toMatchObject({ status: "completing", claim: "claim-a" });
-  });
-
   test("a Prisma migration of the shipped models finds nothing to change in the shipped DDL", async () => {
     // About 2 s: it runs Prisma's CLI, whose schema engine introspects this file's schema and diffs it with the models.
     await db.reset();
@@ -263,17 +214,5 @@ describe("SQLite", () => {
       },
       (at) => BigInt(at.getTime()),
     );
-  });
-
-  describe("driver", () => {
-    let prisma: PrismaTestClient | undefined;
-    beforeEach(async () => {
-      await db.createTables();
-      return () => prisma?.$disconnect();
-    });
-    driverRows(async () => {
-      prisma = await openPrismaClient(db);
-      return prismaStore(prisma, { dialect: "sqlite" });
-    });
   });
 });

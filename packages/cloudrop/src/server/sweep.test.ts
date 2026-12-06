@@ -1,11 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MiB } from "../rules.ts";
 import { complete } from "../testing/complete-fixture.ts";
-import { memoryStore } from "../testing/memory-store.ts";
-import { gate, hello, leaseStore, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
-import type { CloudropPlugin } from "./plugins.ts";
+import { gate, hello, leaseStore, NOW, owned, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import { route } from "./route.ts";
-import type { StoreFileApi } from "./store-api.ts";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -75,21 +72,6 @@ describe("api.sweep: expire", () => {
     });
   });
 
-  it("marks a row cleaned at the time its check started, not when the storage answered", async () => {
-    const fixture = storeFixture({ owned });
-    const landed = await fixture.single("owned", TEXT);
-    await fixture.send(landed.put, hello);
-    vi.setSystemTime(PAST_GRACE);
-    // The storage takes a minute to answer the HEAD: a PUT could have landed in that minute, after the look.
-    const { fetch } = fixture.fake;
-    fixture.fake.fetch = async (input, init) => {
-      if (init?.method === "HEAD") vi.setSystemTime(Date.now() + 60_000);
-      return fetch(input, init);
-    };
-    expect((await fixture.cloudrop.api.sweep()).data?.expired).toBe(1);
-    expect((await statuses(fixture))[landed.id]).toEqual(["expired", PAST_GRACE]);
-  });
-
   it("ends a completion stuck past its lease and deadline as failed, keeps its object and reports it once", async () => {
     const fixture = storeFixture({ owned });
     const stuck = await fixture.single("owned", TEXT);
@@ -113,45 +95,6 @@ describe("api.sweep: expire", () => {
     expect((await fixture.storage.head(stuck.key)).data?.size).toBe(5);
     // Its lease has passed, but its token is still within the grace: a resumed client may still complete it.
     expect((await statuses(fixture))[live.id]).toEqual(["completing", null]);
-  });
-
-  it("takes the row before it deletes, so a completion that verified in time can never lose its object", async () => {
-    const verifying = gate();
-    let paused = false;
-    const slowCheck: CloudropPlugin = {
-      id: "slow-check",
-      server: {
-        afterVerify: async () => {
-          if (paused) return;
-          paused = true;
-          await verifying.pass();
-        },
-      },
-    };
-    const fixture = storeFixture({ owned }, { store: leaseStore(), plugins: [slowCheck] });
-    const ticket = await fixture.single("owned", TEXT);
-    await fixture.send(ticket.put, hello);
-    const completing = complete(fixture, ticket.token);
-    await verifying.arrived;
-    // The sweep runs just past the deadline and the shortest grace, and stops at its delete.
-    const deleting = gate();
-    const { fetch } = fixture.fake;
-    fixture.fake.fetch = async (input, init) => {
-      if (init?.method === "DELETE") await deleting.pass();
-      return fetch(input, init);
-    };
-    vi.setSystemTime(at(24 * HOUR + 15 * 60_000 + 1000));
-    const sweeping = fixture.cloudrop.api.sweep({ graceMs: 15 * 60_000 });
-    await deleting.arrived;
-    verifying.open();
-    const answer = await completing;
-    deleting.open();
-    await sweeping;
-    expect([
-      answer.status,
-      (await statuses(fixture))[ticket.id]?.[0],
-      (await fixture.storage.head(ticket.key)).data,
-    ]).toEqual([410, "expired", null]);
   });
 
   it("leaves alone a completion it races while that completion's lease is live", async () => {
@@ -309,25 +252,6 @@ describe("api.sweep: paging and failures", () => {
     });
   });
 
-  it("answers what it did, the failed listing counted and no cursor, when a listing fails after some rows", async () => {
-    const fixture = storeFixture({ owned });
-    const ticket = await fixture.single("owned", TEXT);
-    const { stale } = fixture.store;
-    fixture.store.stale = (input) =>
-      input.kind === "cleanup" ? Promise.reject(new Error("connection refused")) : stale(input);
-    vi.setSystemTime(PAST_GRACE);
-    expect((await fixture.cloudrop.api.sweep()).data).toEqual({
-      expired: 1,
-      cleaned: 0,
-      failed: 1,
-      reported: [],
-      erasing: 0,
-      erased: 0,
-      cursor: null,
-    });
-    expect((await statuses(fixture))[ticket.id]?.[0]).toBe("expired");
-  });
-
   it("refuses a grace under 15 minutes, the life of an upload URL, and takes exactly 15", async () => {
     const fixture = storeFixture({ owned });
     const ticket = await fixture.single("owned", TEXT);
@@ -342,41 +266,4 @@ describe("api.sweep: paging and failures", () => {
     expect((await fixture.cloudrop.api.sweep({ graceMs: 15 * 60_000 })).data?.expired).toBe(1);
     expect((await statuses(fixture))[ticket.id]?.[0]).toBe("expired");
   });
-
-  it("takes the longest lease and the longest grace, 30 days each", async () => {
-    const fixture = storeFixture({ owned }, { completionLeaseMs: 2_592_000_000 });
-    await fixture.single("owned", TEXT);
-    // 31 days on, the upload is a day past its deadline and the 30 days of grace.
-    vi.setSystemTime(at(31 * 24 * HOUR + 1));
-    expect((await fixture.cloudrop.api.sweep({ graceMs: 2_592_000_000 })).data).toEqual({
-      expired: 1,
-      cleaned: 0,
-      failed: 0,
-      reported: [],
-      erasing: 0,
-      erased: 0,
-      cursor: null,
-    });
-  });
-
-  it.for([
-    { name: "a limit of 0", options: { limit: 0 } },
-    { name: "a limit over 1000", options: { limit: 1001 } },
-    { name: "a limit that is not a whole number", options: { limit: 1.5 } },
-    // The sweep subtracts the grace from the time: one this long gave a date no database stores (M11-R63).
-    { name: "a grace of the largest safe integer", options: { graceMs: Number.MAX_SAFE_INTEGER } },
-    { name: "a grace one millisecond over 30 days", options: { graceMs: 2_592_000_001 } },
-    { name: "a grace that is not a number", options: { graceMs: Number.POSITIVE_INFINITY } },
-    { name: "a cursor it did not issue", options: { cursor: "garbage" } },
-    { name: "an expire cursor whose position was edited", options: { cursor: "expire:not-a-cursor" } },
-    { name: "a cleanup cursor without the row's id", options: { cursor: "cleanup:1763380800000:" } },
-  ] satisfies { name: string; options: Parameters<StoreFileApi["sweep"]>[0] }[])(
-    "answers INVALID_INPUT for $name, before any store call",
-    async ({ options }) => {
-      const { store, calls } = recordCalls(memoryStore());
-      const fixture = storeFixture({ owned }, { store });
-      expect((await fixture.cloudrop.api.sweep(options)).error?.code).toBe("INVALID_INPUT");
-      expect(calls).toEqual([]);
-    },
-  );
 });

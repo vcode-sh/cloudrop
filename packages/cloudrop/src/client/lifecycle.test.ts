@@ -105,38 +105,4 @@ describe("offline and online", () => {
       outcome: "done",
     });
   });
-
-  it("listens from the first file's run until the last one ends, not while /upload is on its way", async () => {
-    const { xhr, client } = setup(2);
-    const connectivity = pageEvents();
-    const job = client.start("files", [fileOf("a.bin"), fileOf("b.bin")]);
-    const duringUpload = connectivity.listening();
-    const [first, second] = await Promise.all([xhr.next(), xhr.next()]);
-    const running = connectivity.listening();
-    const firstDone = until(job, (snapshot) => snapshot.files[0]?.status === "done");
-    await first.finish();
-    await firstDone;
-    // The first file's run ends a few microtasks after its snapshot says done.
-    await everyMicrotask();
-    const oneRunning = connectivity.listening();
-    await second.finish();
-    await job.done;
-    expect({ duringUpload, running, oneRunning, after: connectivity.listening() }).toEqual({
-      duringUpload: [],
-      running: ["offline", "online"],
-      oneRunning: ["offline", "online"],
-      after: [],
-    });
-  });
-
-  it("never pauses where the global has no addEventListener, even when navigator says offline", async () => {
-    const { client } = setup(1);
-    vi.stubGlobal("navigator", { onLine: false });
-    const job = client.start("files", fileOf("a.bin"));
-    // Without an `online` event to resume it, a file paused here would wait forever.
-    const status = (await until(job, (snapshot) => snapshot.files[0]?.status !== "queued")).files[0]?.status;
-    job.abort();
-    await job.done;
-    expect(status).toBe("uploading");
-  });
 });

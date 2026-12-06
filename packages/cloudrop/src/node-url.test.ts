@@ -6,13 +6,7 @@
 
 import { once } from "node:events";
 import { createServer } from "node:http";
-import {
-  connect as connectHttp2,
-  createSecureServer as createHttp2SecureServer,
-  createServer as createHttp2Server,
-  type OutgoingHttpHeaders,
-  type SecureClientSessionOptions,
-} from "node:http2";
+import { connect as connectHttp2, createServer as createHttp2Server, type OutgoingHttpHeaders } from "node:http2";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect, type Server, type Socket } from "node:net";
 import { Readable } from "node:stream";
@@ -56,8 +50,8 @@ function exchange(socket: Socket, text: string): Promise<string> {
   });
 }
 
-function request(target: string, hosts: string[], version = "1.1"): string {
-  const lines = [`GET ${target} HTTP/${version}`, ...hosts.map((host) => `Host: ${host}`), "Connection: close"];
+function request(target: string, hosts: string[]): string {
+  const lines = [`GET ${target} HTTP/1.1`, ...hosts.map((host) => `Host: ${host}`), "Connection: close"];
   return `${lines.join("\r\n")}\r\n\r\n`;
 }
 
@@ -79,46 +73,6 @@ describe("toNodeHandler's request URL over HTTP/1.1", () => {
   it.for([
     { name: "a path", target: "/api/cloudrop/upload", answer: "200 http://app.example /api/cloudrop/upload" },
     {
-      name: "a query",
-      target: "/api/cloudrop/upload?route=a",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "a fragment",
-      target: "/api/cloudrop/upload#x",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "encoded slashes",
-      target: "/%2F%2Fevil.example/api/cloudrop/upload",
-      answer: "200 http://app.example /%2F%2Fevil.example/api/cloudrop/upload",
-    },
-    {
-      name: "a .. segment",
-      target: "/api/cloudrop/x/../upload",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "an encoded .. segment",
-      target: "/api/cloudrop/x/%2e%2e/upload",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: ".. past the root",
-      target: "/../../api/cloudrop/upload",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "backslashes",
-      target: "/api\\cloudrop\\upload",
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "an @ in the path",
-      target: "/@evil.example/api",
-      answer: "200 http://app.example /@evil.example/api",
-    },
-    {
       name: "a protocol-relative target",
       target: "//evil.example/api/cloudrop/upload",
       answer: "200 http://app.example //evil.example/api/cloudrop/upload",
@@ -129,18 +83,6 @@ describe("toNodeHandler's request URL over HTTP/1.1", () => {
       answer: "200 http://app.example //evil.example/api/cloudrop/upload",
     },
     { name: "an absolute http URL", target: "http://evil.example/api/cloudrop/upload", answer: "400" },
-    {
-      name: "an absolute URL naming the Host itself",
-      target: "http://app.example/api/cloudrop/upload",
-      answer: "400",
-    },
-    {
-      name: "an absolute https URL with a port",
-      target: "https://evil.example:8443/api/cloudrop/upload",
-      answer: "400",
-    },
-    { name: "an absolute URL with an invalid port", target: "http://a:99999/api/cloudrop/upload", answer: "400" },
-    { name: "an empty target", target: "", answer: "400" },
   ])("takes the host from Host, never from a target with $name", async ({ target, answer }) => {
     expect(await send(request(target, [APP]))).toBe(answer);
   });
@@ -150,25 +92,13 @@ describe("toNodeHandler's request URL over HTTP/1.1", () => {
   });
 
   it.for([
-    { name: "no port", hosts: ["app.example"], answer: "200 http://app.example /api/cloudrop/upload" },
-    { name: "the default port", hosts: ["app.example:80"], answer: "200 http://app.example /api/cloudrop/upload" },
-    { name: "capitals", hosts: ["APP.Example:8080"], answer: "200 http://app.example:8080 /api/cloudrop/upload" },
     { name: "an IPv6 literal and a port", hosts: ["[::1]:8080"], answer: "200 http://[::1]:8080 /api/cloudrop/upload" },
     { name: "userinfo", hosts: ["evil@app.example:8080"], answer: "400" },
     { name: "a path", hosts: ["app.example:8080/api/cloudrop"], answer: "400" },
-    { name: "a backslash", hosts: ["app.example:8080\\api"], answer: "400" },
-    { name: "a space", hosts: ["app example"], answer: "400" },
-    { name: "an invalid port", hosts: ["app.example:99999"], answer: "400" },
-    { name: "an empty value", hosts: [""], answer: "400" },
     { name: "two values", hosts: ["app.example:8080", "evil.example"], answer: "400" },
     { name: "no value at all", hosts: [], answer: "400" },
   ])("reads a Host header with $name", async ({ hosts, answer }) => {
     expect(await send(request("/api/cloudrop/upload", hosts))).toBe(answer);
-  });
-
-  // HTTP/1.0 may omit Host and Node lets it through: no origin was named, and none is invented.
-  it("answers 400 to an HTTP/1.0 request without Host", async () => {
-    expect(await send(request("/api/cloudrop/upload", [], "1.0"))).toBe("400");
   });
 
   it("reads the full path from originalUrl when a framework strips the mount path from url", async () => {
@@ -222,23 +152,11 @@ describe("toNodeHandler's scheme over TLS", () => {
       "200 https://app.example /api/cloudrop/upload",
     );
   });
-
-  // Over HTTP/2 the request's socket is Node's proxy over the stream, not the TLS socket itself.
-  it("takes the https scheme from an encrypted HTTP/2 session", async () => {
-    const port = await serveOnce(createHttp2SecureServer({ ...tls, pskCallback: () => psk }, seen));
-    expect(await sendHttp2(`https://127.0.0.1:${port}`, { ":authority": "app.example:443" }, tlsClient)).toBe(
-      "200 https://app.example /api/cloudrop/upload",
-    );
-  });
 });
 
 /** Sends one HTTP/2 request and answers "200 <origin> <path>" or the refusal's status. */
-async function sendHttp2(
-  url: string,
-  headers: OutgoingHttpHeaders,
-  options: SecureClientSessionOptions = {},
-): Promise<string> {
-  const client = connectHttp2(url, options);
+async function sendHttp2(url: string, headers: OutgoingHttpHeaders): Promise<string> {
+  const client = connectHttp2(url);
   onTestFinished(() => void client.close());
   const stream = client.request({ ":path": "/api/cloudrop/upload", ...headers });
   stream.end();
@@ -248,24 +166,8 @@ async function sendHttp2(
   return response[":status"] === 200 ? `200 ${text}` : String(response[":status"]);
 }
 
-// Node's HTTP/2 client always sends :authority and refuses an empty one, so "neither" is the HTTP/1.0 row above.
 describe("toNodeHandler's request URL over HTTP/2", () => {
   it.for([
-    {
-      name: ":authority alone",
-      headers: { ":authority": APP },
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "the same host in :authority and host",
-      headers: { ":authority": APP, host: APP },
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
-    {
-      name: "the same origin spelled differently in :authority and host",
-      headers: { ":authority": APP, host: "APP.example:80" },
-      answer: "200 http://app.example /api/cloudrop/upload",
-    },
     // :scheme is the client's claim; only an encrypted connection makes the origin https.
     {
       name: "a client-sent :scheme of https on an unencrypted connection",

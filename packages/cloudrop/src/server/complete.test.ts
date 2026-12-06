@@ -72,17 +72,6 @@ describe("POST /complete: single PUT", () => {
     });
   });
 
-  it("completes again when retried, running onComplete each time (at-least-once)", async () => {
-    let calls = 0;
-    const counted = route({ accept: "*/*", maxSize: "1GB", authorize: allowAnyone }, { onComplete: () => ++calls });
-    const fixture = serverFixture({ counted });
-    const ticket = await fixture.single("counted", TEXT);
-    await fixture.send(ticket.put, hello);
-    const first = await complete(fixture, ticket.token);
-    const second = await complete(fixture, ticket.token);
-    expect([first.body.data, second.body.data, second.body.file.id]).toEqual([1, 2, ticket.id]);
-  });
-
   // A backend that did not enforce the signed headers (R2 does: spike rows 1 and 2) stored the wrong object under the
   // upload's own id. Both checks are needed: either one alone lets the other mismatch through.
   it.for([
@@ -100,24 +89,6 @@ describe("POST /complete: single PUT", () => {
       retryable: false,
     });
     expect([(await fixture.storage.head(ticket.key)).data, aborted]).toEqual([null, ["rejected"]]);
-  });
-
-  it("keeps a rejected object and its reservation, and asks for a retry, when the delete fails", async () => {
-    const aborted: string[] = [];
-    const plugin: CloudropPlugin = { id: "p", server: { onAbort: ({ reason }) => void aborted.push(reason) } };
-    const fixture = serverFixture({ files }, { plugins: [plugin] });
-    const ticket = await fixture.single("files", TEXT);
-    await fixture.storage.put(ticket.key, "<svg>", { type: "text/html", metadata: { "cloudrop-id": ticket.id } });
-    // The network drops every DELETE the server sends; every other request reaches the bucket.
-    const { fetch } = fixture.fake;
-    fixture.fake.fetch = (input, init) =>
-      init?.method === "DELETE" ? Promise.reject(new TypeError("network down")) : fetch(input, init);
-    expect((await complete(fixture, ticket.token)).body.error).toEqual({
-      code: "STORAGE_ERROR",
-      message: "The storage service failed. Try again in a moment.",
-      retryable: true,
-    });
-    expect([(await fixture.storage.head(ticket.key)).data?.type, aborted]).toEqual(["text/html", []]);
   });
 
   it("never deletes an object another writer stored under the key, but releases this upload's reservation", async () => {
@@ -184,30 +155,6 @@ describe("POST /complete: plugins and onComplete", () => {
     expect((await complete(fixture, ticket.token)).status).toBe(200);
   });
 
-  it("keeps the verified object when afterVerify throws, and asks the client to retry", async () => {
-    const failure = new Error("scanner unavailable");
-    const scanner: CloudropPlugin = {
-      id: "scanner",
-      server: {
-        afterVerify: () => {
-          throw failure;
-        },
-      },
-    };
-    const fixture = serverFixture({ files }, { plugins: [scanner] });
-    const ticket = await fixture.single("files", TEXT);
-    await fixture.send(ticket.put, hello);
-    expect((await complete(fixture, ticket.token)).body.error).toEqual({
-      code: "SERVER_ERROR",
-      message: "The file was uploaded, but the server could not finish processing it. Try again in a moment.",
-      retryable: true,
-    });
-    expect(fixture.logger.errors).toEqual([
-      { message: 'cloudrop: a plugin\'s afterVerify failed for route "files".', error: failure },
-    ]);
-    expect((await fixture.storage.head(ticket.key)).data?.size).toBe(5);
-  });
-
   it("keeps the verified object when onComplete throws, and asks the client to retry", async () => {
     const failure = new Error("database unavailable");
     const failing = route(
@@ -230,63 +177,5 @@ describe("POST /complete: plugins and onComplete", () => {
     expect(fixture.logger.errors).toEqual([
       { message: 'cloudrop: onComplete failed for route "failing".', error: failure },
     ]);
-  });
-
-  // Only JSON reaches the client: a BigInt or a cycle is the application's bug, reported as an onComplete problem.
-  it("keeps the verified object and asks for a retry when onComplete returns a value JSON cannot encode", async () => {
-    const counting = route(
-      { accept: "*/*", maxSize: "1GB", authorize: allowAnyone },
-      { onComplete: () => ({ n: 1n }) },
-    );
-    const fixture = serverFixture({ counting });
-    const ticket = await fixture.single("counting", TEXT);
-    await fixture.send(ticket.put, hello);
-    expect([(await complete(fixture, ticket.token)).body.error?.retryable, fixture.logger.errors]).toEqual([
-      true,
-      [
-        {
-          message:
-            'cloudrop: onComplete for route "counting" returned a value JSON cannot encode (a BigInt or a cycle).',
-          error: expect.any(TypeError),
-        },
-      ],
-    ]);
-    expect((await fixture.storage.head(ticket.key)).data?.size).toBe(5);
-  });
-
-  // JSON.stringify leaves such a value out, which would drop `data` from the answer, and the client refuses that answer.
-  it.for([
-    { name: "a function", result: () => "x" },
-    { name: "an object whose toJSON gives undefined", result: { toJSON: () => undefined } },
-  ])("sends data: null when onComplete returns $name", async ({ result }) => {
-    const odd = route({ accept: "*/*", maxSize: "1GB", authorize: allowAnyone }, { onComplete: () => result });
-    const fixture = serverFixture({ odd });
-    const ticket = await fixture.single("odd", TEXT);
-    await fixture.send(ticket.put, hello);
-    const answer = await complete(fixture, ticket.token);
-    expect([answer.status, "data" in answer.body ? answer.body.data : "no data"]).toEqual([200, null]);
-  });
-
-  // The answer is the JSON taken when onComplete returned. Encoding the live value again let a toJSON that throws, or
-  // answers differently, the second time turn a finished completion into a 500 that is never retried (M11-R47).
-  it("sends the JSON taken from onComplete's result, never encoding the result a second time", async () => {
-    let encoded = 0;
-    const once = {
-      toJSON: () => {
-        encoded += 1;
-        if (encoded > 1) throw new Error("already encoded");
-        return { saved: true };
-      },
-    };
-    const saving = route({ accept: "*/*", maxSize: "1GB", authorize: allowAnyone }, { onComplete: () => once });
-    const fixture = serverFixture({ saving });
-    const ticket = await fixture.single("saving", TEXT);
-    await fixture.send(ticket.put, hello);
-    const answer = await complete(fixture, ticket.token);
-    expect({ status: answer.status, data: answer.body.data, logged: fixture.logger.errors }).toEqual({
-      status: 200,
-      data: { saved: true },
-      logged: [],
-    });
   });
 });

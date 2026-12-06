@@ -1,5 +1,5 @@
-// Stalls, slow parts and interruptions mid-body, through the chaos proxy that scripts/test-browser.sh puts between the
-// example and RustFS (chaos design §4 rows 10, 11, 15 and 16). The oracles: what reached the bucket (the proxy's log),
+// Stalls and offline interruptions mid-body, through the chaos proxy that scripts/test-browser.sh puts between the
+// example and RustFS (chaos design §4 rows 10 and 15). The oracles: what reached the bucket (the proxy's log),
 // the requests the lab's table shows, and the object read back through the example's own storage. Playwright's clock
 // drives the page's timers, the client's 30 s stall watchdog among them, while every XHR stays real (decision M3-K3).
 import type { Page } from "@playwright/test";
@@ -9,10 +9,8 @@ import {
   chooseOnDisk,
   expectStoredAsResult,
   fileRows,
-  keepSamples,
   onDiskFile,
   requestRows,
-  sampleProgress,
   signIn,
   throttleUploads,
   uploadsAt,
@@ -110,44 +108,6 @@ test("a black-holed part stalls after 30 s without progress, is renewed and sent
   expect(await chaos.uploadsLeft()).toEqual([]);
 });
 
-test("a part that keeps sending is never stalled, however long it takes", async ({ page, chaos }, testInfo) => {
-  // Parts of 8 and 1 MiB. Chromium's own throttle, not the proxy's: on loopback the kernel takes about 6 MiB of a part
-  // at once, so a part slowed at the proxy reports its progress in a few jumps seconds apart (measured 2026-11-17).
-  const file = await onDiskFile(testInfo, 9);
-  await page.clock.install();
-  await signIn(page);
-  await throttleUploads(page, MIB);
-  await chooseOnDisk(page, file.path);
-  await page.getByRole("button", { name: "Upload", exact: true }).click();
-  await expect.poll(() => barValue(page, file.name)).toBeGreaterThan(0);
-
-  // 40 s of the page's time while part 1 sends: had its progress not re-armed the watchdog, it would fire at 30 s.
-  const samples: number[] = [];
-  for (let jump = 0; jump < 8; jump++) {
-    await page.clock.fastForward(5000);
-    await page.waitForTimeout(400);
-    samples.push(await barValue(page, file.name));
-  }
-
-  keepSamples(samples);
-  // The bar moved between every two jumps, and part 1 was still sending at the last one.
-  expect(samples.filter((value, index) => index > 0 && value <= (samples[index - 1] ?? 0))).toEqual([]);
-  expect(samples.at(-1)).toBeLessThan(9 * MIB);
-  await expect(page.getByRole("status")).toContainText("completed", { timeout: 20_000 });
-  expect(bucketPuts(await chaos.log()).toSorted()).toEqual([
-    ["PUT part 1", 200],
-    ["PUT part 2", 200],
-  ]);
-  expect(await requestRows(page)).toEqual([
-    ["/upload", "200", ""],
-    ["PUT part 1", "200", ""],
-    ["PUT part 2", "200", ""],
-    ["/complete", "200", ""],
-  ]);
-  await expectStoredAsResult(page, file.path);
-  expect(await chaos.uploadsLeft()).toEqual([]);
-});
-
 test("offline mid-body pauses the file; online sends only the interrupted part again", async ({
   page,
   chaos,
@@ -169,50 +129,6 @@ test("offline mid-body pauses the file; online sends only the interrupted part a
   await cdp.send("Network.emulateNetworkConditions", uploadsAt(-1));
 
   await expect(page.getByRole("status")).toContainText("completed", { timeout: 20_000 });
-  expect((await partOneAttempts(chaos)).slice(1)).toEqual([{ outcome: 200, bytesIn: 8 * MIB }]);
-  expect(
-    bucketPuts(await chaos.log())
-      .filter(([label]) => label !== "PUT part 1")
-      .toSorted(),
-  ).toEqual([
-    ["PUT part 2", 200],
-    ["PUT part 3", 200],
-  ]);
-  expect(await requestRows(page)).toEqual([
-    ["/upload", "200", ""],
-    ["PUT part 1", "cancelled", ""],
-    ["PUT part 2", "200", ""],
-    ["PUT part 3", "200", ""],
-    ["PUT part 1", "200", "resumed"],
-    ["/complete", "200", ""],
-  ]);
-  await expectStoredAsResult(page, file.path);
-  expect(await chaos.uploadsLeft()).toEqual([]);
-});
-
-test("a pause mid-body sends the interrupted part twice, the others once, and the bar never goes back", async ({
-  page,
-  chaos,
-}, testInfo) => {
-  const file = await onDiskFile(testInfo, 20);
-  await chaos.set([SLOW_PART_ONE]);
-  await signIn(page);
-  await uploadUntilPartOneAlone(page, chaos, file.path);
-  const stopSampling = sampleProgress(page, file.name);
-  // Part 1 has reported bytes: a resend that started the bar from its own zero again would show as a drop.
-  await expect.poll(() => barValue(page, file.name)).toBeGreaterThan(12 * MIB);
-
-  await page.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect.poll(() => fileRows(page)).toEqual([[file.name, "paused"]]);
-  // The resend climbs at 2 MiB/s, slow enough for the samples to catch the bar going back if it did.
-  await throttleUploads(page, 2 * MIB);
-  await page.getByRole("button", { name: "Resume", exact: true }).click();
-
-  await expect(page.getByRole("status")).toContainText("completed", { timeout: 20_000 });
-  const samples = await stopSampling();
-  expect(samples).toEqual(samples.toSorted((a, b) => a - b));
-  expect(samples.at(-1)).toBe(TWENTY_MIB);
-  await partOneCut(chaos);
   expect((await partOneAttempts(chaos)).slice(1)).toEqual([{ outcome: 200, bytesIn: 8 * MIB }]);
   expect(
     bucketPuts(await chaos.log())

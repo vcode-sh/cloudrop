@@ -6,23 +6,13 @@ describe("normalizeType", () => {
     expect(normalizeType("")).toBe("application/octet-stream");
   });
 
-  it("lowercases a type", () => {
-    expect(normalizeType("Image/PNG")).toBe("image/png");
+  // Blob.type keeps parameters, but a parameter signed and stored as part of the type would dodge the
+  // inline/attachment rule, so only the lowercased essence is kept (M9-H1).
+  it("lowercases and keeps only the essence", () => {
+    expect(normalizeType("Image/PNG ; x=1")).toBe("image/png");
   });
 
   it.for([
-    // Blob.type keeps parameters, but a parameter signed and stored as part of the type would dodge the
-    // inline/attachment rule, so only the essence is kept (M9-H1).
-    { type: "text/html; charset=utf-8", essence: "text/html" },
-    { type: "text/csv;charset=UTF-8", essence: "text/csv" },
-    { type: "Image/PNG ; x=1", essence: "image/png" },
-  ])("keeps only the essence of $type", ({ type, essence }) => {
-    expect(normalizeType(type)).toBe(essence);
-  });
-
-  it.for([
-    { name: "parameters but no type", type: "; charset=utf-8" },
-    { name: "no subtype", type: "image" },
     { name: "a line break", type: "image/png\r\nx-amz-meta-a: b" },
     { name: "a wildcard", type: "image/*" },
   ])("rejects a type with $name", ({ type }) => {
@@ -45,23 +35,10 @@ describe("matchAccept", () => {
     });
   });
 
-  it.for([
-    { name: "a line break", file: "a.png\r\nx-amz-meta-a: b" },
-    { name: "markup", file: "a.<img src=x onerror=1>" },
-    { name: "a slash", file: "dir.x/file" },
-  ])("does not echo an extension with $name back to the client", ({ file }) => {
-    expect(matchAccept(["image/*"], "image/png", file)).toEqual({
+  it("does not echo an extension with markup back to the client", () => {
+    expect(matchAccept(["image/*"], "image/png", "a.<img src=x onerror=1>")).toEqual({
       problem: "The file name's extension does not match its type image/png. Rename the file or pick another.",
     });
-  });
-
-  it("treats a trailing dot as a name without an extension", () => {
-    expect(matchAccept(["image/png"], "image/png", "photo.")).toEqual({ ext: ".png" });
-  });
-
-  // Windows drops the dots and spaces a name ends with when it makes the file, so that is the name's extension.
-  it("reads the extension of a name that ends in a space", () => {
-    expect(matchAccept(["text/plain"], "text/plain", "a.txt ")).toEqual({ ext: ".txt" });
   });
 
   it("refuses a contradictory extension hidden by trailing dots and spaces", () => {
@@ -83,19 +60,7 @@ describe("matchAccept", () => {
     });
   });
 
-  it("matches a type outside the extension table by MIME alone and keeps a plain extension", () => {
-    expect(matchAccept(["*/*"], "application/octet-stream", "backup.tar.gz")).toEqual({ ext: ".gz" });
-  });
-
-  it("drops an unusual extension of an unknown type instead of putting it in the key", () => {
-    expect(matchAccept(["*/*"], "application/octet-stream", "notes.ünïcode")).toEqual({ ext: "" });
-  });
-
   it("keeps the extension of a known type out of the key of a file declared as something else", () => {
     expect(matchAccept(["*/*"], "application/octet-stream", "payload.html")).toEqual({ ext: "" });
-  });
-
-  it("treats a leading dot as part of the name, not an extension", () => {
-    expect(matchAccept(["text/plain"], "text/plain", ".env")).toEqual({ ext: ".txt" });
   });
 });

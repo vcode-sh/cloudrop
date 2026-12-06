@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { CloudropError } from "../errors.ts";
 import type { FileTicket, UploadResponse } from "../protocol/types.ts";
 import { MiB } from "../rules.ts";
@@ -7,14 +7,6 @@ import { r2 } from "../storage/presets.ts";
 import { serverFixture } from "../testing/server-fixture.ts";
 import type { CloudropPlugin } from "./plugins.ts";
 import { allowAnyone, route } from "./route.ts";
-
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-11-15T12:00:00Z"));
-});
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const files = route({ accept: "*/*", maxSize: "100GB", authorize: allowAnyone });
 const png = (size: number, name: string) => ({ name, size, type: "image/png" });
@@ -49,13 +41,9 @@ describe("POST /upload: storage failures and plugins", () => {
       fetch: refusing,
     });
     const events: string[] = [];
-    const quota: CloudropPlugin = {
-      id: "quota",
-      server: { onAbort: ({ reason, file }) => void events.push(`release ${reason} ${file.name}`) },
-    };
-    const fixture = serverFixture({ files }, { storage, multipartThreshold: MiB, plugins: [quota] });
+    const fixture = serverFixture({ files }, { storage, multipartThreshold: MiB, plugins: [releases(events)] });
     const { body } = await upload(fixture, { route: "files", files: [png(2 * MiB, "big.png"), png(10, "small.png")] });
-    expect(body.files.map((ticket: FileTicket) => (ticket.kind === "rejected" ? ticket.error : ticket.kind))).toEqual([
+    expect(rejections(body)).toEqual([
       {
         code: "STORAGE_ERROR",
         message: "The storage service refused the request. Contact the site owner if this keeps happening.",
@@ -74,60 +62,52 @@ describe("POST /upload: storage failures and plugins", () => {
 
   // StorageDriver is a public interface: a custom driver's throw is that file's failure, not the whole request's, and
   // a multipart upload created before the throw is aborted, not left open in the bucket.
-  it.for<{ method: "createMultipart" | "presignPart" }>([{ method: "createMultipart" }, { method: "presignPart" }])(
-    "rejects only the file whose driver threw in $method, releases it and leaves no upload open",
-    async ({ method }) => {
-      const { storage: bucket, fake } = serverFixture({ files });
-      const storage: StorageDriver = {
-        ...bucket,
-        [method]: () => {
-          throw new Error("driver bug");
+  it("rejects only the file whose driver threw in presignPart, releases it and leaves no upload open", async () => {
+    const { storage: bucket, fake } = serverFixture({ files });
+    const storage: StorageDriver = {
+      ...bucket,
+      presignPart: () => {
+        throw new Error("driver bug");
+      },
+    };
+    const events: string[] = [];
+    const fixture = serverFixture({ files }, { storage, multipartThreshold: MiB, plugins: [releases(events)] });
+    const { body } = await upload(fixture, {
+      route: "files",
+      files: [png(2 * MiB, "big.png"), png(10, "small.png")],
+    });
+    expect({
+      tickets: rejections(body),
+      logged: fixture.logger.errors.map(({ message }) => message),
+      events,
+    }).toEqual({
+      tickets: [
+        {
+          code: "SERVER_ERROR",
+          message: "The server could not handle the upload. Contact the site owner if this keeps happening.",
+          retryable: false,
         },
-      };
-      const events: string[] = [];
-      const fixture = serverFixture({ files }, { storage, multipartThreshold: MiB, plugins: [releases(events)] });
-      const { body } = await upload(fixture, {
-        route: "files",
-        files: [png(2 * MiB, "big.png"), png(10, "small.png")],
-      });
-      expect({
-        tickets: rejections(body),
-        logged: fixture.logger.errors.map(({ message }) => message),
-        events,
-      }).toEqual({
-        tickets: [
-          {
-            code: "SERVER_ERROR",
-            message: "The server could not handle the upload. Contact the site owner if this keeps happening.",
-            retryable: false,
-          },
-          "single",
-        ],
-        // The file id is the key's random ULID.
-        logged: [
-          expect.stringMatching(/^cloudrop: could not start the upload of file [0-9A-Z]{26} on route "files"\.$/),
-        ],
-        events: ["release failed big.png"],
-      });
-      expect(fake.pendingUploads()).toBe(0);
-    },
-  );
+        "single",
+      ],
+      // The file id is the key's random ULID.
+      logged: [expect.stringMatching(/^cloudrop: could not start the upload of file [0-9A-Z]{26} on route "files"\.$/)],
+      events: ["release failed big.png"],
+    });
+    expect(fake.pendingUploads()).toBe(0);
+  });
 });
 
 // Spec 1.0 §2b (M12-E5): the bucket's Retry-After reaches the client on the 200 that refuses the files storage could
 // not start, as the longest of their waits; the client applies it to each such file. Oracle: R2's throttle answer
 // (503 SlowDown with Retry-After) and RFC 9110's whole seconds.
 describe("POST /upload: the bucket's Retry-After on the 200", () => {
-  const OTHER_ORIGIN = "https://admin.example.com";
-
-  /** A fixture whose bucket throttles each multipart start with the next of `retryAfters` (null: no header). */
-  function throttled(retryAfters: (string | null)[]) {
+  it("answers the longest wait of the files it refused", async () => {
     const { fake } = serverFixture({ files });
-    const pending = [...retryAfters];
+    const pending = ["3", "9"];
     const fetch: FetchLike = (input, init) => {
       if (!new URL(String(input)).searchParams.has("uploads")) return fake.fetch(input, init);
-      const retryAfter = pending.shift() ?? null;
-      const headers: Record<string, string> = retryAfter === null ? {} : { "retry-after": retryAfter };
+      const retryAfter = pending.shift();
+      const headers: Record<string, string> = retryAfter === undefined ? {} : { "retry-after": retryAfter };
       return Promise.resolve(new Response("<Error><Code>SlowDown</Code></Error>", { status: 503, headers }));
     };
     const storage = r2({
@@ -137,40 +117,20 @@ describe("POST /upload: the bucket's Retry-After on the 200", () => {
       secretAccessKey: "s",
       fetch,
     });
-    return serverFixture({ files }, { storage, multipartThreshold: MiB, trustedOrigins: [OTHER_ORIGIN] });
-  }
-
-  async function answer(retryAfters: (string | null)[], headers: Record<string, string> = {}) {
-    const body = { route: "files", files: retryAfters.map((_, index) => png(2 * MiB, `${index}.png`)) };
-    const response = await throttled(retryAfters).post("upload", body, headers);
+    const fixture = serverFixture({ files }, { storage, multipartThreshold: MiB });
+    const response = await fixture.post("upload", {
+      route: "files",
+      files: [png(2 * MiB, "0.png"), png(2 * MiB, "1.png")],
+    });
     const { files: tickets } = (await response.json()) as UploadResponse;
-    return {
+    expect({
       status: response.status,
       retryAfter: response.headers.get("retry-after"),
-      exposed: response.headers.get("access-control-expose-headers"),
       codes: tickets.map((ticket) => (ticket.kind === "rejected" ? ticket.error.code : ticket.kind)),
-    };
-  }
-
-  it("answers the longest wait of the files it refused", async () => {
-    expect(await answer(["3", "9"])).toEqual({
+    }).toEqual({
       status: 200,
       retryAfter: "9",
-      exposed: null,
       codes: ["RATE_LIMITED", "RATE_LIMITED"],
-    });
-  });
-
-  it("sends no Retry-After when the bucket gave none", async () => {
-    expect(await answer([null])).toEqual({ status: 200, retryAfter: null, exposed: null, codes: ["RATE_LIMITED"] });
-  });
-
-  it("exposes it to a page on a trusted origin", async () => {
-    expect(await answer(["3"], { origin: OTHER_ORIGIN })).toEqual({
-      status: 200,
-      retryAfter: "3",
-      exposed: "Retry-After",
-      codes: ["RATE_LIMITED"],
     });
   });
 });

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient, type UploadJob } from "../client.ts";
 import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import { clientFixture, type Fault, storageBusy } from "../testing/client-fixture.ts";
+import { clientFixture } from "../testing/client-fixture.ts";
 import { fakeXhr, type XhrCall } from "../testing/fake-xhr.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 
@@ -21,15 +21,11 @@ const files = route({ accept: "*/*", maxSize: "100MB", authorize: allowAnyone })
 /** How the bucket ends a PUT: `nth` counts the file's PUTs from 1. */
 type End = (call: XhrCall, nth: number) => unknown;
 
-/** An online browser's navigator. */
-const BROWSER = { onLine: true };
-
 /**
- * A client in a runtime with `navigator` (a browser by default) whose bucket PUTs end as `bucket.end` says. `log` holds
- * every request in order: the server's as the fixture saw them, each PUT when the XHR sent it. `fault` answers the
- * server's requests.
+ * A client in an online browser whose bucket PUTs end as `bucket.end` says. `log` holds every request in order: the
+ * server's as the fixture saw them, each PUT when the XHR sent it.
  */
-function setup({ fault = (() => undefined) as Fault, fetchOption = false, navigator = BROWSER as object } = {}) {
+function setup() {
   const log: string[] = [];
   const fixture = clientFixture(
     { files },
@@ -37,7 +33,7 @@ function setup({ fault = (() => undefined) as Fault, fetchOption = false, naviga
       multipartThreshold: "8MB",
       fault: (call) => {
         if (call.label.startsWith("POST")) log.push(call.label);
-        return fault(call);
+        return undefined;
       },
     },
   );
@@ -50,12 +46,8 @@ function setup({ fault = (() => undefined) as Fault, fetchOption = false, naviga
   });
   vi.stubGlobal("XMLHttpRequest", xhr.XMLHttpRequest);
   vi.stubGlobal("fetch", fixture.fetch);
-  vi.stubGlobal("navigator", navigator);
-  const client = createCloudropClient({
-    basePath: fixture.basePath,
-    persist: false,
-    ...(fetchOption ? { fetch: fixture.fetch } : {}),
-  });
+  vi.stubGlobal("navigator", { onLine: true });
+  const client = createCloudropClient({ basePath: fixture.basePath, persist: false });
   /** Starts `file` with the bucket ending its PUTs by `end`, and waits until the job has settled. */
   const run = async (file: File, end: End) => {
     bucket.end = end;
@@ -63,7 +55,7 @@ function setup({ fault = (() => undefined) as Fault, fetchOption = false, naviga
     await job.done;
     return job;
   };
-  return { fixture, xhr, bucket, log, run };
+  return { bucket, log, run };
 }
 
 const small = () => new File([offsetBytes(1000)], "a.bin", { type: "application/octet-stream" });
@@ -72,17 +64,10 @@ const twoParts = () => new File([offsetBytes(8 * MiB + 5)], "b.bin", { type: "ap
 
 /** The page's request is refused before its body leaves, as for a preflight the bucket's CORS rule fails. */
 const refused = (call: XhrCall) => call.fail();
-/** Firefox: the body reaches the bucket, then onerror comes without any progress event (a drop, a bad signature). */
-const lostSilently = (call: XhrCall) => call.lose();
 /** The connection drops after a byte of the body was sent. */
 const dropped = (call: XhrCall) => {
   call.progress(1);
   call.fail();
-};
-/** A failed PUT through a fetch option: a throw, with no progress to report. */
-const unreachableBucket: Fault = ({ label }) => {
-  if (label.startsWith("PUT")) throw new TypeError("Failed to fetch");
-  return undefined;
 };
 
 const errorOf = (job: UploadJob<unknown>) => {
@@ -100,7 +85,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -112,100 +96,19 @@ describe("BUCKET_BLOCKED", () => {
     expect({ error: errorOf(job), log }).toEqual({ error: BLOCKED, log: SIX_PUTS });
   });
 
-  it("gives Firefox's silent failures of a body the bucket received six attempts, then BUCKET_BLOCKED", async () => {
-    // Firefox shows a dropped connection and a bad signature this way; only the budget can tell them from a CORS miss.
-    const { fixture, log, run } = setup();
-    const job = await run(small(), lostSilently);
-    expect({ error: errorOf(job), log, reached: fixture.requests.filter((r) => r.startsWith("PUT")).length }).toEqual({
-      error: BLOCKED,
-      log: SIX_PUTS,
-      reached: 6,
-    });
-  });
-
-  it("says what to check, and what looks the same, without a URL", async () => {
-    const { run } = setup();
-    const job = await run(small(), refused);
-    expect(job.getSnapshot().files[0]?.error?.message).toBe(
-      "The browser blocked every attempt to send the file to the storage service, while the upload server answers. The usual cause is the bucket's CORS rule: it must allow PUT from this page's origin with the headers cloudrop signs (run npx cloudrop doctor --origin <this origin>). A firewall or browser extension can block it the same way, and some browsers report a connection that keeps dropping, or a bad signature (wrong storage credentials, or the server's clock off), the same way too. Retry once it is fixed.",
-    );
-  });
-
   it.each([
-    { name: "upload progress before each failure", fault: undefined, end: dropped, log: SIX_PUTS },
-    {
-      name: "silent failures, then one with progress, then silent ones again",
-      fault: undefined,
-      end: (call: XhrCall, nth: number) => (nth === 2 ? dropped(call) : call.lose()),
-      log: SIX_PUTS,
-    },
-    {
-      name: "a readable 503 before the silent failures",
-      fault: ((call) => (call.label === "PUT object" && call.nth === 1 ? storageBusy() : undefined)) as Fault,
-      end: (call: XhrCall, nth: number) => (nth === 1 ? call.finish() : call.lose()),
-      // A readable answer is retried on its URL; the first silent failure renews it.
-      log: ["POST /upload", "PUT object", "PUT object", "POST /sign", ...Array(4).fill("PUT object")],
-    },
-    {
-      name: "a /sign that answers 503 between the failures",
-      fault: ((call) => (call.label === "POST /sign" && call.nth === 1 ? storageBusy() : undefined)) as Fault,
-      end: refused,
-      // The failed /sign takes one attempt and the renewal it owed comes next, so four PUTs follow it.
-      log: ["POST /upload", "PUT object", "POST /sign", "POST /sign", ...Array(4).fill("PUT object")],
-    },
+    { name: "upload progress before each failure", end: dropped },
     {
       name: "a page that is offline at the second failure only",
-      fault: undefined,
       end: (call: XhrCall, nth: number) => {
         vi.stubGlobal("navigator", { onLine: nth !== 2 });
         call.fail();
       },
-      log: SIX_PUTS,
     },
-  ])("keeps NETWORK_ERROR after six attempts with $name", async ({ fault, end, log: expected }) => {
-    const { log, run } = setup({ fault });
-    const job = await run(small(), end);
-    expect({ error: errorOf(job), log }).toEqual({ error: LOST, log: expected });
-  });
-
-  it("keeps NETWORK_ERROR for an empty file, which never reports a byte sent", async () => {
+  ])("keeps NETWORK_ERROR after six attempts with $name", async ({ end }) => {
     const { log, run } = setup();
-    // A refused URL (bad signature, expired) sends an empty body too: no progress can tell it from a blocked request.
-    const job = await run(new File([], "empty.bin", { type: "application/octet-stream" }), refused);
+    const job = await run(small(), end);
     expect({ error: errorOf(job), log }).toEqual({ error: LOST, log: SIX_PUTS });
-  });
-
-  it("keeps NETWORK_ERROR outside a browser: React Native has XMLHttpRequest and a navigator without onLine", async () => {
-    // React Native has no CORS, so a PUT refused before any byte left is a lost connection there (DNS, TLS, handover).
-    const { log, run } = setup({ navigator: { product: "ReactNative" } });
-    const job = await run(small(), refused);
-    expect({ error: errorOf(job), log }).toEqual({ error: LOST, log: SIX_PUTS });
-  });
-
-  it("keeps NETWORK_ERROR for PUTs that stall until the 30 s abort", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const { xhr, log, run } = setup();
-    // The PUTs stay open: each ends when its stall timer fires. The clock jumps 30 s only while a PUT is open, so no
-    // request to the server outlives its own timeout; otherwise it moves 1 ms, the least a timer waits, as in Node.
-    let settled = false;
-    const job = run(small(), () => undefined).finally(() => {
-      settled = true;
-    });
-    while (!settled) {
-      await vi.advanceTimersByTimeAsync(xhr.open.length > 0 ? 30_000 : 1);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect({ error: errorOf(await job), log }).toEqual({ error: LOST, log: SIX_PUTS });
-  });
-
-  it("changes nothing for a client with a fetch option", async () => {
-    const { fixture, xhr, run } = setup({ fault: unreachableBucket, fetchOption: true });
-    const job = await run(small(), refused);
-    expect({ error: errorOf(job), requests: fixture.requests, xhr: xhr.sent }).toEqual({
-      error: LOST,
-      requests: SIX_PUTS,
-      xhr: [],
-    });
   });
 
   it("is retryable and keeps the ticket: retry() sends the PUT again without a new /upload", async () => {

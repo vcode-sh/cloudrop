@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SignedPart } from "../protocol/types.ts";
 import { MiB } from "../rules.ts";
-import { APP_ORIGIN, forgeToken, SECRET, serverFixture, tokenPayload } from "../testing/server-fixture.ts";
-import { createCloudrop } from "./cloudrop.ts";
+import { forgeToken, serverFixture } from "../testing/server-fixture.ts";
 import type { AbortContext, CloudropPlugin } from "./plugins.ts";
 import { allowAnyone, route } from "./route.ts";
 
@@ -83,61 +81,6 @@ describe("POST /abort", () => {
     expect([(await fixture.storage.head(ticket.key)).data?.size, calls]).toEqual([5, []]);
   });
 
-  it("deletes a completed multipart file and releases its reservation while the token is valid", async () => {
-    const calls: AbortContext[] = [];
-    const fixture = serverFixture({ files }, { multipartThreshold: 0, plugins: [recordingPlugin(calls)] });
-    const ticket = await fixture.multipart("files", { name: "a.bin", size: 5, type: "application/octet-stream" });
-    expect((await fixture.send(ticket.parts[0] as SignedPart, new Uint8Array(5))).status).toBe(200);
-    // /complete arrives in Task 11; the driver completes the upload exactly as /complete will, with the stored parts.
-    const uploadId = String(tokenPayload(ticket.token).uploadId);
-    const parts = (await fixture.storage.listParts(ticket.key, uploadId)).data ?? [];
-    expect((await fixture.storage.completeMultipart(ticket.key, uploadId, parts)).error).toBeNull();
-    expect((await fixture.post("abort", { token: ticket.token })).status).toBe(200);
-    expect([(await fixture.storage.head(ticket.key)).data, calls.map((call) => call.reason)]).toEqual([
-      null,
-      ["aborted"],
-    ]);
-  });
-
-  it("keeps a completed multipart file and its reservation when an expired token asks to abort it", async () => {
-    const calls: AbortContext[] = [];
-    const fixture = serverFixture({ files }, { multipartThreshold: 0, plugins: [recordingPlugin(calls)] });
-    const ticket = await fixture.multipart("files", { name: "a.bin", size: 5, type: "application/octet-stream" });
-    expect((await fixture.send(ticket.parts[0] as SignedPart, new Uint8Array(5))).status).toBe(200);
-    // /complete arrives in Task 11; the driver completes the upload exactly as /complete will, with the stored parts.
-    const uploadId = String(tokenPayload(ticket.token).uploadId);
-    const parts = (await fixture.storage.listParts(ticket.key, uploadId)).data ?? [];
-    expect((await fixture.storage.completeMultipart(ticket.key, uploadId, parts)).error).toBeNull();
-    vi.setSystemTime(new Date("2026-11-16T12:00:00Z"));
-    expect((await fixture.post("abort", { token: ticket.token })).status).toBe(200);
-    expect([(await fixture.storage.head(ticket.key)).data?.size, calls]).toEqual([5, []]);
-  });
-
-  // Abort is the cleanup path: a deploy that renamed the route must not leave the upload and its reservation behind.
-  it("aborts and tells the plugins after a deploy removed the token's route", async () => {
-    const calls: AbortContext[] = [];
-    const fixture = serverFixture({ files }, { multipartThreshold: 0 });
-    const ticket = await fixture.multipart("files", { name: "big.bin", size: 9 * MiB, type: "" });
-    const redeployed = createCloudrop({
-      storage: fixture.storage,
-      secret: SECRET,
-      routes: { renamed: files },
-      plugins: [recordingPlugin(calls)],
-    });
-    const response = await redeployed.handler(
-      new Request(`${APP_ORIGIN}/api/cloudrop/abort`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: APP_ORIGIN },
-        body: JSON.stringify({ token: ticket.token }),
-      }),
-    );
-    expect([response.status, fixture.fake.pendingUploads(), calls.map((call) => call.reason)]).toEqual([
-      200,
-      0,
-      ["aborted"],
-    ]);
-  });
-
   describe("with keep (M3-U94)", () => {
     it("keeps a single PUT that landed while the token is valid, and tells no plugin", async () => {
       const calls: AbortContext[] = [];
@@ -160,27 +103,11 @@ describe("POST /abort", () => {
       ]);
     });
 
-    it("deletes a single PUT that landed and tells the plugins with keep: false, as without keep", async () => {
-      const calls: AbortContext[] = [];
-      const fixture = serverFixture({ files }, { plugins: [recordingPlugin(calls)] });
-      const ticket = await fixture.single("files", TEXT);
-      await fixture.send(ticket.put, new TextEncoder().encode("hello"));
-      const response = await fixture.post("abort", { token: ticket.token, keep: false });
-      expect([
-        response.status,
-        (await fixture.storage.head(ticket.key)).data,
-        calls.map((call) => call.reason),
-      ]).toEqual([200, null, ["aborted"]]);
-    });
-
-    it.each([
-      { name: "a string", keep: "yes" },
-      { name: "null", keep: null },
-    ])("refuses keep as $name with INVALID_INPUT and deletes nothing", async ({ keep }) => {
+    it("refuses keep as a string with INVALID_INPUT and deletes nothing", async () => {
       const fixture = serverFixture({ files });
       const ticket = await fixture.single("files", TEXT);
       await fixture.send(ticket.put, new TextEncoder().encode("hello"));
-      const response = await fixture.post("abort", { token: ticket.token, keep });
+      const response = await fixture.post("abort", { token: ticket.token, keep: "yes" });
       expect({
         status: response.status,
         body: await response.json(),

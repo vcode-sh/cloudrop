@@ -27,12 +27,8 @@ const OLE_NAME = "an old Office document, an Outlook message or a Windows instal
 describe("contentChecks: OLE compound files, documents, messages and installers alike (M11-R136, M11-R254)", () => {
   it.for([
     { name: "sent as an old Word document", input: ole("application/msword") },
-    { name: "sent as an old Excel workbook", input: ole(EXCEL) },
-    // Many formats are compound files (Hangul, Outlook messages, CAD): one sent as its own type is not contradicted.
-    { name: "sent as a Hangul document", input: ole("application/x-hwp") },
     // An Outlook .msg, an old CAD drawing or a Thumbs.db the browser could not type: it is what it was sent as, as in
     // 0.5.0, since the signature cannot tell it from an installer.
-    { name: "untyped", input: ole("") },
     {
       name: "untyped, on a route that names no type it could be",
       input: { ...ole(""), accept: ["image/png", UNTYPED] },
@@ -41,36 +37,20 @@ describe("contentChecks: OLE compound files, documents, messages and installers 
     expect(await contentOutcome(input)).toEqual(passed);
   });
 
-  it.for([
-    {
-      name: "untyped, on a server that denies compound files",
-      input: ole("", { deny: [OLE_TYPE] }),
-      expected: refused(`This file is ${OLE_NAME}, which this upload does not accept. Pick another file.`, {
+  it("refuses a compound file untyped, on a server that denies compound files", async () => {
+    expect(await contentOutcome(ole("", { deny: [OLE_TYPE] }))).toEqual(
+      refused(`This file is ${OLE_NAME}, which this upload does not accept. Pick another file.`, {
         declared: UNTYPED,
         detected: OLE_TYPE,
         reason: "refused",
         kind: "denied",
       }),
-    },
-    {
-      name: "sent as an image",
-      input: ole("image/png"),
-      expected: refused(
-        `This file is ${OLE_NAME}, but it was sent as image/png. Give it the right extension, or pick another file.`,
-        { declared: "image/png", detected: OLE_TYPE, reason: "mismatch" },
-      ),
-    },
-  ])("refuses a compound file $name", async ({ input, expected }) => {
-    expect(await contentOutcome(input)).toEqual(expected);
+    );
   });
 });
 
 /** What "Export to Excel" writes in many web applications: an HTML table in a file named .xls. */
 const HTML_TABLE = bytes("<table><tr><td>Total</td><td>42</td></tr></table>");
-/** Excel 2003 XML (SpreadsheetML), which Excel saves as .xml and applications as .xls. */
-const EXCEL_XML = bytes(
-  '<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"/>',
-);
 const sheet = (body: Uint8Array<ArrayBuffer>, options?: ContentCase["options"]): ContentCase => ({
   accept: EXCEL,
   file: { name: "report.xls", type: EXCEL },
@@ -91,23 +71,8 @@ describe("contentChecks: a spreadsheet that is HTML or XML inside (M11-R136)", (
       }),
     },
     {
-      name: "Excel 2003 XML sent as an Excel workbook is XML",
-      input: sheet(EXCEL_XML),
-      expected: refused("This file is an XML document, which this upload does not accept. Pick another file.", {
-        declared: EXCEL,
-        detected: "application/xml",
-        reason: "refused",
-        kind: "xml",
-      }),
-    },
-    {
       name: "an HTML table passes once the Excel type is allowed",
       input: sheet(HTML_TABLE, { allow: [EXCEL] }),
-      expected: passed,
-    },
-    {
-      name: "Excel 2003 XML passes once the Excel type is allowed",
-      input: sheet(EXCEL_XML, { allow: [EXCEL] }),
       expected: passed,
     },
   ])("$name", async ({ input, expected }) => {

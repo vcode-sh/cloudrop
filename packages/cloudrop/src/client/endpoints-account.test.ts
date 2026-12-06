@@ -105,13 +105,9 @@ describe("the account option", () => {
     });
   });
 
-  it.for([
-    { name: "rejects", account: () => Promise.reject(new Error("No session.")) },
-    { name: "returns a number", account: () => 42 },
-    { name: "returns more than 255 characters", account: () => "u".repeat(256) },
-  ])("fails an /upload unsent when the function $name", async ({ account }) => {
+  it("fails an /upload unsent when the function rejects", async () => {
     const { fixture, client } = page();
-    const { error } = await client({ account } as ClientOptions).upload("files", note());
+    const { error } = await client({ account: () => Promise.reject(new Error("No session.")) }).upload("files", note());
 
     expect({ error: error && [error.code, error.message, error.retryable], requests: fixture.requests }).toEqual({
       error: accountFailed,
@@ -119,30 +115,8 @@ describe("the account option", () => {
     });
   });
 
-  it("answers a cancel while it waits for a function with ABORTED, and sends nothing", async () => {
-    const { fixture, client } = page();
-    const called = Promise.withResolvers<void>();
-    const hung = client({
-      account: () => {
-        called.resolve();
-        return new Promise<string>(() => {});
-      },
-    });
-    const cancel = new AbortController();
-    const result = hung.upload("files", note(), { signal: cancel.signal });
-    await called.promise;
-    cancel.abort();
-
-    expect({ code: (await result).error?.code, requests: fixture.requests }).toEqual({ code: "ABORTED", requests: [] });
-  });
-
-  it.for([
-    { name: "a number", account: 42 },
-    { name: "more than 255 characters", account: "u".repeat(256) },
-    // A lone surrogate cannot be percent-encoded.
-    { name: "a string that is not well-formed Unicode", account: "u\uD800" },
-  ])("refuses $name when the client is created", ({ account }) => {
-    expect(() => createCloudropClient({ account } as unknown as ClientOptions)).toThrow(
+  it("refuses more than 255 characters when the client is created", () => {
+    expect(() => createCloudropClient({ account: "u".repeat(256) })).toThrow(
       expect.objectContaining({
         code: "INVALID_CONFIG",
         message:

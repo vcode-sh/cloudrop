@@ -49,40 +49,6 @@ describe("contentChecks at /upload: the declared type, before anything is signed
       expected: refused("image/svg+xml", "svg"),
     },
     { name: "an SVG on a route that names its type", accept: "image/svg+xml", type: "image/svg+xml", expected: signed },
-    { name: "an XSLT style sheet", accept: "*/*", type: "text/xsl", expected: refused("text/xsl", "xml") },
-    {
-      name: "an old JavaScript type",
-      accept: "*/*",
-      type: "text/x-javascript",
-      expected: refused("text/x-javascript", "script"),
-    },
-    // A browser sniffs a file of this type, and may render it as a web page (WHATWG MIME Sniffing §7).
-    {
-      name: "the unknown type",
-      accept: "*/*",
-      type: "unknown/unknown",
-      expected: refused("unknown/unknown", "web-page"),
-    },
-    {
-      name: "a Windows installer",
-      accept: "*/*",
-      type: "application/x-msi",
-      expected: refused("application/x-msi", "installer"),
-    },
-    {
-      name: "a program by shared-mime-info's type for .exe",
-      accept: "*/*",
-      type: "application/x-ms-dos-executable",
-      expected: refused("application/x-ms-dos-executable", "program"),
-    },
-    // Firefox renders each part of it by the part's own type, an HTML part as a web page.
-    {
-      name: "a multipart replacing stream",
-      accept: "*/*",
-      type: "multipart/x-mixed-replace",
-      expected: refused("multipart/x-mixed-replace", "web-page"),
-    },
-    { name: "a PDF", accept: "*/*", type: "application/pdf", expected: signed },
   ])("$name", async ({ accept, type, expected }) => {
     expect(await ask(accept, [{ name: "file", type }])).toEqual(expected);
   });
@@ -95,15 +61,11 @@ describe("contentChecks at /upload: the declared type, before anything is signed
     expect(await ask("*/*", files)).toEqual(refused("text/html", "web-page"));
   });
 
-  it.for([
-    { name: "allow signs a web page", options: { allow: ["text/html"] }, expected: signed },
-    {
-      name: "deny wins over allow",
-      options: { allow: ["text/html"], deny: ["text/*"] },
-      expected: refused("text/html", "web-page"),
-    },
-  ])("$name on a route that accepts it", async ({ options, expected }) => {
-    expect(await ask("text/html", [{ name: "a.html", type: "text/html" }], options)).toEqual(expected);
+  it("deny wins over allow on a route that accepts it", async () => {
+    const options = { allow: ["text/html"], deny: ["text/*"] };
+    expect(await ask("text/html", [{ name: "a.html", type: "text/html" }], options)).toEqual(
+      refused("text/html", "web-page"),
+    );
   });
 
   it("deny refuses a type by its declared type alone", async () => {

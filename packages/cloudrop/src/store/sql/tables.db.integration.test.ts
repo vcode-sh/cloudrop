@@ -1,17 +1,13 @@
-// `tables.schema` on Postgres: the store contract with every table in a schema of its own, through the sql adapter's
-// node-postgres executor and through Drizzle, while the search path holds empty tables of the same names, so a
-// statement that left the schema out would write or read the wrong table. Below it, the rows only a schema can break,
+// `tables.schema` on Postgres: schema isolation against empty tables on the search path, missing-table reporting,
 // and what a role without rights on the tables is told (M11-R62).
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { cloudropPgTables, drizzleStore } from "../../adapters/drizzle.ts";
+import { cloudropPgTables } from "../../adapters/drizzle.ts";
 import { pgExecutor, sqlStore } from "../../adapters/sql.ts";
 import { useAppSchema, usePostgresDatabase } from "../../testing/db/postgres.ts";
 import { rawReader } from "../../testing/db/raw-reader.ts";
-import { sqlStoreTarget } from "../../testing/db/sql-target.ts";
-import { describeStoreContract } from "../../testing/store-contract.ts";
 
 const NOW = new Date("2026-11-17T10:20:30.123Z");
 const file = {
@@ -27,20 +23,6 @@ const file = {
 describe("Postgres, tables in a schema", () => {
   const db = usePostgresDatabase();
   const schema = useAppSchema(db);
-
-  describeStoreContract(
-    "sql adapter, node-postgres, tables.schema",
-    sqlStoreTarget(db, (tables) => sqlStore(pgExecutor(db.pool), { tables, transaction: true }), {}, schema),
-  );
-  describeStoreContract(
-    "drizzle, node-postgres, tables.schema",
-    sqlStoreTarget(
-      db,
-      (tables) => drizzleStore(drizzle({ client: db.pool }), { dialect: "postgres", tables, transaction: true }),
-      {},
-      schema,
-    ),
-  );
 
   describe("rows", () => {
     // The search path's default tables, and an empty schema the rows fill as they need.

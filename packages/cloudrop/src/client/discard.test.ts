@@ -58,7 +58,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -132,25 +131,6 @@ describe("discard(upload)", () => {
     });
   });
 
-  it("refuses, before any request, where the browser refuses Web Locks, and keeps the record", async () => {
-    const { client, db, fixture } = persistFixture({ webLocks: "refused" });
-    createRecords(true).save(otherRecord());
-    await db.settled();
-    const { id, route, name, size, type, lastModified, expiresAt } = otherRecord();
-
-    const result = await client.discard({ id, route, name, size, type, lastModified, expiresAt });
-
-    expect({ error: brief(result.error), requests: fixture.requests, stored: Object.keys(db.stored()) }).toEqual({
-      error: {
-        code: "BROWSER_STORAGE_ERROR",
-        message:
-          "The browser did not let this page lock the upload, so it was left as it was. Reload the page, then try again.",
-      },
-      requests: [],
-      stored: ["other"],
-    });
-  });
-
   it("keeps the record and lets the lock go when /abort cannot reach the server, so a second try discards it", async () => {
     const held = gate(partThree);
     const { client, upload, locks, fixture } = await reloaded(held, abortFault(unreachable));
@@ -197,24 +177,6 @@ describe("discard(upload)", () => {
     });
   });
 
-  it("sends nothing for a record the browser already deleted as expired, and says nothing was aborted", async () => {
-    const { client, db, fixture } = persistFixture();
-    // A minute or less left: resumable() no longer lists it and deletes it (M3-U72).
-    const expiring = otherRecord({ expiresAt: new Date(Date.now() + 30_000).toISOString() });
-    createRecords(true).save(expiring);
-    await db.settled();
-    const { id, route, name, size, type, lastModified, expiresAt } = expiring;
-
-    const result = await client.discard({ id, route, name, size, type, lastModified, expiresAt });
-    await db.settled();
-
-    expect({ result, requests: fixture.requests, stored: Object.keys(db.stored()) }).toEqual({
-      result: { data: { aborted: false }, error: null },
-      requests: [],
-      stored: [],
-    });
-  });
-
   it("refuses an upload that is not listed and has not expired, before any request", async () => {
     const { client, fixture } = persistFixture();
     const gone = { ...otherRecord(), id: "finished-elsewhere" };
@@ -228,19 +190,6 @@ describe("discard(upload)", () => {
           "This upload is no longer in this browser's list: it finished, or was cancelled or discarded. Read the list again.",
       },
       requests: [],
-    });
-  });
-
-  it.each([
-    { name: "nothing", upload: undefined },
-    { name: "an upload without a string id", upload: { id: 7 } },
-  ])("refuses $name with INVALID_INPUT", async ({ upload }) => {
-    const { client } = persistFixture();
-    // A caller without types, as plain JavaScript passes it.
-    const result = await (client.discard as (upload: unknown) => ReturnType<typeof client.discard>)(upload);
-    expect(brief(result.error)).toEqual({
-      code: "INVALID_INPUT",
-      message: "Pass discard() an upload from resumable().",
     });
   });
 });

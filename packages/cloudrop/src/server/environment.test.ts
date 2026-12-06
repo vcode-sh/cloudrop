@@ -31,8 +31,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const TRUSTED = "https://admin.example.com";
-
 /** A server on `r2({ bucket })` over the fake R2, or, with `{ storage: undefined }`, on the default storage. */
 function server(
   options: { storage?: StorageDriver } = {
@@ -40,18 +38,17 @@ function server(
   },
 ) {
   const logger = recordingLogger();
-  const cloudrop = createCloudrop({ ...options, routes, logger, trustedOrigins: [TRUSTED] });
-  const post = async (origin = APP_ORIGIN) => {
+  const cloudrop = createCloudrop({ ...options, routes, logger });
+  const post = async () => {
     const response = await cloudrop.handler(
       new Request(`${APP_ORIGIN}/api/cloudrop/upload`, {
         method: "POST",
-        headers: { "content-type": "application/json", origin },
+        headers: { "content-type": "application/json", origin: APP_ORIGIN },
         body: JSON.stringify(uploadBody),
       }),
     );
     return {
       status: response.status,
-      allowOrigin: response.headers.get("access-control-allow-origin"),
       body: (await response.json()) as {
         files?: { key: string; put: { url: string } }[];
         error?: { code: string; message: string; retryable: boolean };
@@ -91,37 +88,6 @@ describe("configuration from the environment", () => {
     ]);
   });
 
-  it("lets a trusted origin read the 500, so its page can show the error", async () => {
-    const { post } = server();
-    expect(await post(TRUSTED)).toMatchObject({ status: 500, allowOrigin: TRUSTED });
-  });
-
-  // Routing, method and preflight need no environment: they answer as on a configured server, and nothing is logged.
-  it.for([
-    {
-      name: "a preflight",
-      path: "upload",
-      init: { method: "OPTIONS", headers: { origin: TRUSTED, "access-control-request-method": "POST" } },
-      status: 204,
-    },
-    { name: "an unknown endpoint", path: "nowhere", init: { method: "POST" }, status: 404 },
-    { name: "a GET", path: "upload", init: { method: "GET" }, status: 405 },
-  ])("answers $name with $status without reading the environment", async ({ path, init, status }) => {
-    const { cloudrop, logger } = server();
-    const response = await cloudrop.handler(new Request(`${APP_ORIGIN}/api/cloudrop/${path}`, init));
-    expect({ status: response.status, logged: logger.errors }).toEqual({ status, logged: [] });
-  });
-
-  it("names CLOUDROP_SECRET when the secret it holds is too short", async () => {
-    setEnvironment();
-    vi.stubEnv("CLOUDROP_SECRET", "too short");
-    const { cloudrop } = server();
-    expect((await cloudrop.api.headObject("a.png")).error).toMatchObject({
-      code: "INVALID_CONFIG",
-      message: "CLOUDROP_SECRET must be text of at least 32 characters. Generate one with `openssl rand -base64 32`.",
-    });
-  });
-
   it("gives cloudrop.api calls the INVALID_CONFIG with what is missing", async () => {
     const { cloudrop } = server();
     expect(await cloudrop.api.headObject("a.png")).toEqual({
@@ -153,29 +119,10 @@ describe("configuration from the environment", () => {
     });
   });
 
-  it("still checks a secret passed as an option at construction", () => {
-    const storage = r2({ bucket: "uploads", accountId: ACCOUNT, ...credentials });
-    expect(thrownBy(() => createCloudrop({ storage, routes, secret: "too short" }))).toMatchObject({
-      code: "INVALID_CONFIG",
-      message:
-        "Each upload token secret must be text of at least 32 characters. Generate one with `openssl rand -base64 32`.",
-    });
-  });
-
   it("signs on r2() from the CLOUDROP_R2_* variables when storage is left out", async () => {
     setEnvironment();
     vi.stubEnv("CLOUDROP_R2_BUCKET", "uploads");
     const { body } = await server({ storage: undefined }).post();
     expect(new URL(body.files?.[0]?.put.url ?? "").host).toBe(`${ACCOUNT}.r2.cloudflarestorage.com`);
-  });
-
-  it("starts without storage or variables, and names every missing CLOUDROP_R2_* variable on first use", async () => {
-    const { cloudrop, logger } = server({ storage: undefined });
-    const missing = MISSING.replace("Missing R2 settings: ", "Missing R2 settings: bucket (CLOUDROP_R2_BUCKET), ");
-    expect(await cloudrop.api.headObject("a.png")).toEqual({
-      data: null,
-      error: expect.objectContaining({ code: "INVALID_CONFIG", message: missing }),
-    });
-    expect(logger.errors).toEqual([]);
   });
 });

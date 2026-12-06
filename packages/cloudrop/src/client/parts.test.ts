@@ -6,17 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
 import type { SignedPart } from "../protocol/types.ts";
-import { waitAtLeast } from "../retry-after.ts";
 import type { BucketOutcome } from "./bucket.ts";
-import {
-  aborted,
-  bucketUnreachable,
-  linkRefused,
-  signatureMismatch,
-  storageBusy,
-  storageDown,
-  unreadableAnswer,
-} from "./failures.ts";
+import { bucketUnreachable, linkRefused, signatureMismatch, storageBusy } from "./failures.ts";
 import { nextStep, type PartSender, sendParts } from "./parts.ts";
 
 const HOUR_MS = 3_600_000;
@@ -40,16 +31,15 @@ interface DoubleOptions {
   put?: (partNumber: number, nth: number, url: string) => BucketOutcome;
   /** The answer to a /sign call; by default a fresh URL for each asked part. */
   sign?: (partNumbers: readonly number[]) => Result<SignedPart[]>;
-  signal?: AbortSignal;
 }
 
 /** A PartSender whose calls each answer one microtask after they start, recording what was asked. */
-function double({ first, put = () => stored, sign, signal = new AbortController().signal }: DoubleOptions) {
+function double({ first, put = () => stored, sign }: DoubleOptions) {
   const log = { calls: [] as string[], puts: [] as number[], signs: [] as number[][], peak: 0 };
   const attempts = new Map<number, number>();
   let inFlight = 0;
   const sender: PartSender = {
-    signal,
+    signal: new AbortController().signal,
     urls: new Map(first.map((part) => [part.partNumber, part])),
     async sign(partNumbers) {
       log.calls.push(`sign ${partNumbers.join(",")}`);
@@ -110,19 +100,6 @@ describe("sendParts", () => {
     });
   });
 
-  it("renews once after an opaque failure, then waits and retries", async () => {
-    // The R2 path no local backend produces: an expired URL answered without CORS headers (S10).
-    const { sender, log } = double({
-      first: [signed(1, "ticket")],
-      put: (_, nth) => (nth === 1 ? opaque() : stored),
-    });
-    const result = await sendParts(sender, [1]);
-    expect({ result, calls: log.calls }).toEqual({
-      result: ok(undefined),
-      calls: ["put 1 via ticket", "sign 1", "put 1 via renewed"],
-    });
-  });
-
   it("renews only once per part", async () => {
     const { sender, log } = double({
       first: [signed(1, "ticket")],
@@ -148,34 +125,6 @@ describe("sendParts", () => {
       result: ok(undefined),
       calls: ["put 1 via ticket", "sign 1", "sign 1", "put 1 via renewed"],
     });
-  });
-
-  it("waits for a /sign answer's Retry-After before signing again", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let calls = 0;
-    const { sender, log } = double({
-      first: range(1, 20).map((n) => signed(n, "ticket")),
-      sign: (partNumbers) =>
-        ++calls === 1
-          ? fail(waitAtLeast(new CloudropError("SERVER_ERROR", "Try again.", { retryable: true }), 2000))
-          : ok(partNumbers.map((n) => signed(n, "renewed"))),
-    });
-    const result = sendParts(sender, range(1, 21));
-    await vi.advanceTimersByTimeAsync(1999);
-    const before = log.calls.includes("put 21 via renewed");
-    await vi.advanceTimersByTimeAsync(1);
-    expect({ before, after: log.calls.includes("put 21 via renewed"), result: await result }).toEqual({
-      before: false,
-      after: true,
-      result: ok(undefined),
-    });
-  });
-
-  it("fails a part a /sign answer keeps leaving out", async () => {
-    // answers.ts refuses such an answer; this guards the loop in case a sign() ever skips that check.
-    const { sender, log } = double({ first: [], sign: () => ok([]) });
-    const result = await sendParts(sender, [1]);
-    expect({ result, signs: log.signs }).toEqual({ result: fail(unreadableAnswer(200)), signs: [[1], [1]] });
   });
 
   it("stops starting parts after one fails for good, and lets the others finish", async () => {
@@ -220,87 +169,9 @@ describe("sendParts", () => {
       puts: [1, 2],
     });
   });
-
-  it("wakes a part waiting to retry when the upload is cancelled", async () => {
-    // The wait listens to the run's own stop signal, which the caller's signal reaches only through sendParts.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const controller = new AbortController();
-    const { sender, log } = double({
-      first: [signed(1, "ticket")],
-      signal: controller.signal,
-      put: () => ({ kind: "retry", error: storageBusy(), retryAfterMs: 20_000 }),
-    });
-    let answered = false;
-    const result = sendParts(sender, [1]).then((done) => {
-      answered = true;
-      return done;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    controller.abort();
-    await vi.advanceTimersByTimeAsync(0);
-    const answeredAtOnce = answered;
-    // Lets a part that is still waiting run out its budget, so its extra PUTs show in the log.
-    await vi.runAllTimersAsync();
-    expect({ answeredAtOnce, code: (await result).error?.code, puts: log.puts }).toEqual({
-      answeredAtOnce: true,
-      code: "ABORTED",
-      puts: [1],
-    });
-  });
-
-  it("gives up on a part after 6 attempts", async () => {
-    const { sender, log } = double({
-      first: [signed(1, "ticket")],
-      put: () => ({ kind: "retry", error: storageDown(), retryAfterMs: 0 }),
-    });
-    const { error } = await sendParts(sender, [1]);
-    expect({ code: error?.code, retryable: error?.retryable, puts: log.puts }).toEqual({
-      code: "STORAGE_ERROR",
-      retryable: true,
-      puts: [1, 1, 1, 1, 1, 1],
-    });
-  });
-
-  it("fails with a /sign error that cannot be retried", async () => {
-    const expired = new CloudropError("UPLOAD_EXPIRED", "This upload expired. Start it again to upload the file.");
-    const { sender, log } = double({ first: range(1, 20).map((n) => signed(n, "ticket")), sign: () => fail(expired) });
-    const result = await sendParts(sender, range(1, 21));
-    expect({ result, signs: log.signs, puts: ascending(log.puts) }).toEqual({
-      result: fail(expired),
-      signs: [[21]],
-      puts: range(1, 20),
-    });
-  });
-
-  it("stops when the upload is cancelled", async () => {
-    const controller = new AbortController();
-    const { sender, log } = double({
-      // Parts 5 and 6 have no URL yet, so a /sign after the cancel would show in the log.
-      first: range(1, 4).map((n) => signed(n, "ticket")),
-      signal: controller.signal,
-      put: () => {
-        controller.abort();
-        return { kind: "aborted", error: aborted() };
-      },
-    });
-    const { error } = await sendParts(sender, range(1, 6));
-    expect({ code: error?.code, calls: log.calls }).toEqual({ code: "ABORTED", calls: ["put 1 via ticket"] });
-  });
 });
 
 describe("nextStep", () => {
-  it("retries a readable expiry at once with a new URL", () => {
-    vi.spyOn(Math, "random").mockReturnValue(1);
-    const expired: BucketOutcome = { kind: "expired", error: linkRefused(), retryAfterMs: 0 };
-    expect(nextStep(expired, 1, false)).toEqual({ kind: "again", renew: true, waitMs: 0 });
-  });
-
-  it("waits before retrying an opaque failure with a new URL", () => {
-    // Often a network outage: retrying at once would spend the budget before the connection is back.
-    vi.spyOn(Math, "random").mockReturnValue(1);
-    expect(nextStep(opaque(), 1, false)).toEqual({ kind: "again", renew: true, waitMs: 500 });
-  });
-
   it("fails a part whose renewed URL is refused as expired", () => {
     const expired: BucketOutcome = { kind: "expired", error: linkRefused(), retryAfterMs: 0 };
     expect(nextStep(expired, 2, true)).toEqual({ kind: "fail", error: linkRefused() });

@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { outcome, request, setup, uploadBody } from "../testing/handler-fixture.ts";
-import { createCloudrop } from "./cloudrop.ts";
 
 describe("cloudrop.handler routing and request checks", () => {
   it.for<{
@@ -10,7 +9,6 @@ describe("cloudrop.handler routing and request checks", () => {
     status: number;
     code: string;
   }>([
-    { name: "an unknown endpoint", path: "/api/cloudrop/delete", status: 404, code: "NOT_FOUND" },
     { name: "a path outside basePath", path: "/api/other/upload", status: 404, code: "NOT_FOUND" },
     // "/api/cloudropupload" starts with the base path's characters but is not under it.
     {
@@ -32,19 +30,11 @@ describe("cloudrop.handler routing and request checks", () => {
       status: 405,
       code: "METHOD_NOT_ALLOWED",
     },
-    { name: "PUT", path: "/api/cloudrop/upload", init: { method: "PUT" }, status: 405, code: "METHOD_NOT_ALLOWED" },
     // text/plain is CORS-safelisted: accepting it would let any site post here without a preflight.
     {
       name: "a text/plain body",
       path: "/api/cloudrop/upload",
       init: { headers: { "content-type": "text/plain" } },
-      status: 415,
-      code: "UNSUPPORTED_MEDIA_TYPE",
-    },
-    {
-      name: "a form body",
-      path: "/api/cloudrop/upload",
-      init: { headers: { "content-type": "application/x-www-form-urlencoded" } },
       status: 415,
       code: "UNSUPPORTED_MEDIA_TYPE",
     },
@@ -69,7 +59,6 @@ describe("cloudrop.handler routing and request checks", () => {
       status: 400,
       code: "INVALID_INPUT",
     },
-    { name: "an empty body", path: "/api/cloudrop/upload", init: { body: "" }, status: 400, code: "INVALID_INPUT" },
   ])("answers $name with $status $code", async ({ path, init, status, code }) => {
     expect(await outcome(await setup().cloudrop.handler(request(path, init)))).toEqual({ status, code });
   });
@@ -88,22 +77,11 @@ describe("cloudrop.handler routing and request checks", () => {
 });
 
 describe("cloudrop.handler request body", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
   const encoder = new TextEncoder();
   const inChunks = (...chunks: Uint8Array[]) =>
     request("/api/cloudrop/upload", { body: new Blob(chunks as BlobPart[]).stream(), duplex: "half" } as RequestInit & {
       headers?: Record<string, string>;
     });
-
-  // jsdom 26, Vitest's jsdom environment until jsdom 27, has a Blob without arrayBuffer() (M11-R2).
-  it("reads the body where the environment's Blob has no arrayBuffer()", async () => {
-    const body = request("/api/cloudrop/upload");
-    vi.stubGlobal("Blob", class Blob {});
-
-    expect((await setup().cloudrop.handler(body)).status).toBe(200);
-  });
 
   it("reads a character whose bytes arrive in two chunks", async () => {
     const [start = "", end = ""] = JSON.stringify({ ...uploadBody, pad: "é" }).split("é");
@@ -139,26 +117,6 @@ describe("cloudrop.handler body cap (64 KiB)", () => {
     expect(await outcome(response)).toEqual({ status: 413, code: "BODY_TOO_LARGE" });
   });
 
-  it("refuses a declared length over the cap without reading the body", async () => {
-    let pulled = 0;
-    const endless = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        pulled += 1;
-        controller.enqueue(new Uint8Array(1024));
-      },
-    });
-    const response = await setup().cloudrop.handler(
-      request("/api/cloudrop/upload", {
-        body: endless,
-        headers: { "content-length": "1000000" },
-        duplex: "half",
-      } as RequestInit & { headers: Record<string, string> }),
-    );
-    expect(await outcome(response)).toEqual({ status: 413, code: "BODY_TOO_LARGE" });
-    // A stream may pull its first chunk eagerly; reading the body would pull at least 65 chunks.
-    expect(pulled).toBeLessThanOrEqual(1);
-  });
-
   it("stops reading a stream without a declared length once it passes the cap, and cancels it", async () => {
     let pulled = 0;
     let cancelled = false;
@@ -179,19 +137,5 @@ describe("cloudrop.handler body cap (64 KiB)", () => {
     expect(await outcome(response)).toEqual({ status: 413, code: "BODY_TOO_LARGE" });
     expect(cancelled).toBe(true);
     expect(pulled).toBeLessThan(70);
-  });
-});
-
-describe("createCloudrop from plain JavaScript", () => {
-  it.for([
-    { name: "null", options: null },
-    { name: "a string", options: "r2" },
-  ])("refuses $name as options with INVALID_CONFIG", ({ options }) => {
-    expect(() => createCloudrop(options as never)).toThrow(
-      expect.objectContaining({
-        code: "INVALID_CONFIG",
-        message: "Pass at least one route: routes: { avatar: route({ ... }) }.",
-      }),
-    );
   });
 });

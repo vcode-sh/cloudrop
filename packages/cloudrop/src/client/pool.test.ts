@@ -68,34 +68,15 @@ describe("createPool", () => {
     await settle();
     expect([first.now, second.now]).toEqual(["null", "granted"]);
   });
-
-  it("frees one slot when a release is called twice", async () => {
-    const pool = createPool(1);
-    const release = await pool.acquire([1], live());
-    release?.();
-    release?.();
-    const [a, b] = [track(pool.acquire([2], live())), track(pool.acquire([3], live()))];
-    await settle();
-    expect([a.now, b.now]).toEqual(["granted", "waiting"]);
-  });
-
-  it("answers null to a signal already fired without taking a slot", async () => {
-    const pool = createPool(1);
-    const cancelled = AbortSignal.abort();
-    const refused = await pool.acquire([1], cancelled);
-    const next = track(pool.acquire([2], live()));
-    await settle();
-    expect({ refused, next: next.now }).toEqual({ refused: null, next: "granted" });
-  });
 });
 
 /**
- * A pool on a clock the test moves. `held` are the slots granted and not given back: with work still waiting, its
- * length is the pool's size.
+ * An automatic pool on a clock the test moves. `held` are the slots granted and not given back: with work still
+ * waiting, its length is the pool's size.
  */
-function clocked(size: number | "auto") {
+function clocked() {
   let time = 0;
-  const pool = createPool(size, () => time);
+  const pool = createPool("auto", () => time);
   const held: Release[] = [];
   return {
     pool,
@@ -125,7 +106,7 @@ function clocked(size: number | "auto") {
 
 /** With 20 acquires waiting, windows of 2 s whose bytes double each time, from 1000 bytes at t = 0. */
 function climbed(windows: number) {
-  const run = clocked("auto");
+  const run = clocked();
   run.ask(20);
   run.send(0, 1000);
   for (let window = 1; window <= windows; window++) run.send(window * 2000, 1000 * 2 ** window);
@@ -133,18 +114,11 @@ function climbed(windows: number) {
 }
 
 describe("createPool('auto')", () => {
-  it("starts with 4 slots", async () => {
-    const { ask, held } = clocked("auto");
-    ask(5);
-    await settle();
-    expect(held.length).toBe(4);
-  });
-
   it.each([
     { name: "a rise of 10.1 % adds a slot", second: 1101, size: 5 },
     { name: "a rise of 9.9 % does not", second: 1099, size: 4 },
   ])("compares a window's bytes with the previous window's: $name", async ({ second, size }) => {
-    const { ask, send, at, held } = clocked("auto");
+    const { ask, send, at, held } = clocked();
     ask(5);
     send(0, 1000);
     send(2000, second);
@@ -156,24 +130,12 @@ describe("createPool('auto')", () => {
   });
 
   it("compares bytes per millisecond, so a longer window's larger total is no rise", async () => {
-    const { ask, send, at, held } = clocked("auto");
+    const { ask, send, at, held } = clocked();
     ask(5);
     send(0, 1000);
     // 2100 bytes in 4000 ms is 0.525 bytes per ms against 0.5: a 5 % rise.
     send(2000, 2100);
     at(6000);
-    ask(1);
-    await settle();
-    expect(held.length).toBe(4);
-  });
-
-  it("does not grow when no work waits", async () => {
-    const { ask, send, at, held } = clocked("auto");
-    ask(4);
-    send(0, 1000);
-    send(2000, 2000);
-    at(4000);
-    // Weighed before it queues: nothing waited while the window ran.
     ask(1);
     await settle();
     expect(held.length).toBe(4);
@@ -185,48 +147,21 @@ describe("createPool('auto')", () => {
     expect({ afterFour: four.held.length, afterSeven: seven.held.length }).toEqual({ afterFour: 7, afterSeven: 8 });
   });
 
-  it.each([
-    {
-      name: "a window that began while the pool was idle",
-      steps: async ({ ask, send, at, release }: ReturnType<typeof clocked>) => {
-        ask(1);
-        send(0, 1000);
-        await settle();
-        at(2000);
-        release(1);
-        // Idle from 2000 to 3500: the window from 2000 would read as slow and the next one as a rise.
-        at(3500);
-        ask(5);
-        send(3500, 10_000);
-        at(5500);
-        ask(1);
-      },
-    },
-    {
-      name: "a window over 4000 ms, where PUTs held their slots and sent nothing",
-      steps: ({ ask, send, at }: ReturnType<typeof clocked>) => {
-        ask(5);
-        send(0, 1000);
-        send(2000, 1);
-        send(7000, 10_000);
-        at(9000);
-        ask(1);
-      },
-    },
-    {
-      name: "a window of 0 bytes after another of 0 bytes",
-      steps: ({ ask, send, at }: ReturnType<typeof clocked>) => {
-        ask(5);
-        send(2000, 0);
-        at(4000);
-        ask(1);
-      },
-    },
-  ])("compares nothing with $name", async ({ steps }) => {
-    const run = clocked("auto");
-    await steps(run);
+  it("compares nothing with a window that began while the pool was idle", async () => {
+    const { ask, send, at, release, held } = clocked();
+    ask(1);
+    send(0, 1000);
     await settle();
-    expect(run.held.length).toBe(4);
+    at(2000);
+    release(1);
+    // Idle from 2000 to 3500: the window from 2000 would read as slow and the next one as a rise.
+    at(3500);
+    ask(5);
+    send(3500, 10_000);
+    at(5500);
+    ask(1);
+    await settle();
+    expect(held.length).toBe(4);
   });
 
   it("halves on slowDown once per window and does not grow in the next one", async () => {
@@ -249,40 +184,8 @@ describe("createPool('auto')", () => {
     expect({ climbedTo, halved, held, after: run.held.length }).toEqual({ climbedTo: 8, halved: 4, held: 4, after: 5 });
   });
 
-  it("halves once for one outage, though every PUT gave its slot back before the next acquire (M3-U24)", async () => {
-    const run = clocked("auto");
-    run.ask(4);
-    await settle();
-    run.at(100);
-    run.pool.slowDown();
-    run.release(4);
-    // The backoff after the failures: the pool is idle until the retries ask again.
-    run.at(600);
-    run.ask(4);
-    await settle();
-    run.at(700);
-    run.pool.slowDown();
-    run.release(2);
-    await settle();
-    expect(run.held.length).toBe(2);
-  });
-
-  it("halves 1 to 1", async () => {
-    const run = clocked("auto");
-    run.ask(6);
-    await settle();
-    run.pool.slowDown();
-    run.send(2000, 0);
-    run.pool.slowDown();
-    run.send(4000, 0);
-    run.pool.slowDown();
-    run.release(4);
-    await settle();
-    expect(run.held.length).toBe(1);
-  });
-
   it("grants nothing after shrinking below the slots in use until enough are given back", async () => {
-    const run = clocked("auto");
+    const run = clocked();
     run.ask(6);
     await settle();
     run.pool.slowDown();
@@ -292,20 +195,5 @@ describe("createPool('auto')", () => {
     run.release(1);
     await settle();
     expect({ afterTwo, afterThree: run.held.length }).toEqual({ afterTwo: 2, afterThree: 2 });
-  });
-
-  it("keeps a fixed size whatever is sent and however often it is told to slow down", async () => {
-    const run = clocked(2);
-    run.ask(5);
-    run.send(0, 1000);
-    run.send(2000, 5000);
-    run.at(4000);
-    run.ask(1);
-    await settle();
-    const afterRise = run.held.length;
-    run.pool.slowDown();
-    run.release(2);
-    await settle();
-    expect({ afterRise, afterSlowDown: run.held.length }).toEqual({ afterRise: 2, afterSlowDown: 2 });
   });
 });

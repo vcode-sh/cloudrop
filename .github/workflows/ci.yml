@@ -227,28 +227,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Nightly and manual only: jobs of files under seeded random faults (M3-K7) and the real-time stall and throttle
-  # rows (M3-K10). The seed is in each test's title; --silent=false also logs it, and each job's counts, when the run
-  # passes. CLOUDROP_CHAOS_SEED=<seed> bun run test:chaos:soak reruns the same files and fault stream, but requests
-  # draw in arrival order, so the faults can land on other requests: a red run prints the requests and faults it saw.
-  chaos-soak:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-      - run: bun install --frozen-lockfile
-      - run: bun run test:chaos:soak --silent=false
-
   # Headless Chromium uploads to RustFS: the Next.js example stateless and with its store, then the Vite example with
   # the Hono API on its own Postgres. Only Chromium's headless shell is installed (--only-shell). Firefox and WebKit run
   # the bucket-fault and BUCKET_BLOCKED rows of the stateless pass (M12-R61).

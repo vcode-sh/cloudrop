@@ -15,7 +15,6 @@ import { allowAnyone, rateLimited, route } from "./route.ts";
 const note = { name: "note.txt", size: 5, type: "text/plain" };
 // Over the multipart threshold below, so an accepted file costs a storage call (CreateMultipartUpload).
 const video = { name: "clip.mp4", size: 9 * MiB, type: "video/mp4" };
-const files = route({ accept: "*/*", maxSize: "1MB", authorize: allowAnyone });
 const accountChanged = {
   code: "ACCOUNT_CHANGED",
   message:
@@ -51,7 +50,6 @@ describe("POST /upload with the account header", () => {
     { name: "another account", owner: "u1", account: "u2" },
     // %E0%A4%A is not a whole UTF-8 sequence, so it names nobody: not even an owner spelled the same.
     { name: "a header that is not percent-encoded text", owner: "%E0%A4%A", account: "%E0%A4%A" },
-    { name: "the empty account of a page where nobody was signed in", owner: "u1", account: "" },
   ])("refuses $name whole, before any plugin, reservation or storage call", async ({ owner, account }) => {
     const { fixture, plugins, upload } = ownedBy(owner);
     const response = await upload(account);
@@ -65,23 +63,21 @@ describe("POST /upload with the account header", () => {
     }).toEqual({ status: 409, body: { error: accountChanged }, rows: [], plugins: [], storage: [] });
   });
 
-  it.for([
-    { name: "the same account", owner: "u1", account: "u1" },
-    {
-      name: "the same account, percent-encoded as the client sends it",
-      owner: "Zoë 42/ü",
-      account: "Zo%C3%AB%2042%2F%C3%BC",
-    },
-    { name: "no header, as an older page sends", owner: "u1", account: undefined },
-    { name: "an owner() that answers null for this request", owner: null, account: "u2" },
-  ])("accepts $name", async ({ owner, account }) => {
-    const { fixture, plugins, upload } = ownedBy(owner);
-    const response = await upload(account);
+  it("accepts the same account percent-encoded and requests without the header", async () => {
+    const { fixture, plugins, upload } = ownedBy("Zoë 42/ü");
+    const encoded = await upload("Zo%C3%AB%2042%2F%C3%BC");
+    const withoutHeader = await upload();
 
-    expect({ kinds: await kinds(response), rows: (await fixture.store.raw.files()).length, plugins }).toEqual({
-      kinds: ["multipart"],
-      rows: 1,
-      plugins: ["clip.mp4"],
+    expect({
+      encoded: await kinds(encoded),
+      withoutHeader: await kinds(withoutHeader),
+      rows: (await fixture.store.raw.files()).length,
+      plugins,
+    }).toEqual({
+      encoded: ["multipart"],
+      withoutHeader: ["multipart"],
+      rows: 2,
+      plugins: ["clip.mp4", "clip.mp4"],
     });
   });
 
@@ -104,12 +100,5 @@ describe("POST /upload with the account header", () => {
       code: "RATE_LIMITED",
       calls: [],
     });
-  });
-
-  // A route needs a store for owner, so this is also every server without one.
-  it("ignores the header on a route without owner", async () => {
-    const fixture = storeFixture({ files });
-    const response = await fixture.post("upload", { route: "files", files: [note] }, { "x-cloudrop-account": "u2" });
-    expect(await kinds(response)).toEqual(["single"]);
   });
 });

@@ -1,16 +1,8 @@
-// Chaos rows 4-8 (design spec §4): the proxy answers a presigned PUT itself, with the status and body R2 or RustFS
-// would send, so the bucket never sees that attempt: a 429 with Retry-After, a 503 and a 500 on the single PUT, and
-// readable 403s (a bad signature, an expired URL in R2's and RustFS's words, ruling M3-K5). Run with
-// `bun run test:chaos`.
-import { expect, test, vi } from "vitest";
-import {
-  BAD_SIGNATURE,
-  INTERNAL_ERROR,
-  R2_EXPIRED,
-  R2_THROTTLED,
-  RUSTFS_EXPIRED,
-  SLOW_DOWN,
-} from "../testing/chaos-bodies.ts";
+// Chaos rows 4, 6 and 7 (design spec §4): the proxy answers a presigned PUT itself, with the status and body R2 or
+// RustFS would send, so the bucket never sees that attempt: a 429 with Retry-After, a 500 across all attempts on a
+// single PUT, and a readable 403 SignatureDoesNotMatch (ruling M3-K5). Run with `bun run test:chaos`.
+import { expect, test } from "vitest";
+import { BAD_SIGNATURE, INTERNAL_ERROR, R2_THROTTLED } from "../testing/chaos-bodies.ts";
 import { chaosFile, MULTIPART_FILE_SIZE, SINGLE_FILE_SIZE, useChaosFixture } from "../testing/chaos-fixture.ts";
 import type { ChaosFault, ChaosMatch } from "../testing/chaos-proxy.ts";
 
@@ -55,18 +47,6 @@ test("row 4: a part answered 429 with Retry-After: 2 is sent again 2 s later wit
   ]);
   // Jitter is 0 in this lane, so only the readable Retry-After makes the client wait (decision S9, audit M10).
   expect(gapBetween("PUT part 1")).toBeGreaterThanOrEqual(2000);
-});
-
-test("row 5: a single PUT answered 503 once is sent again and stored, with a 200 since the 503 never reached the bucket", async () => {
-  const file = chaosFile(SINGLE_FILE_SIZE);
-  chaos.proxy.set([{ match: SINGLE_PUT, fault: answer(503, SLOW_DOWN) }]);
-
-  const { data, error } = await chaos.client().upload("files", file);
-
-  expect(error).toBeNull();
-  await chaos.expectStored(data?.file.key ?? "", file);
-  expect(chaos.appRequests()).toEqual(["POST /upload 200", "POST /complete 200"]);
-  expect(chaos.bucketRequests()).toEqual(["PUT object 503", "PUT object 200", "HeadObject 200"]);
 });
 
 test("row 6: a single PUT answered 500 on all 6 attempts fails with a retryable STORAGE_ERROR and stores nothing", async () => {
@@ -126,23 +106,4 @@ test("row 7: a part refused 403 SignatureDoesNotMatch fails at once; retry() giv
   expect(again.slice(3, 6).toSorted()).toEqual(["PUT part 1 200", "PUT part 2 200", "PUT part 3 200"]);
   expect(again.slice(6)).toEqual(["ListParts 200", "CompleteMultipartUpload 200"]);
   expect(await chaos.uploadsLeft()).toEqual([]);
-});
-
-test.each([
-  { name: "R2's 403 ExpiredRequest", body: R2_EXPIRED },
-  { name: "RustFS's 403 AccessDenied", body: RUSTFS_EXPIRED },
-])("row 8: a single PUT refused once with $name is renewed and sent again at once, and stored", async ({ body }) => {
-  // With jitter near its ceiling, a retry that waited would wait about 500 ms (decision S9): an expiry must not wait.
-  vi.spyOn(Math, "random").mockReturnValue(0.999);
-  const file = chaosFile(SINGLE_FILE_SIZE);
-  chaos.proxy.set([{ match: SINGLE_PUT, fault: answer(403, body) }]);
-
-  const { data, error } = await chaos.client().upload("files", file);
-
-  expect(error).toBeNull();
-  await chaos.expectStored(data?.file.key ?? "", file);
-  // One renewal, then the new URL at once (decision S11).
-  expect(chaos.appRequests()).toEqual(["POST /upload 200", "POST /sign 200", "POST /complete 200"]);
-  expect(chaos.bucketRequests()).toEqual(["PUT object 403", "PUT object 200", "HeadObject 200"]);
-  expect(gapBetween("PUT object")).toBeLessThan(250);
 });

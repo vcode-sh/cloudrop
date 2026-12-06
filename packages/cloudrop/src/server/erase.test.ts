@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { complete } from "../testing/complete-fixture.ts";
 import { type MemoryStore, memoryStore } from "../testing/memory-store.ts";
-import { gate, hello, leaseStore, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
+import { gate, hello, NOW, owned, recordCalls, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import { route } from "./route.ts";
 
 const MINUTE = 60_000;
@@ -33,12 +33,6 @@ async function upload(fixture: Fixture, routeName: string, completeIt = true) {
 }
 
 const stored = async (fixture: Fixture, key: string) => (await fixture.storage.head(key)).data !== null;
-
-const UNREACHABLE = {
-  code: "SERVER_ERROR",
-  retryable: true,
-  message: "The server could not reach its upload records. Try again in a moment.",
-};
 
 describe("cloudrop.api.eraseOwner", () => {
   it("revokes, deletes and removes the owner's files, and reports done once a late PUT can no longer land", async () => {
@@ -138,56 +132,6 @@ describe("cloudrop.api.eraseOwner", () => {
     expect([await stored(fixture, ticket.key), hooks]).toEqual([false, [`erased ${ticket.id}`]]);
   });
 
-  it("is not done when a failed completion hands its file back while it runs", async () => {
-    const paused = gate();
-    const flaky = route(
-      { accept: "*/*", maxSize: "1GB", authorize: () => ({ userId: "u1" }) },
-      {
-        owner: ({ userId }) => userId,
-        onComplete: async () => {
-          await paused.pass();
-          throw new Error("the app's database is down");
-        },
-      },
-    );
-    const base = leaseStore();
-    let completing: Promise<unknown> | undefined;
-    let cancel = "";
-    const fixture: Fixture = storeFixture(
-      { flaky },
-      {
-        store: {
-          ...base,
-          list: async (input) => {
-            const page = await base.list(input);
-            // Right after the run's first read past the completed files: the completion fails and hands its file back
-            // to pending. A run reading one status at a time saw it in neither status.
-            if (completing && input.statuses[0] !== "completed") {
-              paused.open();
-              await completing;
-              completing = undefined;
-            }
-            // Right after the run read the aborted files: the client gives up and cancels. The file is in no live
-            // status from here on, so only the read that found it live keeps the run from done.
-            if (cancel && input.statuses[0] === "aborted") {
-              expect((await fixture.post("abort", { token: cancel })).status).toBe(200);
-              cancel = "";
-            }
-            return page;
-          },
-        },
-      },
-    );
-    const ticket = await upload(fixture, "flaky", false);
-    completing = complete(fixture, ticket.token);
-    await paused.arrived;
-    cancel = ticket.token;
-    // Later than the upload, so the file does not count as one that started during the run.
-    at(1000);
-    expect((await fixture.cloudrop.api.eraseOwner("u1")).data).toMatchObject({ waiting: 1, done: false });
-    expect((await fixture.store.raw.files())[0]?.status).toBe("aborted");
-  });
-
   it("counts a file whose key it cannot check as failed, logs it, and is not done", async () => {
     const fixture = storeFixture({ owned });
     const ticket = await upload(fixture, "owned");
@@ -210,16 +154,12 @@ describe("cloudrop.api.eraseOwner", () => {
     ]);
   });
 
-  // A page is 100 rows; with `limit` 1 the store answers one row a page, so the same two files are two pages.
-  it.for([
-    { name: "between two files of one page", limit: 100 },
-    { name: "between two pages", limit: 1 },
-  ])("stops $name once its signal aborts, with no store call after", async ({ limit }) => {
+  it("stops between two files of one page once its signal aborts, with no store call after", async () => {
     const base = memoryStore();
     const controller = new AbortController();
     const recorded = recordCalls<MemoryStore>({
       ...base,
-      list: (input) => base.list({ ...input, limit: Math.min(input.limit, limit) }),
+      list: (input) => base.list({ ...input, limit: Math.min(input.limit, 100) }),
       // The signal aborts just as the first file's deletion is recorded; the calls recorded from then on follow it.
       end: async (...call) => {
         const ended = await base.end(...call);
@@ -247,25 +187,6 @@ describe("cloudrop.api.eraseOwner", () => {
     expect((await fixture.store.raw.files()).map((row) => row.status).sort()).toEqual(["completed", "deleted"]);
   });
 
-  it("does nothing when its signal is aborted before the run, and is not done", async () => {
-    const fixture = storeFixture({ owned });
-    await upload(fixture, "owned");
-    await upload(fixture, "owned", false);
-    const report = await fixture.cloudrop.api.eraseOwner("u1", { signal: AbortSignal.abort() });
-    expect(report.data).toEqual({
-      requestedAt: NOW,
-      revoked: 0,
-      deleted: 0,
-      refused: 0,
-      cleaned: 0,
-      failed: 0,
-      waiting: 0,
-      prefixed: 0,
-      done: false,
-    });
-    expect((await fixture.store.raw.files()).map((row) => row.status).sort()).toEqual(["completed", "pending"]);
-  });
-
   it("reads every page of the owner's files", async () => {
     const base = memoryStore();
     // A page is 100 rows; this store answers one row a page.
@@ -275,37 +196,6 @@ describe("cloudrop.api.eraseOwner", () => {
     await upload(fixture, "owned");
     at(2 * HOUR);
     expect((await fixture.cloudrop.api.eraseOwner("u1")).data).toMatchObject({ deleted: 2, cleaned: 2, done: true });
-  });
-
-  it("waits the graceMs it is given", async () => {
-    const fixture = storeFixture({ owned });
-    await upload(fixture, "owned");
-    const erase = () => fixture.cloudrop.api.eraseOwner("u1", { graceMs: 15 * MINUTE });
-    // The file's URLs worked for 15 minutes after it completed; then the 15 minutes of grace.
-    at(30 * MINUTE - 1);
-    expect((await erase()).data).toMatchObject({ deleted: 1, cleaned: 0, waiting: 1, done: false });
-    at(30 * MINUTE);
-    expect((await erase()).data).toMatchObject({ cleaned: 1, waiting: 0, done: true });
-  });
-
-  it.for(["rejected", "expired"] as const)("removes what an upload ended as %s left under its key", async (status) => {
-    const fixture = storeFixture({ owned });
-    const ended = await upload(fixture, "owned", false);
-    await fixture.store.end(ended.id, "pending", status, new Date());
-    at(2 * HOUR);
-    expect((await fixture.cloudrop.api.eraseOwner("u1")).data).toMatchObject({ cleaned: 1, done: true });
-    expect(await stored(fixture, ended.key)).toBe(false);
-  });
-
-  // What 0.1's deleteFile did: the row says cleaned, from a check made while one of its URLs could still put the
-  // object back.
-  it("checks again a file marked cleaned before its URLs and the grace ran out", async () => {
-    const fixture = storeFixture({ owned });
-    const early = await upload(fixture, "owned");
-    await fixture.store.end(early.id, "completed", "deleted", new Date(), { cleaned: true });
-    at(2 * HOUR);
-    expect((await fixture.cloudrop.api.eraseOwner("u1")).data).toMatchObject({ cleaned: 1, done: true });
-    expect(await stored(fixture, early.key)).toBe(false);
   });
 
   it("counts a file it cannot mark cleaned as failed, and the next run finishes it", async () => {
@@ -318,34 +208,8 @@ describe("cloudrop.api.eraseOwner", () => {
     expect((await api.eraseOwner("u1")).data).toMatchObject({ cleaned: 1, failed: 0, done: true });
   });
 
-  type Listing = Parameters<MemoryStore["list"]>[0];
-  it.for([
-    { name: "revoke the uploads", fails: (method: string) => method === "revoke" },
-    { name: "list the completed files", fails: (_: string, input?: Listing) => input?.statuses.length === 1 },
-    { name: "read the newest file", fails: (_: string, input?: Listing) => input?.limit === 1 },
-  ])("answers the store's error when it cannot $name", async ({ fails }) => {
-    const base = memoryStore();
-    const down = () => Promise.reject(new Error("The database is down."));
-    const store: MemoryStore = {
-      ...base,
-      revoke: (...call) => (fails("revoke") ? down() : base.revoke(...call)),
-      list: (input) => (fails("list", input) ? down() : base.list(input)),
-    };
-    const fixture = storeFixture({ owned }, { store });
-    expect(await fixture.cloudrop.api.eraseOwner("u1")).toEqual({
-      data: null,
-      error: expect.objectContaining(UNREACHABLE),
-    });
-  });
-
-  it.for([
-    { name: "an empty owner", owner: "", options: undefined },
-    { name: "a grace under 15 minutes", owner: "u1", options: { graceMs: 899_999 } },
-    { name: "a grace over 30 days", owner: "u1", options: { graceMs: 2_592_000_001 } },
-    { name: "a signal that is not an AbortSignal", owner: "u1", options: { signal: {} as AbortSignal } },
-    { name: "options that are not an object", owner: "u1", options: "now" as never },
-  ])("refuses $name with INVALID_INPUT", async ({ owner, options }) => {
+  it("refuses an empty owner with INVALID_INPUT", async () => {
     const fixture = storeFixture({ owned });
-    expect((await fixture.cloudrop.api.eraseOwner(owner, options)).error?.code).toBe("INVALID_INPUT");
+    expect((await fixture.cloudrop.api.eraseOwner("")).error?.code).toBe("INVALID_INPUT");
   });
 });

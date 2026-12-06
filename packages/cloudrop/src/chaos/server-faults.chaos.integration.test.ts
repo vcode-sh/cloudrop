@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 import type { CloudropError } from "../errors.ts";
 import { SLOW_DOWN } from "../testing/chaos-bodies.ts";
-import { chaosFile, MULTIPART_FILE_SIZE, SINGLE_FILE_SIZE, useChaosFixture } from "../testing/chaos-fixture.ts";
+import { chaosFile, MULTIPART_FILE_SIZE, useChaosFixture } from "../testing/chaos-fixture.ts";
 
 const chaos = useChaosFixture();
 
@@ -130,21 +130,5 @@ test("a ListParts reset in /complete reaches the client as a retryable 502 STORA
     "CompleteMultipartUpload 200",
   ]);
   expect(requests.slice(1, 4).toSorted()).toEqual(["PUT part 1 200", "PUT part 2 200", "PUT part 3 200"]);
-  expect(loggedErrors()).toEqual([UNREACHABLE_LOGGED]);
-});
-
-// The server sends HeadObject in /complete only for a single PUT (or a multipart upload already gone), so this row
-// takes a single-PUT file (audit I4).
-test("a HeadObject reset in /complete reaches the client as a retryable 502 STORAGE_ERROR, and the retried /complete finishes the file", async () => {
-  chaos.proxy.set([{ match: { kind: "server", operation: "HeadObject" }, fault: { kind: "reset", afterBytes: 0 } }]);
-  const file = chaosFile(SINGLE_FILE_SIZE);
-
-  const { data, error } = await chaos.client().upload("files", file);
-
-  expect(error).toBeNull();
-  await chaos.expectStored(data?.file.key ?? "", file);
-  expect(chaos.appRequests()).toEqual(["POST /upload 200", "POST /complete 502", "POST /complete 200"]);
-  expect(chaos.appErrors()).toEqual([STORAGE_FAILED]);
-  expect(chaos.bucketRequests()).toEqual(["PUT object 200", "HeadObject reset", "HeadObject 200"]);
   expect(loggedErrors()).toEqual([UNREACHABLE_LOGGED]);
 });

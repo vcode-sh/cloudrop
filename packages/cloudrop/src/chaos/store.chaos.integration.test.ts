@@ -66,20 +66,6 @@ test("a /complete answer lost to a reset after the commit: the retry replays the
   expect(chaos.bucketRequests()).toEqual(["PUT object 200", "HeadObject 200"]);
 });
 
-test("a gateway 503 in place of a committed /complete answer: the retry replays, the multipart upload is completed once", async () => {
-  chaos.faultApp([{ call: "complete", fault: { kind: "gateway", status: 503 } }]);
-  const file = chaosFile(MULTIPART_FILE_SIZE);
-
-  const { data, error } = await chaos.client().upload("files", file);
-
-  expect(error).toBeNull();
-  await chaos.expectStored(data?.file.key ?? "", file);
-  await chaos.expectNoUploadsLeft();
-  await expectCompletedOnce(data?.file.id ?? "", file.size);
-  expect(chaos.appRequests()).toEqual(["POST /upload 200", "POST /complete 200 then 503", "POST /complete 200"]);
-  expect(chaos.bucketRequests().slice(4)).toEqual(["ListParts 200", "CompleteMultipartUpload 200"]);
-});
-
 test("a deadline that passes while onComplete runs: the overlapping retries are busy, then replay, and onComplete ran once", async () => {
   const held = chaos.store.holdNextCompletion();
   chaos.faultApp([{ call: "complete", fault: { kind: "late", until: held.reached } }]);

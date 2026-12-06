@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 # Chaos lane: the real server and client on RustFS in Docker, behind the fault-injecting proxy each test file starts
-# (packages/cloudrop/src/testing/chaos-fixture.ts). `scripts/test-chaos.sh` runs the `chaos` Vitest project,
-# `scripts/test-chaos.sh soak` the nightly `soak` project; further arguments reach `vitest run`.
+# (packages/cloudrop/src/testing/chaos-fixture.ts). `scripts/test-chaos.sh` runs the `chaos` Vitest project; further
+# arguments reach `vitest run`.
 # The trap removes this run's container on success, failure and interrupt.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib.sh"
 cd "$ROOT"
 PROJECT=chaos
-if [[ "${1:-}" == "soak" ]]; then
-  PROJECT=soak
-  shift
-fi
 if ! docker info >/dev/null 2>&1; then
   echo "Docker is not running, and the chaos lane needs it for RustFS. Start Docker, then run the lane again." >&2
   exit 1

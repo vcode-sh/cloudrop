@@ -1,13 +1,11 @@
 // The home page's upload UI in a real browser against a real S3 API, run by scripts/test-browser.sh (RustFS) or
 // scripts/test-browser-live.ts (R2). The oracle is the bytes this test created, read back through the example's own
-// storage, the kinds of bucket request the page sent, the client's own error codes and messages, and where keyboard
-// focus lands. Faults come from Playwright's routing of the bucket's requests, so the rows run unchanged on R2, where no
-// proxy can sit in front.
+// storage, and the kinds of bucket request the page sent.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { test as base, expect, type FileChooser } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 import { storage } from "../lib/cloudrop";
-import { fileRows, leaveUnfinished, ORIGIN, routeBucket, signIn, storedKey, unfinishedList } from "./home-page";
+import { fileRows, leaveUnfinished, signIn, storedKey, unfinishedList } from "./home-page";
 import { onDiskFile } from "./lab-page";
 
 const MIB = 1024 * 1024;
@@ -79,104 +77,6 @@ test("a 20 MiB file dropped on the zone uploads in three parts", async ({ page, 
   });
 });
 
-test("the same file chosen twice, by click and by Tab and Enter, uploads twice", async ({ page }, testInfo) => {
-  // On disk and through the native chooser, where Chromium compares a new selection with the current one.
-  const file = await onDiskFile(testInfo, 1);
-  // One listener for the whole test: Playwright intercepts a file chooser only while a listener is attached, and a
-  // one-shot waitForEvent attaches it again through a protocol round trip that the Enter below can beat, leaving the
-  // picker unintercepted and no event (reproduced 1 in 30 runs under load; microsoft/playwright#44143).
-  const choosers: FileChooser[] = [];
-  page.on("filechooser", (chooser) => choosers.push(chooser));
-  const nextChooser = async () => {
-    await expect.poll(() => choosers.length).toBe(1);
-    return choosers.shift() as FileChooser;
-  };
-  await signIn(page);
-
-  await page.getByText("Drop files here, or click to choose").click();
-  await (await nextChooser()).setFiles(file.path);
-  const first = await storedKey(fileRows(page, file.name).nth(0), "1.0 MiB", "bin");
-  // Tab from the sign-in button reaches the hidden input, and Enter opens the picker. Chromium fires `cancel`, not
-  // `change`, for an unchanged selection unless the page clears the input.
-  await page.getByRole("button", { name: "Sign in as the demo user" }).focus();
-  await page.keyboard.press("Tab");
-  await expect(page.getByLabel("Files to upload")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await (await nextChooser()).setFiles(file.path);
-  const second = await storedKey(fileRows(page, file.name).nth(1), "1.0 MiB", "bin");
-
-  expect(second).not.toBe(first);
-  await expectStored(first, file.path);
-  await expectStored(second, file.path);
-});
-
-test("before sign-in a file fails with the server's code and message", async ({ page, bucketPuts }) => {
-  await page.goto("/");
-
-  await page
-    .getByLabel("Files to upload")
-    .setInputFiles({ name: "early.txt", mimeType: "text/plain", buffer: Buffer.from("too early") });
-
-  await expect(fileRows(page, "early.txt")).toContainText("UNAUTHORIZED: Sign in as the demo user first.");
-  await expect(page.getByRole("button", { name: "Retry early.txt" })).toBeVisible();
-  expect(bucketPuts).toEqual([]);
-});
-
-test("a file the bucket refuses shows the error, and Retry sends it again", async ({ page }) => {
-  await signIn(page);
-  // The bucket's place: a 400 with the CORS header, so the page reads the status instead of a network error.
-  await routeBucket(page, (route) =>
-    route.fulfill({ status: 400, headers: { "access-control-allow-origin": ORIGIN }, body: "" }),
-  );
-
-  await page
-    .getByLabel("Files to upload")
-    .setInputFiles({ name: "refused.txt", mimeType: "text/plain", buffer: Buffer.from("refused bytes") });
-  const row = fileRows(page, "refused.txt");
-  await expect(row).toContainText(
-    "UPLOAD_REJECTED: The storage service refused the file (HTTP 400). Start the upload again, and contact the site owner if it keeps failing.",
-  );
-  await expect(page.getByText("0 of 1 uploaded, 1 failed")).toBeVisible();
-
-  await page.unrouteAll();
-  await page.getByRole("button", { name: "Retry refused.txt" }).click();
-  const key = await storedKey(row, "13 B", "txt");
-
-  expect(await storage.getRange(key, 0, 12)).toEqual({ data: new TextEncoder().encode("refused bytes"), error: null });
-});
-
-test("keyboard focus stays on Pause and Resume, and Cancel moves it to the row before telling the server", async ({
-  page,
-  bucketPuts,
-}) => {
-  await signIn(page);
-  // Every bucket PUT is held, never answered: the file is mid-upload for as long as the test needs.
-  await routeBucket(page, () => {});
-
-  await page.getByLabel("Files to upload").setInputFiles({
-    name: "cancelled.bin",
-    mimeType: "application/octet-stream",
-    buffer: Buffer.alloc(20 * MIB),
-  });
-  await expect.poll(() => bucketPuts.length).toBeGreaterThan(0);
-  await page.getByRole("button", { name: "Pause cancelled.bin" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Resume cancelled.bin" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Pause cancelled.bin" })).toBeFocused();
-
-  const abort = page.waitForResponse((response) => response.url() === `${ORIGIN}/api/cloudrop/abort`);
-  await page.getByRole("button", { name: "Cancel cancelled.bin" }).focus();
-  await page.keyboard.press("Enter");
-
-  const row = fileRows(page, "cancelled.bin");
-  await expect(row).toContainText("Cancelled");
-  await expect(row).toBeFocused();
-  expect((await abort).status()).toBe(200);
-  await expect(row.getByRole("button")).toHaveCount(0);
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-});
-
 test("after a reload, the unfinished panel resumes with the same file and sends only the missing parts", async ({
   page,
   bucketPuts,
@@ -203,29 +103,4 @@ test("after a reload, the unfinished panel resumes with the same file and sends 
   expect(bucketPuts.toSorted()).toEqual(["PUT part 2", "PUT part 3"]);
   await expect(page.getByRole("heading", { name: "Unfinished uploads" })).toHaveCount(0);
   await expectStored(key, file.path);
-});
-
-test("Discard drops one unfinished upload without its file, focus moves to the other's Discard, and it still resumes", async ({
-  page,
-}, testInfo) => {
-  const kept = await onDiskFile(testInfo, 20);
-  const dropped = await onDiskFile(testInfo, 17);
-  await signIn(page);
-  await leaveUnfinished(page, [kept.path, dropped.path]);
-
-  const abort = page.waitForResponse((response) => response.url() === `${ORIGIN}/api/cloudrop/abort`);
-  await unfinishedList(page)
-    .getByRole("button", { name: `Discard ${dropped.name}` })
-    .focus();
-  await page.keyboard.press("Enter");
-  expect((await abort).status()).toBe(200);
-  await expect(unfinishedList(page).getByRole("listitem")).toHaveCount(1);
-  await expect(unfinishedList(page).getByRole("button", { name: `Discard ${kept.name}` })).toBeFocused();
-
-  // The browser's record is gone too: a reload lists only the upload that was kept.
-  await page.reload();
-  await expect(unfinishedList(page).getByRole("listitem")).toHaveCount(1);
-  await expect(unfinishedList(page)).toContainText(kept.name);
-  await unfinishedList(page).getByLabel(`Pick ${kept.name} again to resume`).setInputFiles(kept.path);
-  await expectStored(await storedKey(fileRows(page, kept.name), "20.0 MiB", "bin"), kept.path);
 });

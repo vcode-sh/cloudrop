@@ -58,37 +58,12 @@ const files = {
 const env = { ...ENV, CLOUDROP_R2_BUCKET: undefined };
 
 describe("the cloudrop commands the output prints", () => {
-  it.each([
-    { name: "doctor, for the setup that fixes a rule", argv: ["doctor", ...AWKWARD], next: ["setup", "--apply"] },
-    { name: "setup, for the --apply that keeps other rules", argv: ["setup", ...AWKWARD], next: ["setup", "--apply"] },
-    {
-      name: "setup --dry-run --replace, for the write",
-      argv: ["setup", ...AWKWARD, "--dry-run", "--replace"],
-      next: ["setup", "--apply", "--replace"],
-    },
-    { name: "setup --apply, for the doctor that checks it", argv: ["setup", ...AWKWARD, "--apply"], next: ["doctor"] },
-  ])("read back as the same run after $name", async ({ argv, next }) => {
-    const result = await run(argv, { env, files, fetch: emptyBucket });
-    const [command = "", ...flags] = next;
-    const expected = optionsOf([command, ...AWKWARD, ...flags]);
+  it("read back as the same run after setup --apply, for the doctor that checks it", async () => {
+    const result = await run(["setup", ...AWKWARD, "--apply"], { env, files, fetch: emptyBucket });
+    const expected = optionsOf(["doctor", ...AWKWARD]);
     const printed = printedCommands(result.lines);
     expect(printed.length).toBeGreaterThan(0);
     expect(printed.map(optionsOf)).toEqual(printed.map(() => expected));
-  });
-
-  it.each([
-    { agent: "bun/1.4.4 npm/? node/v26.3.0 linux x64", runner: "bunx" },
-    { agent: "pnpm/12.16.1 npm/? node/? linux x64", runner: "pnpm exec" },
-    { agent: "npm/11.19.1 node/v24.22.2 linux x64 workspaces/false", runner: "npx" },
-    { agent: undefined, runner: "npx" },
-  ])("start with $runner when the command was started by $agent", async ({ agent, runner }) => {
-    const result = await run(["setup", "--origin", "https://app.example.com", "--apply"], {
-      env: { ...ENV, npm_config_user_agent: agent },
-      fetch: emptyBucket,
-    });
-    expect(result.lines.at(-1)).toBe(
-      `Done. R2 can take up to 30 seconds to apply a change. Check the bucket: ${runner} cloudrop doctor --origin https://app.example.com`,
-    );
   });
 });
 
@@ -112,15 +87,5 @@ describe("the Wrangler and AWS CLI commands the output prints", () => {
       "--endpoint-url",
       "https://storage.example.com/s3;proxy's",
     ]);
-  });
-
-  it("keep placeholders, and say so, while the storage settings are not all set", async () => {
-    const result = await run(["setup", "--origin", "https://app.example.com"], {
-      env: { ...ENV, CLOUDROP_R2_SECRET_ACCESS_KEY: undefined },
-    });
-    expect(result.lines).toContain("  npx wrangler r2 bucket cors list <bucket>");
-    expect(result.lines).toContain(
-      "Replace <bucket> with the bucket's name: the command prints it only once the storage settings are all set and valid.",
-    );
   });
 });

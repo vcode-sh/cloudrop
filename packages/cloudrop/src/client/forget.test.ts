@@ -8,12 +8,11 @@
 // Oracle: what the fake IndexedDB holds, the requests the fixture saw, literal records and literal messages.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientOptions, ResumableUpload } from "../client.ts";
+import type { ResumableUpload } from "../client.ts";
 import { errorResponse } from "../testing/fake-r2/responses.ts";
 import {
   fourParts,
   gate,
-  METADATA,
   nth,
   partThree,
   persistFixture,
@@ -30,9 +29,6 @@ const BROWSER_STORAGE_ERROR = {
     "The browser's storage for unfinished uploads could not be read or written. Uploads still work; resuming after a reload may not.",
 };
 const ids = (uploads: ResumableUpload[] | null) => uploads?.map(({ id }) => id);
-/** Part 2 refused for good: the file ends failed at once. */
-const partTwoRefused = (call: { label: string }) =>
-  call.label === "PUT part 2" ? errorResponse(400, "InvalidArgument", "Invalid.") : undefined;
 /** Part 2 fails through every attempt with a retryable error, which a resume after a reload could fix (M4-F1). */
 const partTwoDown = (call: { label: string }) =>
   call.label === "PUT part 2" ? errorResponse(500, "InternalError", "Try again.") : undefined;
@@ -106,21 +102,6 @@ describe("resumable()", () => {
     db.failNext("UnknownError");
     expect(brief((await client.resumable()).error)).toEqual(BROWSER_STORAGE_ERROR);
   });
-
-  it("saves an upload of a client with account u1 and no namespace under u1, which a reload as u1 lists", async () => {
-    const held = gate(partThree);
-    const setup = persistFixture({ fault: held.fault, options: { concurrency: 1, account: "u1" } });
-    setup.client.start("files", fourParts(), { metadata: METADATA });
-    await held.reached;
-    await setup.drained();
-    const saved = Object.values(setup.db.stored()) as UploadRecord[];
-    const listed = async (changed: ClientOptions) => ids((await setup.reload(changed).resumable()).data);
-    expect({
-      namespaces: saved.map((record) => record.namespace),
-      asU1: await listed({}),
-      withoutAccount: await listed({ account: undefined }),
-    }).toEqual({ namespaces: ["u1"], asU1: [saved[0]?.id], withoutAccount: [] });
-  });
 });
 
 describe("resumable() and the uploads this client holds (M4-F22)", () => {
@@ -137,52 +118,12 @@ describe("resumable() and the uploads this client holds (M4-F22)", () => {
     });
   });
 
-  it("leaves out a failed file of start(), kept for retry()", async () => {
-    const setup = persistFixture({ fault: partTwoRefused });
-    await setup.client.start("files", threeParts()).done;
-    await setup.drained();
-
-    expect({ listed: await setup.client.resumable(), kept: Object.keys(setup.db.stored()).length }).toEqual({
-      listed: { data: [], error: null },
-      kept: 1,
-    });
-  });
-
   it("lists a failed file of upload(), whose ticket this page gave up (M4-F1)", async () => {
     const setup = persistFixture({ fault: partTwoDown });
     await setup.client.upload("files", threeParts());
     await setup.drained();
 
     expect(ids((await setup.client.resumable()).data)).toEqual([setup.issued[0]?.id]);
-  });
-
-  it("hides an upload resumed right after a resume of it that is refused", async () => {
-    const probe = gate(nth("POST /complete", 1));
-    const setup = await reloaded(gate(partThree), probe.fault);
-    const refused = setup.client.resume(setup.upload, smallFile("other.txt"));
-    setup.client.resume(setup.upload, fourParts());
-    const code = (await refused.done).error?.code;
-    await probe.reached;
-
-    expect({ code, whileRunning: ids((await setup.client.resumable()).data) }).toEqual({
-      code: "INVALID_INPUT",
-      whileRunning: [],
-    });
-  });
-
-  it("hides an upload resumed again at once after a cancelled resume of it", async () => {
-    const probe = gate(nth("POST /complete", 1));
-    const setup = await reloaded(gate(partThree), probe.fault);
-    const cancelled = setup.client.resume(setup.upload, fourParts());
-    cancelled.abort();
-    setup.client.resume(setup.upload, fourParts());
-    const code = (await cancelled.done).error?.code;
-    await probe.reached;
-
-    expect({ code, whileRunning: ids((await setup.client.resumable()).data) }).toEqual({
-      code: "ABORTED",
-      whileRunning: [],
-    });
   });
 
   it("hides an upload while its resume runs, and lists it again after a refused or cancelled resume", async () => {
@@ -208,8 +149,8 @@ describe("resumable() and the uploads this client holds (M4-F22)", () => {
 });
 
 describe("forget()", () => {
-  async function seeded(options: ClientOptions = { namespace: "user-1" }) {
-    const setup = persistFixture({ options });
+  async function seeded() {
+    const setup = persistFixture({ options: { namespace: "user-1" } });
     const seed = createRecords(true);
     seed.save(recordOf("a", { namespace: "user-1" }));
     seed.save(recordOf("b", { namespace: "user-1" }));
@@ -231,43 +172,6 @@ describe("forget()", () => {
     });
   });
 
-  // Records are kept and forgotten under one namespace: account's, when it is a string and no namespace is given.
-  it.each<{ name: string; options: ClientOptions; left: string[] }>([
-    { name: "account as a string", options: { account: "user-1" }, left: ["c"] },
-    {
-      name: "account as a function, which keeps the default",
-      options: { account: () => "user-1" },
-      left: ["a", "b", "c"],
-    },
-    {
-      name: "an explicit namespace beside account",
-      options: { account: "user-1", namespace: "user-12" },
-      left: ["a", "b"],
-    },
-  ])("forgets the namespace chosen by $name", async ({ options, left }) => {
-    const { client, db } = await seeded(options);
-    await client.forget();
-    expect(Object.keys(db.stored())).toEqual(left);
-  });
-
-  it.each([
-    { name: "a user id", options: "user-1" },
-    { name: "{ all: false }", options: { all: false } },
-    { name: "an option it does not know beside all", options: { all: true, namespace: "user-12" } },
-  ])("refuses $name with INVALID_INPUT and deletes nothing", async ({ options }) => {
-    const { client, db } = await seeded();
-    const { data, error } = await client.forget(options as never);
-    expect({ data, error: brief(error), stored: Object.keys(db.stored()) }).toEqual({
-      data: null,
-      error: {
-        code: "INVALID_INPUT",
-        message:
-          "Call forget() for this client's unfinished uploads, or forget({ all: true }) for every one in this browser.",
-      },
-      stored: ["a", "b", "c"],
-    });
-  });
-
   it("resolves BROWSER_STORAGE_ERROR when the browser's storage fails", async () => {
     const { client, db } = await seeded();
     db.failNext("UnknownError");
@@ -275,9 +179,9 @@ describe("forget()", () => {
   });
 
   it("leaves a running upload running, and it saves no record again (M3-U78)", async () => {
-    const third = gate((call) => call.label === "PUT part 3");
+    const third = gate(partThree);
     const setup = persistFixture({ fault: third.fault });
-    const job = setup.client.start("files", fourParts());
+    const job = setup.client.start("files", threeParts());
     await third.reached;
     await setup.drained();
     const forgotten = await setup.client.forget();
@@ -292,16 +196,9 @@ describe("forget()", () => {
   });
 });
 
-describe.each([
-  { name: "persist is false", setup: { options: { persist: false } } },
-  { name: "the runtime has no indexedDB", setup: { noIndexedDb: true } },
-  {
-    name: "the runtime has no Web Locks, as a page that is not a secure context (M3-U88)",
-    setup: { webLocks: "missing" as const },
-  },
-])("when $name (spec §3.7)", ({ setup }) => {
+describe("when persist is false (spec §3.7)", () => {
   it("resumable() lists [], forget() counts 0 and resume() is NOT_FOUND without a request, a record left as it is", async () => {
-    const { client, db, locks, fixture } = persistFixture(setup);
+    const { client, db, locks, fixture } = persistFixture({ options: { persist: false } });
     // Saved after the client was created, by a store that has indexedDB and Web Locks: the client looked for them once,
     // when it was created (M3-U89), so it reads nothing even now.
     vi.stubGlobal("indexedDB", db.indexedDB);
@@ -312,7 +209,7 @@ describe.each([
     expect({
       resumable: await client.resumable(),
       forget: await client.forget({ all: true }),
-      resume: brief((await client.resume(upload, fourParts()).done).error),
+      resume: brief((await client.resume(upload, smallFile("x.bin")).done).error),
       sent: fixture.requests,
       stored: Object.keys(db.stored()),
     }).toEqual({

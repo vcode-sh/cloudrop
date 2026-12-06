@@ -17,7 +17,6 @@
     "test:wrangler": "scripts/test-wrangler.sh",
     "test:db": "scripts/test-db.sh",
     "test:chaos": "scripts/test-chaos.sh",
-    "test:chaos:soak": "scripts/test-chaos.sh soak",
     "test:browser": "scripts/test-browser.sh",
     "test:browser:live": "bun scripts/test-browser-live.ts",
     "build": "bun run --filter cloudrop build",

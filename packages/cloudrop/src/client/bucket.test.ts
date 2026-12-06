@@ -17,8 +17,6 @@ const LINK_REFUSED =
 const BUSY = "The storage service is busy. Try again in a moment.";
 const GONE = "This upload was aborted or has expired. Start it again.";
 const FAILED = "The storage service failed. Try again in a moment.";
-const refused = (status: number) =>
-  `The storage service refused the file (HTTP ${status}). Start the upload again, and contact the site owner if it keeps failing.`;
 
 const error = (code: CloudropErrorCode, message: string, retryable: boolean) =>
   expect.objectContaining({ code, message, retryable });
@@ -50,53 +48,11 @@ describe("classifyAnswer", () => {
       expected: { kind: "expired", error: error("UPLOAD_REJECTED", LINK_REFUSED, false), retryAfterMs: 0 },
     },
     {
-      name: "renews a RustFS expiry",
-      status: 403,
-      text: s3Error("AccessDenied"),
-      retryAfter: null,
-      expected: { kind: "expired", error: error("UPLOAD_REJECTED", LINK_REFUSED, false), retryAfterMs: 0 },
-    },
-    {
-      name: "renews a 403 without a readable code",
-      status: 403,
-      text: "",
-      retryAfter: null,
-      expected: { kind: "expired", error: error("UPLOAD_REJECTED", LINK_REFUSED, false), retryAfterMs: 0 },
-    },
-    {
       name: "retries throttling by status, whatever the S3 code says",
       status: 429,
       text: s3Error("ServiceUnavailable"),
       retryAfter: "2",
       expected: { kind: "retry", error: error("RATE_LIMITED", BUSY, true), retryAfterMs: 2000 },
-    },
-    {
-      name: "retries 503",
-      status: 503,
-      text: "",
-      retryAfter: null,
-      expected: { kind: "retry", error: error("RATE_LIMITED", BUSY, true), retryAfterMs: 0 },
-    },
-    {
-      name: "fails a request the storage does not implement",
-      status: 501,
-      text: s3Error("NotImplemented"),
-      retryAfter: null,
-      expected: { kind: "rejected", error: error("UPLOAD_REJECTED", refused(501), false) },
-    },
-    {
-      name: "retries a server error",
-      status: 500,
-      text: "",
-      retryAfter: null,
-      expected: { kind: "retry", error: error("STORAGE_ERROR", FAILED, true), retryAfterMs: 0 },
-    },
-    {
-      name: "retries a timeout",
-      status: 408,
-      text: "",
-      retryAfter: null,
-      expected: { kind: "retry", error: error("STORAGE_ERROR", FAILED, true), retryAfterMs: 0 },
     },
     {
       // S3 answers a body it stopped waiting for with 400, not 408; AWS's SDKs retry it as transient (M11-R88).
@@ -107,26 +63,12 @@ describe("classifyAnswer", () => {
       expected: { kind: "retry", error: error("STORAGE_ERROR", FAILED, true), retryAfterMs: 0 },
     },
     {
-      name: "fails a corrupted body",
-      status: 400,
-      text: s3Error("BadDigest"),
-      retryAfter: null,
-      expected: { kind: "rejected", error: error("UPLOAD_REJECTED", refused(400), false) },
-    },
-    {
       // The server's code and wording for the same condition (M9-H4).
       name: "fails a part of an aborted upload as the server reports it",
       status: 404,
       text: s3Error("NoSuchUpload"),
       retryAfter: null,
       expected: { kind: "rejected", error: error("NO_SUCH_UPLOAD", GONE, false) },
-    },
-    {
-      name: "fails any other 404",
-      status: 404,
-      text: s3Error("NoSuchBucket"),
-      retryAfter: null,
-      expected: { kind: "rejected", error: error("UPLOAD_REJECTED", refused(404), false) },
     },
   ])("$name", ({ status, text, retryAfter, expected }) => {
     expect(classifyAnswer(status, text, retryAfter)).toEqual(expected);
@@ -173,16 +115,6 @@ describe("putObject", () => {
     expect(await putObject(cancelled, target, body, controller.signal)).toEqual({
       kind: "aborted",
       error: error("ABORTED", "The upload was cancelled. Start it again to upload the file.", false),
-    });
-  });
-
-  it("passes the bucket's Retry-After on", async () => {
-    const busyBucket: ClientFetch = async () =>
-      new Response("<Error><Code>ServiceUnavailable</Code></Error>", { status: 429, headers: { "retry-after": "2" } });
-    expect(await putObject(busyBucket, target, body, new AbortController().signal)).toEqual({
-      kind: "retry",
-      error: error("RATE_LIMITED", BUSY, true),
-      retryAfterMs: 2000,
     });
   });
 

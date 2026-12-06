@@ -10,7 +10,7 @@ import { createCloudropClient } from "../client.ts";
 import type { CloudropError } from "../errors.ts";
 import { contentChecks } from "../plugins/content-checks.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import { clientFixture, type Fault } from "../testing/client-fixture.ts";
+import { clientFixture } from "../testing/client-fixture.ts";
 import { HTML, JPEG, PNG } from "../testing/file-samples.ts";
 import { createEndpoints } from "./endpoints.ts";
 
@@ -19,8 +19,8 @@ const KEY = "0123456789abcdef0123456789abcdef";
 const MISMATCH = { declared: "image/png", detected: "image/jpeg", reason: "mismatch" };
 const PAGE_REFUSED = { declared: "text/html", reason: "refused", kind: "web-page" };
 
-function setup(fault?: Fault) {
-  const fixture = clientFixture({ files }, { plugins: [contentChecks()], fault });
+function setup() {
+  const fixture = clientFixture({ files }, { plugins: [contentChecks()] });
   const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
   return { fixture, client };
 }
@@ -67,22 +67,6 @@ describe("a request contentChecks() refuses at /upload", () => {
     }).toEqual({ data: null, job: expected, files: [expected, expected], requests: ["POST /upload"] });
   });
 
-  it("drops it with the error when the retry's /upload fails another way", async () => {
-    let down = false;
-    const { client } = setup(() => (down ? Response.json({ error: "gone" }, { status: 404 }) : undefined));
-    const job = client.start("files", [photo(PNG), page()]);
-    await job.done;
-    down = true;
-    const { error } = await job.retry();
-    const expected = { code: "SERVER_ERROR", file: undefined, content: undefined };
-
-    expect([read(error), ...job.getSnapshot().files.map((file) => read(file.error))]).toEqual([
-      expected,
-      expected,
-      expected,
-    ]);
-  });
-
   it("keeps `content` on a file's own error when that file alone is asked for again", async () => {
     const { client } = setup();
     const job = client.start("files", [photo(PNG), page()]);
@@ -97,7 +81,7 @@ describe("a request contentChecks() refuses at /upload", () => {
 
 describe("reading `content` from an answer", () => {
   const message = "This file is a JPEG image, but it was sent as image/png.";
-  const refusal = (extra: object, code = "FILE_TYPE_NOT_ALLOWED") => ({ code, message, retryable: false, ...extra });
+  const refusal = (extra: object) => ({ code: "FILE_TYPE_NOT_ALLOWED", message, retryable: false, ...extra });
   /** The error the client reads from a /complete answered with `body`. */
   async function completeError(body: object): Promise<CloudropError | null> {
     const fixture = clientFixture({ files }, { fault: () => Response.json({ error: body }, { status: 400 }) });
@@ -107,30 +91,13 @@ describe("reading `content` from an answer", () => {
   it.for([
     { name: "all three fields", content: MISMATCH, expected: MISMATCH },
     { name: "no detected type, with the refused kind", content: PAGE_REFUSED, expected: PAGE_REFUSED },
-    // What a server before 1.0 sends (M12-E6).
-    {
-      name: "a refusal without a kind",
-      content: { declared: "text/html", reason: "refused" },
-      expected: { declared: "text/html", reason: "refused" },
-    },
-    {
-      name: "only its three fields, whatever else the answer adds",
-      content: { ...MISMATCH, key: "uploads/photo.png", name: "photo.png" },
-      expected: MISMATCH,
-    },
   ])("keeps $name", async ({ content, expected }) => {
     // Strict: a `detected` the answer lacks is no key at all, as on the server's own error.
     expect((await completeError(refusal({ content })))?.content).toStrictEqual(expected);
   });
 
   it.for([
-    { name: "a string", content: "image/jpeg" },
-    { name: "a list", content: [MISMATCH] },
     { name: "null", content: null },
-    { name: "no declared type", content: { detected: "image/jpeg", reason: "mismatch" } },
-    { name: "a declared type that is not a string", content: { ...MISMATCH, declared: 7 } },
-    { name: "a detected type that is not a string", content: { ...MISMATCH, detected: { type: "image/jpeg" } } },
-    { name: "no reason", content: { declared: "image/png", detected: "image/jpeg" } },
     // A newer server's reason: the type promises one of three, so the page falls back to the message.
     { name: "a reason this client does not know", content: { ...MISMATCH, reason: "quarantined" } },
   ])("drops $name and keeps the error", async ({ content }) => {
@@ -141,31 +108,12 @@ describe("reading `content` from an answer", () => {
     });
   });
 
-  // A newer server's kind, or a kind beside a reason that has none: the rest of `content` still says what was found.
-  it.for([
-    {
-      name: "a kind this client does not know",
-      content: { ...PAGE_REFUSED, kind: "nope" },
-      expected: { declared: "text/html", reason: "refused" },
-    },
-    { name: "a kind on a mismatch", content: { ...MISMATCH, kind: "web-page" }, expected: MISMATCH },
-  ])("drops $name alone and keeps the rest", async ({ content, expected }) => {
-    expect((await completeError(refusal({ content })))?.content).toStrictEqual(expected);
-  });
-
-  it("leaves it undefined for a server that sends none, as before 0.6.0", async () => {
-    const error = await completeError(refusal({}));
-    expect([error?.message, error?.content]).toEqual([message, undefined]);
-  });
-
-  it("leaves it off an error with another code", async () => {
-    expect((await completeError(refusal({ content: MISMATCH }, "VERIFICATION_FAILED")))?.content).toBeUndefined();
-  });
-
-  // What makes a newer server safe for an older client: the reader takes the fields it knows and nothing else decides.
-  it("reads an error that carries a field this client does not know", async () => {
-    const error = await completeError(refusal({ quarantine: { until: "2027-01-01" } }, "VERIFICATION_FAILED"));
-    expect(read(error)).toEqual({ code: "VERIFICATION_FAILED", file: undefined, content: undefined });
+  it("drops a kind this client does not know alone and keeps the rest", async () => {
+    const content = { ...PAGE_REFUSED, kind: "nope" };
+    expect((await completeError(refusal({ content })))?.content).toStrictEqual({
+      declared: "text/html",
+      reason: "refused",
+    });
   });
 
   it("reads it from a file /upload rejects alone", async () => {

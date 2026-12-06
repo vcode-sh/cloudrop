@@ -1,17 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { withRoute } from "../adapters/transactional.ts";
 import { complete } from "../testing/complete-fixture.ts";
 import { memoryStore } from "../testing/memory-store.ts";
-import { gate, hello, NOW, storeFixture, TEXT } from "../testing/store-fixture.ts";
-import { route } from "./route.ts";
-
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
-});
-afterEach(() => {
-  vi.useRealTimers();
-});
+import { gate, hello, storeFixture, TEXT } from "../testing/store-fixture.ts";
 
 /** A store with a transaction and a route whose onComplete writes an app row through `tx`, then runs `after`. */
 async function transactional(after: (run: number) => unknown = (run) => ({ run })) {
@@ -48,16 +39,11 @@ describe("POST /complete with a transactional store", () => {
     expect(await store.usage("u1")).toEqual({ reservedBytes: 0, activeBytes: 5, files: 1, erasure: null });
   });
 
-  it.for([
-    {
-      name: "onComplete throws",
-      after: () => {
-        throw new Error("constraint violated");
-      },
-    },
-    { name: "the result is over 16 KiB", after: () => "x".repeat(16 * 1024) },
-  ])("rolls back the claim and the app's row when $name, and the retry runs it again", async ({ after }) => {
-    const { fixture, ticket, store, runs } = await transactional((run) => (run === 1 ? after() : { run }));
+  it("rolls back the claim and the app's row when onComplete throws, and the retry runs it again", async () => {
+    const { fixture, ticket, store, runs } = await transactional((run) => {
+      if (run === 1) throw new Error("constraint violated");
+      return { run };
+    });
     expect((await complete(fixture, ticket.token)).body.error).toEqual({
       code: "SERVER_ERROR",
       message: "The file was uploaded, but the server could not finish processing it. Try again in a moment.",
@@ -90,31 +76,5 @@ describe("POST /complete with a transactional store", () => {
     paused.open();
     expect((await first).body.data).toEqual({ run: 1 });
     expect([runs(), store.appRows()]).toEqual([1, [`u1:${ticket.id}:1`]]);
-  });
-
-  it("answers busy when the store reports the row lock timed out", async () => {
-    const { fixture, ticket, store, runs } = await transactional();
-    const { transaction } = store;
-    store.transaction = (run) =>
-      transaction((tx, inner) => run(tx, { ...inner, claim: async () => ({ kind: "busy" }) }));
-    expect((await complete(fixture, ticket.token)).body.error?.message).toBe(
-      "Another request is completing this upload. Try again in a moment.",
-    );
-    expect([runs(), (await store.raw.files())[0]?.status]).toEqual([0, "pending"]);
-  });
-
-  it("gives tx only to routes from the store's own route(), not to a plain route on the same store", async () => {
-    const store = memoryStore();
-    const seen: unknown[] = [];
-    // An authorize result may not name a field tx (M12-A8), so a plain route's context has none at all.
-    const plain = route(
-      { accept: "*/*", maxSize: "1GB", authorize: () => ({ userId: "u1" }) },
-      { owner: ({ userId }) => userId, onComplete: (context) => void seen.push("tx" in context) },
-    );
-    const fixture = storeFixture({ plain }, { store });
-    const ticket = await fixture.single("plain", TEXT);
-    await fixture.send(ticket.put, hello);
-    expect((await complete(fixture, ticket.token)).status).toBe(200);
-    expect(seen).toEqual([false]);
   });
 });

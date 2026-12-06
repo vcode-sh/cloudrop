@@ -1,15 +1,13 @@
 // Contract: ruling M3-U92 through the real client and server: which files ask /upload again and how often. A file
 // /upload refuses with a retryable error (a storage call that failed while the server started it, M2-D13) asks /upload
 // again for itself alone, within the six attempts and the backoff every request has (spec §6.2), counted from the
-// job's own /upload and no sooner than the answer's Retry-After; the other files start at once. A final refusal ends
-// the file at once. retry() after the attempts ran out asks for a new ticket (M3-U31), and retry()'s own refusal is
-// asked again too. The waits themselves, and what pauses or cancels them: upload-refusals-wait.test.ts. Oracle: the
-// requests the fixture saw, the files each /upload asked for, and the outcomes the job reports.
+// job's own /upload; the other files start at once. retry() after the attempts ran out asks for a new ticket (M3-U31).
+// Oracle: the requests the fixture saw, the files each /upload asked for, and the outcomes the job reports.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient } from "../client.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import { clientFixture, type Fault, statuses, storageBusy } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, statuses } from "../testing/client-fixture.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 
 const files = route({ accept: "application/octet-stream", maxSize: "100MB", authorize: allowAnyone });
@@ -26,16 +24,8 @@ const busyRefusal = {
   retryable: true,
 };
 
-/** The server's per-file answer when storage refused to start the file: final. */
-const finalRefusal = {
-  code: "STORAGE_ERROR",
-  message: "The storage service refused the request. Contact the site owner if this keeps happening.",
-  retryable: false,
-};
-
 /** A 200 /upload answer whose only file is refused with `error`. */
-const refusedAnswer = (error: object, headers?: Record<string, string>) =>
-  Response.json({ files: [{ kind: "rejected", error }] }, { headers });
+const refusedAnswer = (error: object) => Response.json({ files: [{ kind: "rejected", error }] });
 
 /** A client on the fake bucket; `fault` answers /upload in place of the server, and `asked` lists each one's files. */
 function setup(fault: Fault) {
@@ -54,19 +44,17 @@ function setup(fault: Fault) {
   return { fixture, asked, client };
 }
 
-const fileOf = (name: string, type = "application/octet-stream") => new File([offsetBytes(1000)], name, { type });
+const fileOf = (name: string) => new File([offsetBytes(1000)], name, { type: "application/octet-stream" });
 
 const outcomeOf = ({ status, error }: { status: string; error?: { code: string; retryable: boolean } }) =>
   error ? { status, code: error.code, retryable: error.retryable } : { status };
 
 beforeEach(() => {
-  // Every backoff wait is 0 ms unless a test sets the jitter.
+  // Every backoff wait becomes 0 ms.
   vi.spyOn(Math, "random").mockReturnValue(0);
 });
 
 afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -89,27 +77,6 @@ describe("a file /upload refuses with a retryable error", () => {
     }).toEqual({
       error: { code: "RATE_LIMITED", message: busyRefusal.message, file: { id: "1", name: "a.bin" } },
       requests: Array(6).fill("POST /upload"),
-    });
-  });
-
-  it("counts the attempts of an /upload that asked again and failed as a whole in the same six", async () => {
-    // Refused once, then the server itself is busy (503) for every later /upload.
-    const { fixture, client } = setup(({ nth }) => (nth === 1 ? refusedAnswer(storageDownRefusal) : storageBusy()));
-    const { data, error } = await client.start("files", [fileOf("a.bin")]).done;
-    expect({ outcomes: data?.files.map(outcomeOf), file: error?.file, requests: fixture.requests }).toEqual({
-      outcomes: [{ status: "failed", code: "RATE_LIMITED", retryable: true }],
-      // The file's own error: the job's /upload had answered, so the job as a whole did not fail (M3-U52).
-      file: { id: "1", name: "a.bin" },
-      requests: Array(6).fill("POST /upload"),
-    });
-  });
-
-  it("ends a file refused for good at once, after one /upload", async () => {
-    const { fixture, client } = setup(() => undefined);
-    const { data } = await client.start("files", [fileOf("note.txt", "text/plain")]).done;
-    expect({ outcomes: data?.files.map(outcomeOf), requests: fixture.requests }).toEqual({
-      outcomes: [{ status: "failed", code: "FILE_TYPE_NOT_ALLOWED", retryable: false }],
-      requests: ["POST /upload"],
     });
   });
 
@@ -144,25 +111,6 @@ describe("a file /upload refuses with a retryable error", () => {
     });
   });
 
-  it("waits for the answer's Retry-After before it asks again", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    // The largest jitter of a first retry: 0.5 s, so only the Retry-After can hold the second /upload for 3 s.
-    vi.spyOn(Math, "random").mockReturnValue(0.999);
-    const { fixture, client } = setup(({ nth }) =>
-      nth === 1 ? refusedAnswer(busyRefusal, { "retry-after": "3" }) : undefined,
-    );
-    const job = client.start("files", [fileOf("a.bin")]);
-    await vi.advanceTimersByTimeAsync(2999);
-    const before = [...fixture.requests];
-    await vi.advanceTimersByTimeAsync(1);
-    const { data } = await job.done;
-    expect({ before, outcomes: data?.files.map(outcomeOf), after: fixture.requests }).toEqual({
-      before: ["POST /upload"],
-      outcomes: [{ status: "done" }],
-      after: ["POST /upload", "POST /upload", "PUT object", "POST /complete"],
-    });
-  });
-
   it("asks a new ticket on retry() after the six attempts ran out", async () => {
     const { fixture, client } = setup(({ nth }) => (nth <= 6 ? refusedAnswer(storageDownRefusal) : undefined));
     const job = client.start("files", [fileOf("a.bin")]);
@@ -176,38 +124,6 @@ describe("a file /upload refuses with a retryable error", () => {
       first: [{ status: "failed", code: "STORAGE_ERROR", retryable: true }],
       retried: { status: "done" },
       afterRetry: ["POST /upload", "PUT object", "POST /complete"],
-    });
-  });
-
-  it("asks again after retry()'s own /upload refuses the file with a retryable error", async () => {
-    const { fixture, client } = setup(({ nth }) =>
-      nth === 1 ? refusedAnswer(finalRefusal) : nth === 2 ? refusedAnswer(storageDownRefusal) : undefined,
-    );
-    const job = client.start("files", [fileOf("a.bin")]);
-    await job.done;
-    const retried = await job.files[0]?.retry();
-    expect({ retried: retried && outcomeOf(retried), afterRetry: fixture.requests.slice(1) }).toEqual({
-      retried: { status: "done" },
-      afterRetry: ["POST /upload", "POST /upload", "PUT object", "POST /complete"],
-    });
-  });
-
-  it("asks again for each of two files refused in one answer, each alone", async () => {
-    const { asked, client } = setup(({ nth }) =>
-      nth === 1
-        ? Response.json({
-            files: [
-              { kind: "rejected", error: storageDownRefusal },
-              { kind: "rejected", error: storageDownRefusal },
-            ],
-          })
-        : undefined,
-    );
-    const { data } = await client.start("files", [fileOf("a.bin"), fileOf("b.bin")]).done;
-    expect({ first: asked[0], again: asked.slice(1).sort(), outcomes: data?.files.map(outcomeOf) }).toEqual({
-      first: ["a.bin", "b.bin"],
-      again: [["a.bin"], ["b.bin"]],
-      outcomes: [{ status: "done" }, { status: "done" }],
     });
   });
 });

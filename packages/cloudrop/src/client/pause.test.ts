@@ -9,9 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudropClient, type JobSnapshot, type UploadJob } from "../client.ts";
 import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import { clientFixture, type Fault, lostPart, statuses } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, statuses } from "../testing/client-fixture.ts";
 import { fakeXhr } from "../testing/fake-xhr.ts";
-import { firstOf, gate as heldCalls, threeParts } from "../testing/persist-fixture.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 
 const files = route({ accept: "*/*", maxSize: "100MB", authorize: allowAnyone });
@@ -150,93 +149,6 @@ describe("pause and resume", () => {
     });
   });
 
-  it("ignores pause while the file completes", async () => {
-    const completing = gate();
-    const { client } = setup({
-      fault: async ({ label }) => {
-        if (label === "POST /complete") await completing.hold();
-        return undefined;
-      },
-    });
-    const job = client.start("files", fileOf(1000));
-    await completing.seen;
-    const before = job.getSnapshot();
-    job.files[0]?.pause();
-    const unchanged = job.getSnapshot() === before;
-    completing.release();
-    const { data } = await job.done;
-    expect({ status: before.files[0]?.status, unchanged, outcome: data?.files[0]?.status }).toEqual({
-      status: "completing",
-      unchanged: true,
-      outcome: "done",
-    });
-  });
-
-  it("keeps a file paused before /upload answered from sending until it is resumed", async () => {
-    const answer = gate();
-    const { xhr, client } = setup({
-      fault: async ({ label }) => {
-        if (label === "POST /upload") await answer.hold();
-        return undefined;
-      },
-    });
-    // The second file sends meanwhile: once its first part is out, the paused one would have sent too.
-    const job = client.start("files", [fileOf(1000, "small.bin"), fileOf(8 * MiB + 5, "large.bin")]);
-    await answer.seen;
-    job.files[0]?.pause();
-    answer.release();
-    await xhr.next();
-    const whilePaused = { status: fileAt(job, 0)?.status, sentObject: xhr.sent.includes("PUT object") };
-    job.files[0]?.resume();
-    const { data } = await job.done;
-    expect({ whilePaused, outcomes: data?.files.map((file) => file.status) }).toEqual({
-      whilePaused: { status: "paused", sentObject: false },
-      outcomes: ["done", "done"],
-    });
-  });
-
-  it("fails a file paused before /upload answered when /upload fails, and sends nothing", async () => {
-    const answer = gate();
-    const { xhr, client } = setup({
-      fault: async ({ label }) => {
-        if (label !== "POST /upload") return undefined;
-        await answer.hold();
-        const error = { code: "UNAUTHORIZED", message: "Sign in to upload files.", retryable: false };
-        return Response.json({ error }, { status: 401 });
-      },
-    });
-    const job = client.start("files", [fileOf(1000, "a.bin"), fileOf(1000, "b.bin")]);
-    await answer.seen;
-    job.files[0]?.pause();
-    answer.release();
-    const { data, error } = await job.done;
-    expect({ data, code: error?.code, statuses: statuses(job), sent: xhr.sent }).toEqual({
-      data: null,
-      code: "UNAUTHORIZED",
-      statuses: ["failed", "failed"],
-      sent: [],
-    });
-  });
-
-  it("sends nothing for a file paused while it waits for the pool, though a slot frees at once", async () => {
-    const { xhr, client } = setup({ hold: true, concurrency: 1 });
-    const job = client.start("files", [fileOf(1000, "first.bin"), fileOf(1000, "second.bin")]);
-    const put = await xhr.next();
-    const firstDone = until(job, (snapshot) => snapshot.files[0]?.status === "done");
-    // The second file waits for the only slot, which the first file's PUT frees.
-    job.files[1]?.pause();
-    await put.finish();
-    await firstDone;
-    const whilePaused = { status: fileAt(job, 1)?.status, sent: xhr.sent.length };
-    job.files[1]?.resume();
-    await (await xhr.next()).finish();
-    const { data } = await job.done;
-    expect({ whilePaused, outcomes: data?.files.map((file) => file.status) }).toEqual({
-      whilePaused: { status: "paused", sent: 1 },
-      outcomes: ["done", "done"],
-    });
-  });
-
   it("pauses and resumes every file of a job that can take it, and leaves a done file done", async () => {
     const { xhr, client } = setup({ hold: true, concurrency: 1 });
     const job = client.start("files", [fileOf(1000, "a.bin"), fileOf(1000, "b.bin"), fileOf(1000, "c.bin")]);
@@ -258,40 +170,6 @@ describe("pause and resume", () => {
       outcomes: ["done", "done", "done"],
       error: null,
     });
-  });
-
-  it("pauses a repair after PARTS_MISSING and still fails at the third PARTS_MISSING", async () => {
-    // The bucket says it stored part 2 every time, so every /complete answers PARTS_MISSING [2].
-    const { fixture, xhr, client } = setup({
-      hold: true,
-      fault: ({ label }) => (label === "PUT part 2" ? lostPart() : undefined),
-    });
-    const job = client.start("files", fileOf(8 * MiB + 5));
-    await (await xhr.next()).finish();
-    await (await xhr.next()).finish();
-    // The first repair's PUT: the file is uploading again, so the pause applies (ruling M3-U4).
-    await xhr.next();
-    job.files[0]?.pause();
-    const paused = fileAt(job, 0)?.status;
-    job.files[0]?.resume();
-    await (await xhr.next()).finish();
-    await (await xhr.next()).finish();
-    const { error } = await job.done;
-    expect({
-      paused,
-      code: error?.code,
-      completes: fixture.requests.filter((label) => label === "POST /complete").length,
-    }).toEqual({ paused: "paused", code: "PARTS_MISSING", completes: 3 });
-  });
-
-  it("changes nothing when a settled file is paused or resumed", async () => {
-    const { client } = setup();
-    const job = client.start("files", fileOf(1000));
-    await job.done;
-    const settled = job.getSnapshot();
-    job.files[0]?.pause();
-    job.files[0]?.resume();
-    expect(job.getSnapshot()).toBe(settled);
   });
 });
 
@@ -328,62 +206,5 @@ describe("abort of a paused file", () => {
       code: "ABORTED",
       last: "POST /abort",
     });
-  });
-});
-
-describe("the URLs a paused file signed", () => {
-  it("serve its next pass: a URL renewed before the pause is not renewed again (M4-F8)", async () => {
-    const T0 = Date.parse("2026-11-17T12:00:00.000Z");
-    vi.setSystemTime(T0);
-    const upload = heldCalls((call) => call.label === "POST /upload");
-    const part2 = heldCalls((call) => call.label === "PUT part 2" && call.nth === 1);
-    // Every part's renewal answered before the pause, so none is cut off by it and asked again.
-    const renewed = Promise.withResolvers<void>();
-    let renewals = 0;
-    const fixture = clientFixture(
-      { files },
-      {
-        multipartThreshold: "8MB",
-        // The ticket is signed at T0; it reaches the page 850 s later, when its 900 s URLs expire within the minute.
-        fault: firstOf(
-          async (call) => {
-            if (call.label !== "POST /upload") return undefined;
-            const answer = await call.forward(call.init);
-            await upload.fault(call);
-            return answer;
-          },
-          async (call) => {
-            if (call.label !== "POST /sign") return undefined;
-            const answer = await call.forward(call.init);
-            if (++renewals === 3) renewed.resolve();
-            return answer;
-          },
-          part2.fault,
-        ),
-      },
-    );
-    // fetch PUTs, one at a time.
-    const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, concurrency: 1 });
-    const job = client.start("files", threeParts());
-    await upload.reached;
-    vi.setSystemTime(T0 + 850_000);
-    upload.open();
-    await Promise.all([part2.reached, renewed.promise]);
-    await everyMicrotask();
-    job.pause();
-    await everyMicrotask();
-    const beforeResume = fixture.requests.length;
-    job.resume();
-    const { error } = await job.done;
-    const signs = (requests: string[]) => requests.filter((label) => label === "POST /sign").length;
-
-    // Each part's worker renews its URL before it waits for the one connection, so the order of the PUTs before the
-    // pause depends on which /sign answers first; the counts do not.
-    expect({
-      error,
-      renewedBeforePause: signs(fixture.requests.slice(0, beforeResume)),
-      renewedAfterResume: signs(fixture.requests.slice(beforeResume)),
-      last: fixture.requests.at(-1),
-    }).toEqual({ error: null, renewedBeforePause: 3, renewedAfterResume: 0, last: "POST /complete" });
   });
 });

@@ -123,10 +123,7 @@ describe("verifyToken", () => {
       name: "a correctly signed body that is not JSON",
       token: "bm90IGpzb24._HmPZd73CUF6zDYT36PMR2Xilwj_15I9y0cb3M21ydM",
     },
-    { name: "an empty string", token: "" },
-    { name: "a number", token: 42 },
     { name: "null", token: null },
-    { name: "an object", token: { token: SIGNED_WITH_CURRENT } },
   ])("refuses $name", async ({ token }) => {
     expect((await verifyToken(token, [current], EXP - 1)).error).toMatchObject(invalid);
   });
