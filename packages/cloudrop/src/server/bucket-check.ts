@@ -136,6 +136,15 @@ function settingCheck<T>(
   return fail(read.error);
 }
 
+/** CORS check alone, for a later browser origin seen in development without re-reading lifecycle (M13-P1). */
+export async function checkBucketCors(
+  config: Pick<ServerConfig, "storage">,
+  origins: readonly string[],
+): Promise<Result<BucketCheck>> {
+  const isR2 = config.storage.rules === R2_RULES;
+  return settingCheck(await config.storage.getBucketCors(), "CORS rules", isR2, (rules) => corsCheck(rules, origins));
+}
+
 /** `origins` must be exact origins: the caller checks them, since they are echoed in the report. */
 export async function checkBucket(
   config: Pick<ServerConfig, "storage" | "routes" | "store">,

@@ -274,8 +274,9 @@ later.
   runs it once in the background and logs each problem.
 - **Why:** a missing CORS or abort-incomplete lifecycle rule is the most common setup failure.
 - **If wrong:** the success path with an admin read token is unmeasured; it follows S3's documented codes.
-- **Status:** amended by M2-X22 and M2-X40 (an unexplained 404 is a non-retryable storage error) and by M3-H12 (a
-  `501` read is `unknown` too).
+- **Status:** amended by M2-X22 and M2-X40 (an unexplained 404 is a non-retryable storage error), by M3-H12 (a
+  `501` read is `unknown` too) and by M13-P1 (in development, CORS is checked once per allowed request `Origin`,
+  never for the server's internal URL on cross-origin or proxied requests).
 - **Visible in:** spec §9 and §12, `src/server/bucket-check.ts`, `src/storage/s3/bucket-settings.ts`.
 
 ### M2-D26: Node types for `cloudrop/node`

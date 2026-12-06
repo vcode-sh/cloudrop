@@ -5,6 +5,10 @@ import { serverFixture } from "../testing/server-fixture.ts";
 import { allowAnyone, route } from "./route.ts";
 
 const files = route({ accept: "*/*", maxSize: "1MB", authorize: allowAnyone });
+const uploadRule = (expose: string, origin = "https://app.example.com") =>
+  `<CORSRule><AllowedOrigin>${origin}</AllowedOrigin><AllowedMethod>PUT</AllowedMethod><AllowedHeader>content-type</AllowedHeader><AllowedHeader>content-disposition</AllowedHeader><AllowedHeader>if-none-match</AllowedHeader><AllowedHeader>x-amz-meta-*</AllowedHeader>${expose}</CORSRule>`;
+const abortRule =
+  "<Rule><ID>abort</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><AbortIncompleteMultipartUpload><DaysAfterInitiation>7</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>";
 
 /** A server whose storage is the fake with some methods replaced. */
 function withStorage(changes: Partial<StorageDriver>) {
@@ -12,11 +16,6 @@ function withStorage(changes: Partial<StorageDriver>) {
 }
 
 describe("api.checkBucket", () => {
-  const uploadRule = (expose: string) =>
-    `<CORSRule><AllowedOrigin>https://app.example.com</AllowedOrigin><AllowedMethod>PUT</AllowedMethod><AllowedHeader>content-type</AllowedHeader><AllowedHeader>content-disposition</AllowedHeader><AllowedHeader>if-none-match</AllowedHeader><AllowedHeader>x-amz-meta-*</AllowedHeader>${expose}</CORSRule>`;
-  const abortRule =
-    "<Rule><ID>abort</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><AbortIncompleteMultipartUpload><DaysAfterInitiation>7</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>";
-
   it("reports a bucket that is ready for browser uploads", async () => {
     const fixture = serverFixture(
       { files },
@@ -162,6 +161,65 @@ describe("development start-up warnings", () => {
         "cloudrop: No enabled lifecycle rule aborts incomplete multipart uploads across the bucket, so abandoned uploads keep their parts stored. Add one (R2 creates a 7-day rule by default).",
       ]),
     );
+  });
+
+  it("does not warn for the server's internal URL or unused trustedOrigins when a browser uploads cross-origin", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const fixture = serverFixture(
+      { files },
+      {
+        trustedOrigins: ["https://web.example.com", "myapp://app"],
+        // Lifecycle is left out so its warning proves the check finished: cors runs before lifecycle in report.data.
+        bucketConfig: {
+          cors: `<CORSConfiguration>${uploadRule("<ExposeHeader>Retry-After</ExposeHeader>", "https://web.example.com")}</CORSConfiguration>`,
+        },
+      },
+    );
+    await fixture.cloudrop.handler(
+      new Request("http://api.example.com/api/cloudrop/upload", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://web.example.com" },
+        body: JSON.stringify({ route: "files", files: [{ name: "a.txt", size: 1, type: "text/plain" }] }),
+      }),
+    );
+    await vi.waitFor(() => expect(fixture.logger.warnings.length).toBeGreaterThan(0));
+    expect(fixture.logger.warnings).toEqual([
+      "cloudrop: No enabled lifecycle rule aborts incomplete multipart uploads across the bucket, so abandoned uploads keep their parts stored. Add one (R2 creates a 7-day rule by default).",
+    ]);
+  });
+
+  it("checks CORS once per allowed browser origin without repeating lifecycle warnings", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const fixture = serverFixture(
+      { files },
+      {
+        trustedOrigins: ["https://web.example.com", "https://admin.example.com"],
+        bucketConfig: {
+          cors: `<CORSConfiguration>${uploadRule("<ExposeHeader>Retry-After</ExposeHeader>", "https://web.example.com")}</CORSConfiguration>`,
+        },
+      },
+    );
+    const corsReads = vi.spyOn(fixture.storage, "getBucketCors");
+    const lifecycleReads = vi.spyOn(fixture.storage, "getBucketLifecycle");
+    const send = (origin?: string) =>
+      fixture.cloudrop.handler(
+        new Request("http://api.example.com/api/cloudrop/upload", {
+          method: "POST",
+          headers: origin ? { "content-type": "application/json", origin } : { "content-type": "application/json" },
+          body: JSON.stringify({ route: "files", files: [{ name: "a.txt", size: 1, type: "text/plain" }] }),
+        }),
+      );
+    // An originless (native/server) first request checks lifecycle, not the API URL's CORS.
+    await send();
+    await send("https://web.example.com");
+    await send("https://admin.example.com");
+    await send("https://admin.example.com");
+    await vi.waitFor(() => expect(fixture.logger.warnings).toHaveLength(2));
+    expect([corsReads.mock.calls.length, lifecycleReads.mock.calls.length]).toEqual([3, 1]);
+    expect(fixture.logger.warnings).toEqual([
+      "cloudrop: No enabled lifecycle rule aborts incomplete multipart uploads across the bucket, so abandoned uploads keep their parts stored. Add one (R2 creates a 7-day rule by default).",
+      "cloudrop: The bucket's CORS rules do not let https://admin.example.com upload: a browser there blocks every upload. Add a rule that allows PUT from there with the headers content-type, content-disposition, if-none-match, x-amz-meta-cloudrop-id, and expose Retry-After in it.",
+    ]);
   });
 
   it("does not check the bucket outside development", async () => {

@@ -220,6 +220,6 @@ That rule is the first one that allows `PUT` from your origin, which may not be 
 
 ## A dev server's first request logs bucket warnings
 
-In development (`NODE_ENV=development`), the handler checks the bucket once and logs a warning for each missing setting:
-the CORS rule for its own origin and `trustedOrigins`, the lifecycle rule, and private routes on a public bucket. Fix
-what it names in [Bucket setup](bucket-setup.md).
+In development (`NODE_ENV=development`), the handler checks lifecycle and public access once on the first request, and
+checks the bucket's CORS rule once for each allowed `Origin` a request arrives with, logging a warning for each missing
+setting. Fix what it names in [Bucket setup](bucket-setup.md).

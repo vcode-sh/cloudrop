@@ -937,5 +937,6 @@ or the storage cannot report it (Wrangler's local R2 answers `501 NotImplemented
 origin was given; `lifecycle` does not depend on origins. With an R2
 admin read token, R2's answers have not been measured yet. Any other storage failure fails the call.
 
-In development (`NODE_ENV=development`, exactly), the handler's first request runs this check once in the background
-and logs a warning for each problem. More on what it can and cannot see: [Bucket setup](bucket-setup.md#what-checkbucket-can-tell-you).
+In development (`NODE_ENV=development`, exactly), the handler checks lifecycle and public access once on the first
+request and checks CORS once for each allowed `Origin` a request arrives with, logging a warning for each problem. More
+on what it can and cannot see: [Bucket setup](bucket-setup.md#what-checkbucket-can-tell-you).

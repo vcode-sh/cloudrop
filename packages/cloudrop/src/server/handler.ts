@@ -5,7 +5,7 @@ import { fromEnv } from "../env.ts";
 import { CloudropError, type Result } from "../errors.ts";
 import type { Endpoint } from "../protocol/types.ts";
 import { handleAbort } from "./abort.ts";
-import { checkBucket } from "./bucket-check.ts";
+import { type BucketCheck, type BucketReport, checkBucket, checkBucketCors } from "./bucket-check.ts";
 import { handleComplete } from "./complete.ts";
 import type { EndpointInput, ServerConfig } from "./config.ts";
 import {
@@ -132,16 +132,55 @@ async function answer(request: Request, config: ServerConfig, report: Reporters)
   }
 }
 
-/** In development only, once per handler: report bucket settings that would break browser uploads (spec §4). */
-async function warnAboutBucket(config: ServerConfig, pageOrigin: string): Promise<void> {
-  const report = await checkBucket(config, [...new Set([pageOrigin, ...config.trustedOrigins])]);
-  if (report.error) {
-    config.logger.warn(`cloudrop: could not check the bucket settings: ${report.error.message}`);
+/** In development only: logs bucket problems from either a full report or a per-origin CORS check (M13-P1). */
+function logBucketProblems(logger: Logger, result: Result<BucketCheck | BucketReport>): void {
+  if (result.error) {
+    logger.warn(`cloudrop: could not check the bucket settings: ${result.error.message}`);
     return;
   }
-  for (const check of Object.values(report.data)) {
-    if (check.status === "problem") config.logger.warn(`cloudrop: ${check.message}`);
+  const checks = "status" in result.data ? [result.data] : Object.values(result.data);
+  for (const check of checks) {
+    if (check.status === "problem") logger.warn(`cloudrop: ${check.message}`);
   }
+}
+
+/** Allowed browser origin on this request, or null for an untrusted or originless (native/server) request. */
+function allowedOriginOf(request: Request, config: ServerConfig): string | null {
+  const origin = request.headers.get("origin");
+  if (origin === null) return null;
+  return origin === new URL(request.url).origin || config.trustedOrigins.has(origin) ? origin : null;
+}
+
+/**
+ * In development only: checks lifecycle and public access once on the first request, and CORS once per allowed
+ * request origin (up to MAX_HINTED_ORIGINS). Never checks the server's internal URL when pages arrive from another
+ * origin or through a TLS-terminating proxy, and never checks configured origins that no browser has uploaded from.
+ */
+function developmentBucketCheck(config: ServerConfig): (request: Request) => void {
+  let bucketChecked = false;
+  const checkedOrigins = new Set<string>();
+  const run = (work: Promise<Result<BucketCheck | BucketReport>>) => {
+    work
+      .then((result) => logBucketProblems(config.logger, result))
+      .catch((error: unknown) => {
+        config.logger.error("cloudrop: the development bucket check failed.", error);
+      });
+  };
+  return (request) => {
+    if (fromEnv("NODE_ENV") !== "development") return;
+    const origin = allowedOriginOf(request, config);
+    const freshOrigin =
+      origin !== null && !checkedOrigins.has(origin) && checkedOrigins.size < MAX_HINTED_ORIGINS ? origin : null;
+    if (!bucketChecked) {
+      bucketChecked = true;
+      if (freshOrigin !== null) checkedOrigins.add(freshOrigin);
+      run(checkBucket(config, freshOrigin !== null ? [freshOrigin] : []));
+      return;
+    }
+    if (freshOrigin === null) return;
+    checkedOrigins.add(freshOrigin);
+    run(checkBucketCors(config, [freshOrigin]));
+  };
 }
 
 /** Enough for the few origins an operator needs to see, too few for a flood of cross-site requests to matter. */
@@ -181,18 +220,10 @@ function notReadyReport(logger: Logger): (error: CloudropError) => void {
 export function createHandler(given: ServerConfig): (request: Request) => Promise<Response> {
   const config = { ...given, logger: contained(given.logger) };
   const report: Reporters = { origin: originHint(config.logger), notReady: notReadyReport(config.logger) };
-  let bucketChecked = false;
+  const checkDevBucket = developmentBucketCheck(config);
   return async (request) => {
     try {
-      if (!bucketChecked && fromEnv("NODE_ENV") === "development") {
-        // A same-origin page uploads from the server's own origin, which needs the bucket's CORS rule too. The URL's
-        // origin, unlike the Origin header, is always an exact origin, and a cross-origin page must be trusted anyway.
-        const pageOrigin = new URL(request.url).origin;
-        bucketChecked = true;
-        warnAboutBucket(config, pageOrigin).catch((error: unknown) => {
-          config.logger.error("cloudrop: the development bucket check failed.", error);
-        });
-      }
+      checkDevBucket(request);
       return await answer(request, config, report);
     } catch (error) {
       // The endpoints catch their own failures: what lands here is an input that is not a Request.

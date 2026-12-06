@@ -275,8 +275,8 @@ What it does not check:
 
 Any other storage failure fails the call with an error instead of a report.
 
-In development (`NODE_ENV=development`, exactly), the handler's first request runs `checkBucket` once in the background
-for its own origin and `trustedOrigins`, and logs a warning for each problem.
+In development (`NODE_ENV=development`, exactly), the handler checks lifecycle and public access once on the first
+request and checks CORS once for each allowed `Origin` a request arrives with, logging a warning for each problem.
 
 ## Local development
 

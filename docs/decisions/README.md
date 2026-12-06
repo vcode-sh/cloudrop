@@ -45,6 +45,7 @@ uses one of these prefixes instead.
 | `M12-Q<n>` | 1.0.0: the columns of the tables that semver covers. | [m12-tables.md](m12-tables.md) |
 | `M12-P<n>` | 1.0.0: the release policy, the Node and TypeScript floors, the size ceilings, the reference and the freeze guard. | [m12-policy.md](m12-policy.md) |
 | `M12-R<n>` | 1.0.0: the review of every area before release. | [m12-review.md](m12-review.md) |
+| `M13-P<n>` | Patch releases after 1.0.0, from what applications built on the published package reported. | [m13-patches.md](m13-patches.md) |
 
 What the M2 reviews found and what changed: [reviews-m2.md](reviews-m2.md).
 
