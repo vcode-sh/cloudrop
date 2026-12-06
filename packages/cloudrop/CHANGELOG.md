@@ -7,6 +7,18 @@ the stability guide (`docs/stability.md` in the package); before 1.0, a minor ve
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-06
+
+### Fixed
+
+- **Development bucket CORS warnings no longer fire for the server's internal URL or unused `trustedOrigins`.** In
+  `NODE_ENV=development`, the handler now checks lifecycle and public access once on the first request and checks the
+  bucket's CORS rule once for each allowed `Origin` a request actually arrives with (same-origin or in `trustedOrigins`,
+  up to 16 origins), instead of checking `[new URL(request.url).origin, ...trustedOrigins]` unconditionally on the
+  first request. Separate API servers, deployments behind a TLS-terminating reverse proxy or tunnel, and servers that
+  also list non-browser origins in `trustedOrigins` no longer get false CORS warnings during web development
+  (`M13-P1`). `api.checkBucket()` and `cloudrop doctor` are unchanged.
+
 ## 1.0.0 - 2026-11-22
 
 **Upgrading to 1.0.**
