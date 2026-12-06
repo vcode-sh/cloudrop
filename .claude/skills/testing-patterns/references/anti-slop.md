@@ -60,6 +60,35 @@ inside does not. A branch on the backend belongs in a declared capability and `c
 **Missing discriminating case.** A guard rejecting `size === 0` passes "empty" and "normal" tests even if it regresses
 to `size < 2`. A one-byte row tells them apart.
 
+**A13 Type-redundant runtime matrix.** TypeScript (`bun run typecheck`) and API Extractor (`bun run api:check`) already
+enforce public signatures and types.
+
+```ts
+// before: testing what TypeScript already forbids
+it.each([null, 123, [], true])("rejects %p", (bad) => {
+  expect(() => createClient(bad as never)).toThrow();
+});
+// after: delete; test only genuine runtime boundaries (untrusted HTTP/JSON payloads, env vars, storage responses)
+```
+
+**A14 Self-testing a test double.** `fake-r2`, `chaos-proxy` and `memory-store` exist to test production code; they are
+already exercised by the storage/store contract suites and every server/client test. Do not maintain separate unit suites
+for internal test infrastructure.
+
+**A15 Timer choreography & permanent fuzzers.** Prefer injected `now` over `vi.useFakeTimers()` stepping loops. When a
+fuzzer uncovers a real bug, shrink it to a fast literal regression test and delete the fuzzer rather than running it on
+every commit.
+
+**A16 Prose pinning.** Assert the machine contract (`code`, `retryable`, HTTP status, stored state, secret redaction),
+not exact multi-sentence error or CLI advice prose.
+
+```ts
+// before: breaks on every wording improvement
+expect(error.message).toBe("This file is too large (12 MB). The maximum for this route is 5 MB.");
+// after: tests the contract
+expect(error).toMatchObject({ code: "FILE_TOO_LARGE", retryable: false });
+```
+
 ## Fault probe
 
 Use it when it is not obvious that a test can go red.
