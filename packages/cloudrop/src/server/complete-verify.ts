@@ -48,8 +48,8 @@ async function readObject(
   config: ServerConfig,
   token: UploadTokenPayload,
 ): Promise<Result<{ info: ObjectInfo; bytes?: Uint8Array } | null>> {
-  const { storage, plugins } = config;
-  const wanted = Math.min(token.size, Math.max(0, ...plugins.map((plugin) => plugin.server?.firstBytes ?? 0)));
+  const { storage, maxFirstBytes } = config;
+  const wanted = Math.min(token.size, maxFirstBytes);
   if (wanted > 0 && storage.peek) return storage.peek(token.key, wanted - 1);
   const head = await storage.head(token.key);
   return head.error ? head : ok(head.data && { info: head.data });

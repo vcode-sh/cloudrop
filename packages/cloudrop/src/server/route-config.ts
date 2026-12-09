@@ -5,22 +5,11 @@ import type { StorageDriver } from "../storage/driver.ts";
 import { formatBytes } from "../storage/validate.ts";
 import { isAcceptEntry } from "./accept-entry.ts";
 import type { RouteConfig } from "./config.ts";
-import type { Route, RouteDefinition } from "./route.ts";
+import { ROUTE_CALLBACKS, type Route, type RouteDefinition } from "./route.ts";
 import { parseSize } from "./size.ts";
 
 const MAX_FILES_LIMIT = 100;
 const DEFAULT_MAX_FILES = 10;
-const CALLBACKS = [
-  "prefix",
-  "key",
-  "admit",
-  "owner",
-  "onComplete",
-  "onCompleteBatch",
-  "afterComplete",
-  "afterCompleteBatch",
-  "onDelete",
-] as const;
 
 /** Seconds: 5 minutes to 7 days, the longest a storage signs a URL for; 24 hours by default, as in 1.0. */
 const TOKEN_TTL = { min: 300, max: 604_800, default: 86_400 };
@@ -67,7 +56,7 @@ function checkCallbacks(where: string, definition: RouteDefinition): void {
       throw configError(`${where}: ${schema} must be a Standard Schema, such as a zod, valibot or arktype schema.`);
     }
   }
-  for (const option of CALLBACKS) {
+  for (const option of ROUTE_CALLBACKS) {
     if (definition[option] !== undefined && !isFunction(definition[option])) {
       throw configError(`${where}: ${option} must be a function.`);
     }

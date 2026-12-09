@@ -1,9 +1,10 @@
 // The readers of createCloudrop's own options, one per option: each throws INVALID_CONFIG naming the option and the fix.
 
 import { configError } from "../errors.ts";
-import { BODY_BYTES_LIMIT, MAX_BODY_BYTES } from "../protocol/types.ts";
+import { BODY_BYTES_LIMIT, type Endpoint, LARGE_BODY_BYTES, MAX_BODY_BYTES } from "../protocol/types.ts";
 import type { StorageDriver } from "../storage/driver.ts";
 import { r2 } from "../storage/presets.ts";
+import type { RouteConfig } from "./config.ts";
 import type { OnEvent } from "./events.ts";
 import { readOrigins } from "./origins.ts";
 import type { CloudropPlugin, Logger } from "./plugins.ts";
@@ -134,4 +135,23 @@ export function readOnEvent(given: unknown): OnEvent | undefined {
     throw configError("onEvent must be a function that takes an event, such as (event) => metrics.record(event).");
   }
   return given as OnEvent | undefined;
+}
+
+/**
+ * Each endpoint's cap in bytes (spec §7.3, M14-F4). `/complete-batch` reads 256 KiB; `/upload` reads 64 KiB plus room
+ * for the largest route with `fileMetadata` up to 256 KiB. `maxBodyBytes` replaces both.
+ */
+export function bodyLimits(
+  maxBodyBytes: number | undefined,
+  routes: readonly RouteConfig[],
+): Readonly<Record<Endpoint, number>> {
+  const perFile = routes.map((route) => (route.definition.fileMetadata ? route.maxFiles * route.fileMetadataBytes : 0));
+  const upload = Math.min(LARGE_BODY_BYTES, MAX_BODY_BYTES + Math.max(0, ...perFile));
+  return {
+    upload: maxBodyBytes ?? upload,
+    "complete-batch": maxBodyBytes ?? LARGE_BODY_BYTES,
+    sign: MAX_BODY_BYTES,
+    complete: MAX_BODY_BYTES,
+    abort: MAX_BODY_BYTES,
+  };
 }

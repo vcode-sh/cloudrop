@@ -119,6 +119,41 @@ function toResult({ answer }: Completed): CompleteBatchItemResult {
   return { kind: "failed", error: errorBody(hasKnownCode(answer.error) ? answer.error : serverError()) };
 }
 
+/** Maps each requested token to its outcome, deduplicating repeated tokens and reporting each file once. */
+function reportBatchOutcomes(
+  config: ServerConfig,
+  startedAt: number,
+  name: string,
+  reads: readonly Read[],
+  byId: Map<string, Completed>,
+): Completed[] {
+  const reported = new Set<Completed>();
+  let completedCount = 0;
+  let replayedCount = 0;
+  let failedCount = 0;
+  const outcomes = reads.map(({ token, error }) => {
+    const existing = token ? byId.get(token.id) : undefined;
+    const outcome = existing ?? failedAt("token", error ?? serverError());
+    if (token && !existing) byId.set(token.id, outcome);
+    if (reported.has(outcome)) return outcome;
+    reportCompletion(config, startedAt, token, outcome);
+    reported.add(outcome);
+    if (outcome.answer.error) failedCount++;
+    else if (outcome.replayed) replayedCount++;
+    else completedCount++;
+    return outcome;
+  });
+  emit(config, {
+    type: "batch_complete.finished",
+    route: name,
+    completedCount,
+    replayedCount,
+    failedCount,
+    durationMs: Date.now() - startedAt,
+  });
+  return outcomes;
+}
+
 export async function handleCompleteBatch(input: EndpointInput): Promise<Result<CompleteBatchResponse>> {
   const startedAt = Date.now();
   const { request, body, config } = input;
@@ -134,24 +169,8 @@ export async function handleCompleteBatch(input: EndpointInput): Promise<Result<
   } else if (route) {
     completed = await completeStateless(config, { route, request }, files);
   }
-  const byId = new Map(files.map(({ token }, index) => [token.id, completed[index]]));
-  // One event per file, and per token that is none; a token sent twice is answered twice and reported once.
-  const reported = new Set<Completed>();
-  const outcomes = reads.map(({ token, error }) => {
-    const outcome = (token && byId.get(token.id)) ?? failedAt("token", error ?? serverError());
-    if (!reported.has(outcome)) reportCompletion(config, startedAt, token, outcome);
-    reported.add(outcome);
-    return outcome;
-  });
-  const count = (is: (outcome: Completed) => boolean) => [...reported].filter(is).length;
-  emit(config, {
-    type: "batch_complete.finished",
-    route: name,
-    completedCount: count(({ answer, replayed }) => !(answer.error || replayed)),
-    replayedCount: count(({ answer, replayed }) => !answer.error && replayed),
-    failedCount: count(({ answer }) => answer.error !== null),
-    durationMs: Date.now() - startedAt,
-  });
+  const byId = new Map<string, Completed>(files.map(({ token }, index) => [token.id, completed[index] as Completed]));
+  const outcomes = reportBatchOutcomes(config, startedAt, name, reads, byId);
   // The longest wait of its files, as /upload answers its 200: the client waits it out before it retries any of them.
   const wait = Math.max(0, ...outcomes.map(({ answer }) => (answer.error ? retryAfterOf(answer.error) : 0)));
   return ok(waitAtLeast({ results: outcomes.map(toResult) }, wait));

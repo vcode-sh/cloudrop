@@ -19,6 +19,7 @@ export type Answer = Result<CompleteResponse>;
 
 /** The longest result a row keeps (M5 spec §3): an id or a few fields, not a record. */
 const MAX_RESULT_JSON_BYTES = 16 * 1024;
+const encoder = new TextEncoder();
 
 /** One stored file's completion under way: the file, its row's calls and owner, and what afterVerify reported. */
 export interface Completion extends CompletingFile {
@@ -68,7 +69,7 @@ export function storedResult(
   { data, json }: Extract<Ran, { kind: "done" }>,
 ): { data: unknown; json: string | null } | null {
   if (data === undefined || data === null || json === undefined) return { data: null, json: null };
-  if (new TextEncoder().encode(json).length > MAX_RESULT_JSON_BYTES) {
+  if (encoder.encode(json).length > MAX_RESULT_JSON_BYTES) {
     logger.error(
       `cloudrop: onComplete for route "${route.name}" returned more than 16 KiB of JSON. Return ids, not records.`,
     );
@@ -143,6 +144,7 @@ export async function inTransaction(
   };
   try {
     await transaction(async (tx, store) => {
+      rolledBack = false;
       const claimed = await store.claim(token.id, claim, new Date(), config.completionLeaseMs);
       if (claimed.kind !== "claimed") {
         attempt = { answer: claimAnswer(claimed, file), recorded: false };

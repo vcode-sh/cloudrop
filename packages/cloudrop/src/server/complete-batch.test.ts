@@ -150,4 +150,19 @@ describe("POST /complete-batch: the request as a whole", () => {
     const answer = await completeBatch(fixture, [stored.token, old.token]);
     expect([answer.status, answer.error?.code]).toEqual([400, "INVALID_INPUT"]);
   });
+
+  it("reports a duplicate verified-but-failed token once in onEvent", async () => {
+    const events: { type: string; failedCount?: number }[] = [];
+    const oldServer = serverFixture({ gone: route(policy) });
+    const ticket = await oldServer.single("gone", TEXT);
+    const fixture = serverFixture({ files }, { onEvent: (event) => void events.push(event) });
+    const answer = await completeBatch(fixture, [ticket.token, ticket.token]);
+
+    expect(answer.results?.map((item) => (item.kind === "failed" ? item.error.code : "ok"))).toEqual([
+      "UNKNOWN_ROUTE",
+      "UNKNOWN_ROUTE",
+    ]);
+    expect(events.filter((event) => event.type === "upload.complete_failed")).toHaveLength(1);
+    expect(events.find((event) => event.type === "batch_complete.finished")?.failedCount).toBe(1);
+  });
 });

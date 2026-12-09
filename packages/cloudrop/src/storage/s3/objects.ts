@@ -51,13 +51,20 @@ function readObjectInfo(key: string, headers: Headers, sizeHeader: string | null
   });
 }
 
-/** A ranged answer as `peek` reports it. "bytes 0-4095/8192": the number after the slash is the whole size (spike Q13). */
+const RANGE_FROM_START = /^bytes 0-(\d+)\/(\d+)$/;
+
+/** A ranged answer as `peek` reports it. "bytes 0-4095/8192": must start at 0, end < total, and carry end + 1 bytes (spike Q13). */
 function readPeeked(
   key: string,
   answer: { headers: Headers; body: Uint8Array },
 ): Result<{ info: ObjectInfo; bytes: Uint8Array }> {
-  const total = /\/(\d+)$/.exec(answer.headers.get("content-range") ?? "")?.[1] ?? null;
-  const info = readObjectInfo(key, answer.headers, total);
+  const match = RANGE_FROM_START.exec(answer.headers.get("content-range") ?? "");
+  const end = match ? wholeNumber(match[1]) : undefined;
+  const total = match ? wholeNumber(match[2]) : undefined;
+  if (end === undefined || total === undefined || end >= total || answer.body.length !== end + 1) {
+    return fail(incompleteResponse("valid content range"));
+  }
+  const info = readObjectInfo(key, answer.headers, String(total));
   return info.error ? info : ok({ info: info.data, bytes: answer.body });
 }
 

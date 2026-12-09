@@ -25,7 +25,10 @@ async function pendingRow(config: EndpointConfig, token: UploadTokenPayload): Pr
   if (!store || !paths || !token.stored) return ok(null);
   const read = await paths.calls.fileCalls(store, config.logger, token).get();
   if (read.error) return read;
-  return read.data?.status === "pending" ? ok(read.data) : fail(paths.calls.cancelled());
+  const row = read.data;
+  if (row?.status !== "pending") return fail(paths.calls.cancelled());
+  if (row.confirmRetryUntil && row.confirmRetryUntil.getTime() < Date.now()) return fail(uploadExpired());
+  return ok(row);
 }
 
 /** The upload the parts belong to: the token's, or for a deferred token the one its row holds (M14-S12). */

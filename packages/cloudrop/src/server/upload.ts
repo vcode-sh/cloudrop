@@ -2,23 +2,108 @@
 // signed before authorize has passed and the policy has accepted the file.
 
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
-import type { FileTicket, UploadResponse } from "../protocol/types.ts";
+import { planUpload } from "../plan.ts";
+import { type FileTicket, PARTS_PER_SIGN, type UploadResponse } from "../protocol/types.ts";
 import { retryAfterOf, waitAtLeast } from "../retry-after.ts";
-import type { EndpointInput } from "./config.ts";
+import type { EndpointConfig, EndpointInput, RouteConfig, ServerConfig } from "./config.ts";
 import { errorBody } from "./error-body.ts";
 import { emit } from "./events.ts";
-import { abortContexts } from "./plugin-hooks.ts";
+import { serverError, storageFailure } from "./http.ts";
+import { abortContexts, uploadsEnded } from "./plugin-hooks.ts";
 import type { PluginFile } from "./plugins.ts";
-import { nowSeconds } from "./presign.ts";
+import { nowSeconds, objectOptions, presignParts, presignSingle } from "./presign.ts";
 import { validateFileMetadata, validateMetadata } from "./schema.ts";
+import { type MultipartToken, signToken, type UploadTokenPayload } from "./token.ts";
 import { admitFiles, readAuth } from "./upload-admission.ts";
 import { accountChanged, prepareFile, readRequest } from "./upload-request.ts";
-import { releaseUnstarted, startFileSafely } from "./upload-start.ts";
+
+type TokenBase = Omit<UploadTokenPayload, "uploadId" | "partSize" | "deferred">;
 
 const isFile = (file: PluginFile | CloudropError): file is PluginFile => !(file instanceof CloudropError);
 /** A refused file's ticket. It keeps the wait a refusal such as `rateLimited()` asks for, which the 200 answers. */
 const rejected = (error: CloudropError): FileTicket =>
   waitAtLeast({ kind: "rejected", error: errorBody(error) }, retryAfterOf(error));
+
+/** One file's ticket: create the multipart upload if needed, sign the first URLs and the token. */
+async function startFile(config: EndpointConfig, route: RouteConfig, base: TokenBase): Promise<FileTicket> {
+  const { storage, logger } = config;
+  const { signing } = config.tokenKeys;
+  const ticket = { id: base.id, key: base.key, expiresAt: new Date(base.exp * 1000).toISOString() };
+  const storageRejected = (error: CloudropError): FileTicket => rejected(storageFailure(error, logger));
+  const plan = planUpload(base.size, storage.rules, { multipartThreshold: config.multipartThreshold });
+  if (plan.kind === "single") {
+    const [put, token] = await Promise.all([presignSingle(storage, base, route), signToken(base, signing)]);
+    return put.error ? storageRejected(put.error) : { kind: "single", ...ticket, token, put: put.data };
+  }
+  const { partSize, partCount } = plan;
+  if (route.deferMultipart) {
+    // No upload in the storage yet: the first /sign creates it and records it on the file's row (M14-S12).
+    const token = await signToken({ ...base, partSize, deferred: true }, signing);
+    return { kind: "multipart-deferred", ...ticket, token, partSize, partCount };
+  }
+  const created = await storage.createMultipart(base.key, objectOptions(base));
+  if (created.error) return storageRejected(created.error);
+  const token: MultipartToken = { ...base, uploadId: created.data.uploadId, partSize };
+  const first = Array.from({ length: Math.min(PARTS_PER_SIGN, partCount) }, (_, index) => index + 1);
+  const abort = () => storage.abortMultipart(token.key, token.uploadId);
+  // A row that cannot record the upload could never abort it later: abort it now and start nothing.
+  const { store, paths } = config;
+  const unattached = store && paths && token.stored ? await paths.upload.attachUpload(config, store, token) : null;
+  if (unattached) {
+    await abort();
+    return { kind: "rejected", error: errorBody(unattached) };
+  }
+  const [parts, signed] = await Promise.all([
+    presignParts(storage, token, first, route),
+    signToken(token, signing),
+  ]).catch(
+    // A custom driver's presignPart may throw: the upload created above must not stay open in the bucket.
+    async (error: unknown) => {
+      await abort();
+      throw error;
+    },
+  );
+  if (parts.error) {
+    await abort();
+    return storageRejected(parts.error);
+  }
+  return { kind: "multipart", ...ticket, token: signed, partSize, partCount, parts: parts.data };
+}
+
+/** A custom StorageDriver may throw: that file is rejected and released like a storage failure, and the others go on. */
+async function startFileSafely(config: EndpointConfig, route: RouteConfig, base: TokenBase): Promise<FileTicket> {
+  try {
+    return await startFile(config, route, base);
+  } catch (error) {
+    config.logger.error(`cloudrop: could not start the upload of file ${base.id} on route "${base.route}".`, error);
+    return { kind: "rejected", error: errorBody(serverError()) };
+  }
+}
+
+/**
+ * Releases what was reserved for admitted files that were not started. Policy refusals (quota exceeded, account
+ * erasing) report "rejected"; storage or store failures report "failed", and reserved rows that failed to start end as
+ * failed, best effort.
+ */
+async function releaseUnstarted(
+  config: ServerConfig,
+  shared: { route: string; metadata: unknown; auth: unknown },
+  unstarted: readonly PluginFile[],
+  refusals: ReadonlyMap<string, CloudropError>,
+): Promise<void> {
+  const isPolicyRefusal = (file: PluginFile) => {
+    const code = refusals.get(file.id)?.code;
+    return code === "QUOTA_EXCEEDED" || code === "FORBIDDEN";
+  };
+  const policyRefused = unstarted.filter(isPolicyRefusal);
+  const failed = unstarted.filter((file) => !isPolicyRefusal(file));
+  await config.paths?.upload.endUnstarted(
+    config,
+    failed.filter(({ id }) => !refusals.has(id)),
+  );
+  await uploadsEnded(config, abortContexts(shared, policyRefused, "rejected"));
+  await uploadsEnded(config, abortContexts(shared, failed, "failed"));
+}
 
 export async function handleUpload({ request, body, config }: EndpointInput): Promise<Result<UploadResponse>> {
   const startedAt = Date.now();
@@ -32,9 +117,8 @@ export async function handleUpload({ request, body, config }: EndpointInput): Pr
   if (answered.error) return answered;
   const { auth, ownerJson } = answered.data;
   const owner: unknown = JSON.parse(ownerJson);
-  // Plugin hooks see the same snapshot as onComplete, never the live object (M12-T5), in a copy of their own: a hook
-  // that writes to it must not change what the token signs.
-  const pluginAuth: unknown = JSON.parse(ownerJson);
+  // Plugin hooks see the same snapshot as onComplete, never the live object (M12-T5), in a copy of their own.
+  const pluginAuth: unknown = config.plugins.length > 0 ? JSON.parse(ownerJson) : owner;
   const signedMetadata: unknown = metadataJson === undefined ? undefined : JSON.parse(metadataJson);
   // Each file's own metadata is judged alone: a file that fails its schema is refused, and the others go on (M14-S1).
   const own = await Promise.all(files.map((file) => validateFileMetadata(route, file.metadata)));
@@ -97,9 +181,8 @@ export async function handleUpload({ request, body, config }: EndpointInput): Pr
   const unstarted = admitted.filter((file) => byId.get(file.id)?.kind === "rejected");
   await releaseUnstarted(config, shared, unstarted, unreserved);
   // The plugins a refused file had passed were told when it was refused; onEvent hears of it here (M14-S8).
-  const refusedFiles = accepted.filter((file) => turnedAway.has(file.id));
-  for (const { route: name, file, reason } of abortContexts(shared, refusedFiles, "rejected")) {
-    emit(config, { type: "upload.aborted", route: name, fileId: file.id, reason });
+  for (const fileId of turnedAway.keys()) {
+    emit(config, { type: "upload.aborted", route: route.name, fileId, reason: "rejected" });
   }
   const rejectedCount = tickets.filter((ticket) => ticket.kind === "rejected").length;
   emit(config, {

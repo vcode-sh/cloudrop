@@ -33,6 +33,7 @@ export const MAX_METADATA_JSON_BYTES: number = 2048;
  * and JSON.stringify recurse, so depth alone, in a body far under the size cap, could overflow the stack (M11-R42).
  */
 const MAX_METADATA_DEPTH = 32;
+const encoder = new TextEncoder();
 
 const invalidMetadata = (message: string): CloudropError => new CloudropError("INVALID_METADATA", message);
 
@@ -105,7 +106,7 @@ export async function validateMetadata(
       "The metadata schema returned a value with no JSON form, such as a function. Return plain data from the schema.",
     );
   }
-  if (json !== undefined && new TextEncoder().encode(json).length > maxBytes) {
+  if (json !== undefined && encoder.encode(json).length > maxBytes) {
     return fail(
       invalidMetadata(
         `${subject} is larger than ${formatBytes(maxBytes)}. Send less, and keep large values in your database.`,

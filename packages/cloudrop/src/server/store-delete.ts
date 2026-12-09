@@ -114,6 +114,7 @@ async function deleteInTransaction(
   };
   try {
     await transaction(async (tx, scoped) => {
+      rolledBack = false;
       const row = await scoped.get(id);
       if (row?.status !== "completed") {
         answer = asRead(row);

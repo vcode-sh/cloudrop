@@ -5,8 +5,8 @@
 import { CloudropError, fail, type Result } from "../errors.ts";
 import type { Endpoint } from "../protocol/types.ts";
 import type { StorageDriver } from "../storage/driver.ts";
-import { bodyLimits } from "./body-limit.ts";
 import {
+  bodyLimits,
   readBasePath,
   readLogger,
   readMaxBodyBytes,
@@ -114,6 +114,8 @@ export interface ServerConfig extends StoreConfig {
   trustedOrigins: ReadonlySet<string>;
   multipartThreshold: number | undefined;
   plugins: readonly CloudropPlugin[];
+  /** Largest `firstBytes` requested by any plugin, or 0 when none asks for initial bytes. */
+  maxFirstBytes: number;
   logger: Logger;
   /** How many bytes of a request body each endpoint reads. */
   bodyLimits: Readonly<Record<Endpoint, number>>;
@@ -192,6 +194,7 @@ export function readConfig<TRoutes extends Record<string, Route>>(given: Cloudro
     trustedOrigins,
     multipartThreshold,
     plugins,
+    maxFirstBytes: Math.max(0, ...plugins.map((plugin) => plugin.server?.firstBytes ?? 0)),
     logger,
     bodyLimits: bodyLimits(maxBodyBytes, [...routes.values()]),
     verifyConcurrency,

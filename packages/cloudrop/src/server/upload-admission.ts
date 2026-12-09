@@ -9,6 +9,8 @@ import type { AbortContext, Logger, PluginFile } from "./plugins.ts";
 import { isRefusal, refusalError, uploadRefusal } from "./refusal.ts";
 import { MAX_METADATA_JSON_BYTES } from "./schema.ts";
 
+const encoder = new TextEncoder();
+
 /**
  * What `authorize` answered: a refusal, or the caller with the one JSON snapshot of it the token carries, measured and
  * signed as the same text, because a toJSON may answer differently each time it runs. Anything else is the route's bug,
@@ -41,7 +43,7 @@ export function readAuth(
       `Route "${routeName}": authorize returned an object whose toJSON does not give a JSON object. Return plain data or unauthorized().`,
     );
   }
-  if (new TextEncoder().encode(ownerJson).length > MAX_METADATA_JSON_BYTES) {
+  if (encoder.encode(ownerJson).length > MAX_METADATA_JSON_BYTES) {
     throw new TypeError(`Route "${routeName}": authorize returned more than 2 KiB of JSON. Return ids, not records.`);
   }
   return ok({ auth, ownerJson });

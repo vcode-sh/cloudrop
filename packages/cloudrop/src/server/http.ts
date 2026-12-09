@@ -4,6 +4,7 @@
 import { type ClientErrorCode, CloudropError, type CloudropErrorCode, fail, ok, type Result } from "../errors.ts";
 import { invalidInput } from "../input.ts";
 import { retryAfterOf, retryAfterSeconds, waitAtLeast } from "../retry-after.ts";
+import { formatBytes } from "../storage/validate.ts";
 import { errorBody } from "./error-body.ts";
 import { noted } from "./events.ts";
 import type { Logger } from "./plugins.ts";
@@ -188,9 +189,9 @@ export function isJsonRequest(request: Request): boolean {
   return /^application\/json\s*(;|$)/i.test(request.headers.get("content-type") ?? "");
 }
 
-/** `limit` is the endpoint's own cap (body-limit.ts): the message and the details name it (M14-F4). */
+/** `limit` is the endpoint's own cap (config-readers.ts): the message and the details name it (M14-F4). */
 const bodyTooLarge = (limit: number): CloudropError =>
-  new CloudropError("BODY_TOO_LARGE", `The request is larger than ${limit / 1024} KiB. Send fewer files at once.`, {
+  new CloudropError("BODY_TOO_LARGE", `The request is larger than ${formatBytes(limit)}. Send fewer files at once.`, {
     details: { limit, unit: "bytes" },
   });
 

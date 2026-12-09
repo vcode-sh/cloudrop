@@ -130,4 +130,18 @@ describe("createS3Driver", () => {
       message,
     });
   });
+
+  it("refuses a peek response whose Content-Range does not start at 0 or whose body is truncated", async () => {
+    const base = { etag: '"e"', "last-modified": signedAt.toUTCString() };
+    const shifted = stubbed(
+      async () =>
+        new Response(new Uint8Array(11), { status: 206, headers: { ...base, "content-range": "bytes 10-20/50" } }),
+    );
+    const truncated = stubbed(
+      async () =>
+        new Response(new Uint8Array(4), { status: 206, headers: { ...base, "content-range": "bytes 0-9/50" } }),
+    );
+    expect((await driverWith(shifted).peek?.("a.txt", 10))?.error?.code).toBe("STORAGE_ERROR");
+    expect((await driverWith(truncated).peek?.("a.txt", 9))?.error?.code).toBe("STORAGE_ERROR");
+  });
 });

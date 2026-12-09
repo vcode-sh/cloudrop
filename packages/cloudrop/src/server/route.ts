@@ -109,7 +109,7 @@ export interface Route<
   };
 }
 
-const CALLBACKS = [
+export const ROUTE_CALLBACKS = [
   "prefix",
   "key",
   "admit",
@@ -138,10 +138,10 @@ const POLICY = [
 
 /** JavaScript callers get no type error for an option in the wrong argument, and there it would do nothing. */
 function checkPlacement(policy: object, callbacks: object): void {
-  const callback = CALLBACKS.find((name) => Object.hasOwn(policy, name));
+  const callback = ROUTE_CALLBACKS.find((name) => Object.hasOwn(policy, name));
   if (callback) {
     throw configError(
-      `route(): ${callback} belongs in the second argument, which holds the callbacks (${CALLBACKS.join(", ")}): route({ accept, maxSize, authorize }, { ${callback} }).`,
+      `route(): ${callback} belongs in the second argument, which holds the callbacks (${ROUTE_CALLBACKS.join(", ")}): route({ accept, maxSize, authorize }, { ${callback} }).`,
     );
   }
   const option = POLICY.find((name) => Object.hasOwn(callbacks, name));

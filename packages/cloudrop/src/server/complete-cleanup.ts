@@ -66,17 +66,17 @@ export async function cleanUpRefusedMany(
   refused: readonly Refused[],
   { rowEnded = false }: { rowEnded?: boolean } = {},
 ): Promise<Result<never>[]> {
-  const keys = refused.filter(({ cleanup }) => cleanup === "delete").map(({ token }) => token.key);
+  const keys = [...new Set(refused.filter(({ cleanup }) => cleanup === "delete").map(({ token }) => token.key))];
   const removed = keys.length > 0 ? await config.storage.deleteMany(keys) : null;
   const unremoved = new Map(
     removed?.error
       ? keys.map((key) => [key, removed.error])
       : removed?.data.failed.map(({ key, error }) => [key, error]),
   );
-  const answers: Result<never>[] = [];
-  for (const one of refused) {
-    const failure = one.cleanup === "delete" ? unremoved.get(one.token.key) : undefined;
-    answers.push(await finish(config, one, failure, rowEnded));
-  }
-  return answers;
+  return Promise.all(
+    refused.map((one) => {
+      const failure = one.cleanup === "delete" ? unremoved.get(one.token.key) : undefined;
+      return finish(config, one, failure, rowEnded);
+    }),
+  );
 }
