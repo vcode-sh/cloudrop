@@ -118,6 +118,40 @@ describe("a record still being made (audit C1: the save holds its place in the q
   });
 });
 
+describe("expired records (spec §3.2: their tokens no longer work)", () => {
+  it("are deleted, of every namespace, by a client's first save, which tells whose kept files go", async () => {
+    // What an earlier page left: saved while it had over a minute to live.
+    const earlier = createRecords(true, () => NOW - 86_400_000);
+    earlier.save(recordOf({ id: "old", namespace: "user-2", expiresAt: "2026-11-16T12:00:59.999Z" }));
+    await afterQueued(earlier);
+    const dropped: unknown[] = [];
+    const records = createRecords(
+      true,
+      () => NOW,
+      (id, namespace) => dropped.push([id, namespace]),
+    );
+    records.save(SAVED);
+    await afterQueued(records);
+
+    expect({ stored: Object.keys(fake.stored()), dropped }).toEqual({ stored: ["u-1"], dropped: [["old", "user-2"]] });
+  });
+
+  it("are never listed, and are deleted by that list(), also when they expired after the client's first save", async () => {
+    let now = NOW;
+    const records = createRecords(true, () => now);
+    records.save(recordOf({ id: "soon", expiresAt: "2026-11-16T13:00:00.000Z" }));
+    records.save(SAVED);
+    // 59 minutes and 1 second later, "soon" has under a minute left.
+    now = NOW + 3_541_000;
+    const listed = await records.list("user-1");
+
+    expect({ listed: listed.data?.map(({ id }) => id), stored: Object.keys(fake.stored()) }).toEqual({
+      listed: ["u-1"],
+      stored: ["u-1"],
+    });
+  });
+});
+
 describe("records of another shape (audit M2: another library version or script of the origin)", () => {
   /** Writes `value` into M3-U70's store as another script on the origin would. */
   const putRaw = (value: unknown) =>

@@ -5,6 +5,7 @@ import { configError } from "../errors.ts";
 import { isPlainObject } from "../input.ts";
 import { MAX_BATCH_TOKENS } from "../protocol/types.ts";
 import { type Account, encodeAccount } from "./account.ts";
+import { isCount } from "./arguments.ts";
 import type { BatchCompleteOptions } from "./confirm.ts";
 import type { ClientFetch, ServerHeaders } from "./endpoints.ts";
 import type { PoolSize } from "./pool.ts";
@@ -21,7 +22,9 @@ export interface PersistOptions {
   includeSingle?: boolean;
   /**
    * Keeps each kept upload's file too, so that `resume(upload)` needs no file from the user: `indexedDbBlobStore()`
-   * from `cloudrop/persistence`, or your own. A source store that fails never fails an upload.
+   * from `cloudrop/persistence`, or your own. A source store that fails never fails an upload. It needs a `namespace`,
+   * or an `account` that is a string: without one the client is refused, since the browser's next user could resume
+   * from files they never picked.
    */
   sources?: FileSourceStore;
 }
@@ -71,7 +74,8 @@ export interface ClientOptions {
   batchComplete?: boolean | BatchCompleteOptions;
   /**
    * Keeps one signed-in user's unfinished uploads apart from another's in the same browser: pass the user's id. At most
-   * 256 characters. Default: `account` when it is a string, otherwise "".
+   * 256 characters. Default: `account` when it is a string, otherwise "", which a client with `persist.sources` is
+   * refused for.
    */
   namespace?: string;
 }
@@ -128,8 +132,6 @@ function readConnection({
   return { basePath, headers, account, fetch, credentials };
 }
 
-const isCount = (value: unknown, most: number): value is number =>
-  Number.isInteger(value) && (value as number) >= 1 && (value as number) <= most;
 const isCountOrAbsent = (value: unknown, most: number) => value === undefined || isCount(value, most);
 
 function readConcurrency(concurrency: unknown): PoolSize {
@@ -164,6 +166,9 @@ function readPersist(persist: unknown): Required<Omit<PersistOptions, "sources">
   );
 }
 
+/** The longest a finished file may wait for its batch. */
+const MAX_FLUSH_DELAY_MS = 60_000;
+
 /** Batched completion's settings with their defaults, or null when it is off. */
 function readBatch(batchComplete: unknown): Required<BatchCompleteOptions> | null {
   if (batchComplete === false) return null;
@@ -171,7 +176,9 @@ function readBatch(batchComplete: unknown): Required<BatchCompleteOptions> | nul
   if (isPlainObject(given)) {
     const { maxBatchSize = 32, flushDelayMs = 1500 } = given;
     const { firstFlushSize = maxBatchSize, firstFlushDelayMs = flushDelayMs } = given;
-    const isDelay = (value: unknown): value is number => Number.isFinite(value) && (value as number) >= 0;
+    // A longer wait serves no page, and past 24.8 days setTimeout would end it at once.
+    const isDelay = (value: unknown): value is number =>
+      Number.isFinite(value) && (value as number) >= 0 && (value as number) <= MAX_FLUSH_DELAY_MS;
     if (
       isCount(maxBatchSize, MAX_BATCH_TOKENS) &&
       isCount(firstFlushSize, MAX_BATCH_TOKENS) &&
@@ -182,7 +189,7 @@ function readBatch(batchComplete: unknown): Required<BatchCompleteOptions> | nul
     }
   }
   throw configError(
-    "batchComplete must be true, false, or { maxBatchSize, flushDelayMs, firstFlushSize, firstFlushDelayMs }: sizes from 1 to 100 and delays in milliseconds, 0 or more.",
+    "batchComplete must be true, false, or { maxBatchSize, flushDelayMs, firstFlushSize, firstFlushDelayMs }: sizes from 1 to 100 and delays from 0 to 60,000 milliseconds.",
   );
 }
 
@@ -207,11 +214,19 @@ export function readOptions(options: ClientOptions | null): Connection & {
   if (typeof namespace !== "string" || namespace.length > 256) {
     throw configError("namespace must be a string of at most 256 characters, such as the signed-in user's id.");
   }
+  const kept = readPersist(persist);
+  // Kept files under the namespace every client shares by default could be resumed by the browser's next user, who
+  // never picked them: a client that keeps files says whose they are (M14-C13).
+  if (kept.enabled && kept.sources && given.namespace === undefined && typeof account !== "string") {
+    throw configError(
+      "persist.sources keeps the files of unfinished uploads in this browser, so the client must say whose they are: pass the signed-in user's id as namespace.",
+    );
+  }
   return {
     ...connection,
     concurrency: readConcurrency(concurrency),
     order,
-    persist: readPersist(persist),
+    persist: kept,
     batchComplete: readBatch(batchComplete),
     namespace,
   };

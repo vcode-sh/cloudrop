@@ -11,7 +11,9 @@
 // - a retry's new ticket replaces it (requeue).
 // A failed file of start() keeps them, for retry(). A failed saved file of upload(), and one of start() at pagehide,
 // keeps its record for a resume after a reload and lets the lock go, sending no /abort (giveUp, M4-F1); so does one of
-// upload() that a /complete may have finished: this page has no handle to send it again (ruling M3-U82).
+// upload() that a /complete may have finished: this page has no handle to send it again (ruling M3-U82). A kept single
+// PUT the bucket already stored is the exception: given up, it gets its /abort, since no lifecycle rule removes a
+// stored object (resumesLater in upload.ts, M14-C14).
 
 import { claim, type UploadContext } from "./context.ts";
 import type { Ticket } from "./endpoints.ts";

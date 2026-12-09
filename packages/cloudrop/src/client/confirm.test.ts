@@ -1,38 +1,25 @@
-// Contract: M14-C8 and M14-C9 through the real client on the real handler's /complete-batch: finished files of one
-// route are confirmed in batches that leave when full, early for a job's first files, or once the job has drained; a
-// file cancelled while it waits leaves its batch; each file gets its own answer, so PARTS_MISSING repairs one file and a
-// wait from Retry-After reaches one file; a failed call is every file's; a server without the endpoint (404) is asked
-// /complete from then on; and no call's body passes the server's cap, by the client's own count or by the limit a 413
-// names.
-// Oracle: the batch sizes those rules give, worked by hand; the token counts and body sizes the fixture read from the
-// requests; the bytes the server's default cap is (262,144).
+// Contract: M14-C8 through the real client on the real handler's /complete-batch: finished files of one route are
+// confirmed in batches that leave when full, early for a job's first files, once a file has waited its delay, or once
+// the job has drained; a file cancelled while it waits leaves its batch, and one whose call left ends with its answer;
+// each file gets its own answer, so PARTS_MISSING repairs one file, a wait from Retry-After reaches one file, and an
+// item this client cannot read fails one file; a failed or unreadable call is every file's, and aborts none.
+// confirm-fallback.test.ts holds what the client does with a call the server cannot take.
+// Oracle: the batch sizes those rules give, worked by hand, and the requests the fixture counted.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ClientOptions, createCloudropClient, type UploadJob } from "../client.ts";
+import { type CloudropClient as Client, type ClientOptions, createCloudropClient, type UploadJob } from "../client.ts";
 import { MiB } from "../rules.ts";
 import { allowAnyone, route } from "../server/route.ts";
-import type { StandardSchema } from "../server/schema.ts";
-import { clientFixture, type Fault, lostPart, serverError, statuses, unfinished } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, lostPart, statuses, unfinished } from "../testing/client-fixture.ts";
 import { firstOf, gate } from "../testing/persist-fixture.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
 
-const any: StandardSchema = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } };
-const notes = route({ accept: "*/*", maxSize: "20MB", maxFiles: 100, metadata: any, authorize: allowAnyone });
-const tagged = route({
-  accept: "*/*",
-  maxSize: 64,
-  maxFiles: 100,
-  metadata: any,
-  fileMetadata: any,
-  maxFileMetadataBytes: 4096,
-  authorize: allowAnyone,
-});
-const pairs = route({ accept: "*/*", maxSize: 16, maxFiles: 2, authorize: allowAnyone });
+const notes = route({ accept: "*/*", maxSize: "20MB", maxFiles: 100, authorize: allowAnyone });
 
 /** Never by itself: a batch leaves these tests only when it is full, early or its job has drained. */
-const NEVER_MS = 600_000;
+const NEVER_MS = 60_000;
 
-function setup(batchComplete: ClientOptions["batchComplete"], fault: Fault = () => undefined, server: object = {}) {
+function setup(batchComplete: ClientOptions["batchComplete"], fault: Fault = () => undefined) {
   const batches: { tokens: string[]; bytes: number; status: number }[] = [];
   const read: Fault = async (call) => {
     if (call.label !== "POST /complete-batch") return undefined;
@@ -41,10 +28,7 @@ function setup(batchComplete: ClientOptions["batchComplete"], fault: Fault = () 
     batches.push({ tokens: JSON.parse(body).tokens, bytes: body.length, status: answer.status });
     return answer;
   };
-  const fixture = clientFixture(
-    { notes, tagged, pairs },
-    { multipartThreshold: "8MB", fault: firstOf(read, fault), ...server },
-  );
+  const fixture = clientFixture({ notes }, { multipartThreshold: "8MB", fault: firstOf(read, fault) });
   const client = createCloudropClient({
     basePath: fixture.basePath,
     fetch: fixture.fetch,
@@ -119,6 +103,79 @@ describe("batched completion", () => {
     }).toEqual({ outcomes: ["aborted", "done", "done"], sent: 2, aborts: 1 });
   });
 
+  it("sends a file that has waited flushDelayMs, though its batch is not full and its job still sends", async () => {
+    const held = putOf(2);
+    const { client, sizes } = setup({ maxBatchSize: 3, flushDelayMs: 10 }, held.fault);
+    const job = client.start("notes", notesOf(2));
+    await until(job, ([first]) => first === "done");
+    const meanwhile = { statuses: statuses(job), batches: sizes() };
+    held.open();
+    await job.done;
+
+    expect({ meanwhile, batches: sizes() }).toEqual({
+      meanwhile: { statuses: ["done", "uploading"], batches: [1] },
+      batches: [1, 1],
+    });
+  });
+
+  it.each([
+    { name: "is cancelled", last: "aborted", end: (job: UploadJob<unknown>) => job.files[2]?.abort() },
+    { name: "fails", last: "failed", end: () => undefined },
+  ])("sends the files that wait once their delay has passed when the job's last file $name", async ({ last, end }) => {
+    // The third file's PUT is held, then refused for good. A file that ends without finishing starts no batch: what
+    // sends the two that wait is their own delay, 10 ms here.
+    const held = putOf(3);
+    const refused: Fault = (call) =>
+      call.label === "PUT object" && (call.init.body as Blob).size === 3
+        ? new Response(null, { status: 400 })
+        : undefined;
+    const { client, batches } = setup({ maxBatchSize: 3, flushDelayMs: 10 }, firstOf(held.fault, refused));
+    const job = client.start("notes", notesOf(3));
+    await until(job, ([first, second]) => first === "completing" && second === "completing");
+    end(job);
+    held.open();
+    const { data } = await job.done;
+
+    expect({
+      outcomes: data?.files.map((file) => file.status),
+      confirmed: batches.flatMap((batch) => batch.tokens).length,
+    }).toEqual({ outcomes: ["done", "done", last], confirmed: 2 });
+  });
+
+  it("lets the answer decide for a file cancelled while its batch call is in flight", async () => {
+    const call = gate(({ label }) => label === "POST /complete-batch");
+    const { client, sizes, count } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, call.fault);
+    const job = client.start("notes", notesOf(2));
+    await call.reached;
+    job.files[0]?.abort();
+    call.open();
+    const { data } = await job.done;
+
+    expect({
+      outcomes: data?.files.map((file) => file.status),
+      batches: sizes(),
+      aborts: count("POST /abort"),
+    }).toEqual({ outcomes: ["done", "done"], batches: [2], aborts: 0 });
+  });
+
+  it.each([
+    { name: "job.abort()", stop: (job: UploadJob<unknown>) => job.abort() },
+    { name: "close()", stop: (_: UploadJob<unknown>, client: Client) => client.close() },
+  ])("ends every file on $name while two wait for their batch: none is sent and each is aborted", async ({ stop }) => {
+    const held = putOf(3);
+    const { client, sizes, count } = setup({ maxBatchSize: 3, flushDelayMs: NEVER_MS }, held.fault);
+    const job = client.start("notes", notesOf(3));
+    await until(job, ([first, second]) => first === "completing" && second === "completing");
+    await stop(job, client);
+    const { data } = await job.done;
+
+    expect({
+      outcomes: data?.files.map((file) => file.status),
+      batches: sizes(),
+      aborts: count("POST /abort"),
+    }).toEqual({ outcomes: ["aborted", "aborted", "aborted"], batches: [], aborts: 3 });
+  });
+
   // About 60 ms: one file of 8 MiB and 5 bytes, the smallest that has a second part.
   it("repairs only the file whose answer in the batch is PARTS_MISSING", async () => {
     const lost: Fault = (call) => (call.label === "PUT part 2" && call.nth === 1 ? lostPart() : undefined);
@@ -174,105 +231,40 @@ describe("batched completion", () => {
     }).toEqual({ first: ["RATE_LIMITED", 30], second: "done" });
   });
 
-  it("asks /complete for the rest of the client's life once /complete-batch answered 404, as a 1.0 server does", async () => {
-    const old: Fault = (call) =>
-      call.label === "POST /complete-batch"
-        ? serverError(404, "NOT_FOUND", "There is no cloudrop endpoint at this path. Check basePath.")
-        : undefined;
-    const { client, count } = setup(true, old);
-    const first = await client.upload("notes", notesOf(2));
-    const second = await client.upload("notes", notesOf(2));
+  it("fails only the file whose item in the batch is of a kind this client does not know", async () => {
+    const newer: Fault = async (call) => {
+      if (call.label !== "POST /complete-batch") return undefined;
+      const { results } = await (await call.forward(call.init)).json();
+      return Response.json({ results: [{ kind: "deferred" }, results[1]] });
+    };
+    const { client, count } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, newer);
+    const { data } = await client.upload("notes", notesOf(2));
+    const [first, second] = data?.files ?? [];
 
     expect({
-      errors: [first.error, second.error],
-      batched: count("POST /complete-batch"),
-      alone: count("POST /complete"),
-    }).toEqual({ errors: [null, null], batched: 1, alone: 4 });
+      first: first?.status === "failed" && first.error.code,
+      second: second?.status,
+      aborts: count("POST /abort"),
+    }).toEqual({ first: "SERVER_ERROR", second: "done", aborts: 0 });
   });
 
-  it("asks /complete for each file of a call the server refused as a whole without a limit, such as two owners' tokens", async () => {
-    const mixed: Fault = (call) =>
-      call.label === "POST /complete-batch"
-        ? serverError(400, "INVALID_INPUT", "These tokens are for different owners. Send one owner's.")
-        : undefined;
-    const { client, count } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, mixed);
-    const { error } = await client.upload("notes", notesOf(2));
-
-    expect({ error, batched: count("POST /complete-batch"), alone: count("POST /complete") }).toEqual({
-      error: null,
-      batched: 1,
-      alone: 2,
-    });
-  });
-
-  it("sends the same files in smaller calls when the route takes fewer tokens than the batch held", async () => {
-    // Two jobs on a route of 2 files per request: one file of each waits while the others are held, so the first
-    // job to drain sends a batch of 3.
-    const held = putOf(2, 4);
-    const { client, batches } = setup({ maxBatchSize: 4, flushDelayMs: NEVER_MS }, held.fault);
-    const jobs = [client.start("pairs", [note(1), note(2)]), client.start("pairs", [note(3), note(4)])];
-    await Promise.all(jobs.map((job) => until(job, ([first]) => first === "completing")));
-    held.open();
-    const results = await Promise.all(jobs.map((job) => job.done));
-    const [first, ...rest] = batches;
+  it("fails every file of a call answered with another number of results and aborts none, so retry() completes them", async () => {
+    const short: Fault = async (call) => {
+      if (call.label !== "POST /complete-batch" || call.nth > 1) return undefined;
+      const { results } = await (await call.forward(call.init)).json();
+      return Response.json({ results: results.slice(1) });
+    };
+    const { client, count } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, short);
+    const job = client.start("notes", notesOf(2));
+    const first = await job.done;
+    const aborts = count("POST /abort");
+    const { error } = await job.retry();
 
     expect({
-      errors: results.map((result) => result.error),
-      first: [first?.status, first?.tokens.length],
-      refusedLater: rest.filter((batch) => batch.status !== 200 || batch.tokens.length > 2).length,
-      tokens: rest.reduce((count, batch) => count + batch.tokens.length, 0),
-    }).toEqual({ errors: [null, null], first: [400, 3], refusedLater: 0, tokens: 4 });
-  });
-});
-
-describe("a batch's body", () => {
-  const big = "m".repeat(3900);
-  /** Tokens of about 9 KiB: the route's metadata and the file's own are signed into each. */
-  const heavy = (count: number) => notesOf(count).map((file) => ({ file, metadata: { big } }));
-  const options = { metadata: { big: "r".repeat(1900) } };
-
-  // About 100 ms: 40 files, whose tokens together pass 256 KiB.
-  it("stays under the server's default cap of 256 KiB: the files go in two calls", async () => {
-    const { client, batches } = setup({ maxBatchSize: 100, flushDelayMs: NEVER_MS });
-    const { error } = await client.upload("tagged", heavy(40), options);
-    const total = batches.reduce((bytes, batch) => bytes + batch.bytes, 0);
-
-    expect({
+      first: first.data?.files.map((file) => file.status === "failed" && file.error.code),
+      aborts,
       error,
-      overCap: total > 262_144,
-      calls: batches.map((batch) => [batch.status, batch.bytes <= 262_144]),
-      tokens: batches.reduce((count, batch) => count + batch.tokens.length, 0),
-    }).toEqual({
-      error: null,
-      overCap: true,
-      calls: [
-        [200, true],
-        [200, true],
-      ],
-      tokens: 40,
-    });
-  });
-
-  it("is cut to the limit a 413 names, and the same files are sent again", async () => {
-    const { client, batches } = setup({ maxBatchSize: 12, flushDelayMs: NEVER_MS }, undefined, {
-      maxBodyBytes: 65_536,
-    });
-    const { error } = await client.upload("tagged", heavy(12), options);
-    const [first, ...rest] = batches;
-
-    expect({
-      error,
-      first: [first?.status, (first?.bytes ?? 0) > 65_536],
-      rest: rest.map((batch) => [batch.status, batch.bytes <= 65_536]),
-      tokens: rest.reduce((count, batch) => count + batch.tokens.length, 0),
-    }).toEqual({
-      error: null,
-      first: [413, true],
-      rest: [
-        [200, true],
-        [200, true],
-      ],
-      tokens: 12,
-    });
+      asked: count("POST /upload"),
+    }).toEqual({ first: ["SERVER_ERROR", "SERVER_ERROR"], aborts: 0, error: null, asked: 1 });
   });
 });

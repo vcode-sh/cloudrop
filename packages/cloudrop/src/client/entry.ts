@@ -27,9 +27,11 @@ export interface Entry {
   error: CloudropError | null;
   /** Why the steps before /upload left the file out; null unless it is skipped. */
   skip: FileSkip | null;
+  /** prepareFile passed for this file: a retry never runs it again, on what it answered (M14-C4). */
+  prepared: boolean;
   /**
    * The steps before /upload passed for this file, or its job has none: until then it is `preparing`, and a retry of
-   * one that failed in them runs them again (M14-C4).
+   * one that failed in them runs again those it did not pass (M14-C4).
    */
   ready: boolean;
   /** The bytes sent so far; a new ticket starts a new count (ruling M3-U36). */
@@ -85,6 +87,7 @@ export function createEntry(
     result: null,
     error: null,
     skip: null,
+    prepared: false,
     ready,
     progress: createProgress(),
     meter: createMeter(),

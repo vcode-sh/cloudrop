@@ -1,15 +1,19 @@
 // Contract: M14-C13 and M14-C14 through the real client after a simulated reload, with indexedDbBlobStore as the source
 // store: a kept upload's file is kept with its record, so resume(upload) needs no file, for a multipart upload and,
-// with includeSingle, for a single PUT; the kept file passes the same check as a picked one; the file goes when the
-// upload is done, on forget() and on close({ abort: true }); a source store that fails never fails an upload; and a
-// file's own metadata is kept with its record (M14-C3), listed, and sent again when the resumed upload starts over.
+// with includeSingle, for a single PUT; the kept file passes the same check as a picked one, and one that fails it is
+// dropped; the file goes when the upload is done, on forget() and on close({ abort: true }), and is never written for
+// an upload that ended first; a source store that fails or never answers fails and holds up nothing; a kept single
+// PUT the page gives up keeps its record only while the bucket holds no object of it; and a file's own metadata is
+// kept with its record (M14-C3), listed, and sent again when the resumed upload starts over.
 // Oracle: the requests the fixture saw, the bucket's object hashed by node:crypto against the file's bytes, what the
 // fake IndexedDB holds, and what the source store still answers.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientOptions, FileSourceStore } from "../client.ts";
+import type { ClientOptions, CloudropClient, FileSourceStore } from "../client.ts";
 import { indexedDbBlobStore } from "../persistence.ts";
-import { type Fault, noSuchUpload } from "../testing/client-fixture.ts";
+import { type Fault, noSuchUpload, storageBusy } from "../testing/client-fixture.ts";
+import { fakeIndexedDb } from "../testing/fake-indexeddb.ts";
+import { fakeLocks } from "../testing/fake-locks.ts";
 import {
   bodiesOf,
   bytesHash,
@@ -20,8 +24,18 @@ import {
   nth,
   partThree,
   persistFixture,
+  unreachable,
 } from "../testing/persist-fixture.ts";
 import { offsetBytes } from "../testing/storage-contract.ts";
+import { closeClient, createLifetime } from "./close.ts";
+import type { UploadContext } from "./context.ts";
+import { createRecords } from "./records.ts";
+import { forget, resumable } from "./resumable.ts";
+import { createSources } from "./sources.ts";
+
+/** Whose uploads and kept files these are: a client with a source store must say. */
+const NAMESPACE = "user-1";
+const whose = { namespace: NAMESPACE };
 
 /** 1000 bytes with a fixed date: the file the user picks again is the same one. */
 const small = (name: string) => new File([offsetBytes(1000)], name, { type: "text/plain", lastModified: 5 });
@@ -42,7 +56,7 @@ afterEach(() => {
  * IndexedDB, lists that upload.
  */
 async function reloaded(file: File, held: ReturnType<typeof gate>, persist: ClientOptions["persist"]) {
-  const setup = persistFixture({ fault: held.fault, options: { concurrency: 1, persist } });
+  const setup = persistFixture({ fault: held.fault, options: { concurrency: 1, persist, ...whose } });
   const before = setup.client.start("files", file);
   await held.reached;
   await setup.drained();
@@ -67,7 +81,7 @@ describe("resume() without a file", () => {
       sent: setup.sent(),
       object: await setup.storedHash(setup.issued[0]?.key ?? ""),
       records: setup.db.stored(),
-      kept: await sources.get(setup.upload.id, { namespace: "" }),
+      kept: await sources.get(setup.upload.id, whose),
     }).toEqual({
       listed: true,
       error: null,
@@ -94,7 +108,7 @@ describe("resume() without a file", () => {
       asked: setup.fixture.requests.filter((request) => request === "POST /upload").length,
       object: await setup.storedHash(setup.issued[0]?.key ?? ""),
       records: setup.db.stored(),
-      kept: await sources.get(setup.upload.id, { namespace: "" }),
+      kept: await sources.get(setup.upload.id, whose),
     }).toEqual({
       kind: "single",
       error: null,
@@ -107,19 +121,34 @@ describe("resume() without a file", () => {
     });
   });
 
-  it("refuses a kept file that is not the upload's, before any request", async () => {
+  it("drops a kept file that is not the upload's and asks for a pick, before any request", async () => {
     // Same name, size, type and date, other bytes: only the fingerprint tells.
     const other = new File([new Uint8Array(1000)], "a.txt", { type: "text/plain", lastModified: 5 });
+    const kept = new Map<string, File>();
     const wrong: FileSourceStore = {
-      put: async () => undefined,
-      get: async () => other,
-      remove: async () => undefined,
-      clear: async () => undefined,
+      put: async (id) => void kept.set(id, other),
+      get: async (id) => kept.get(id) ?? null,
+      remove: async (id) => void kept.delete(id),
+      clear: async () => kept.clear(),
     };
     const setup = await reloaded(small("a.txt"), gate(nth("PUT object", 1)), { includeSingle: true, sources: wrong });
     const { error } = await setup.client.resume(setup.upload).done;
+    const [again] = (await setup.client.resumable()).data ?? [];
 
-    expect({ code: error?.code, sent: setup.sent() }).toEqual({ code: "INVALID_INPUT", sent: [] });
+    expect({
+      listed: setup.upload.hasLocalSource,
+      error: [error?.code, error?.details?.reason],
+      sent: setup.sent(),
+      again: again?.hasLocalSource,
+    }).toEqual({ listed: true, error: ["INVALID_INPUT", "no_local_source"], sent: [], again: false });
+  });
+
+  it("lists by `where` with hasLocalSource already set", async () => {
+    const sources = indexedDbBlobStore();
+    const setup = await reloaded(small("a.txt"), gate(nth("PUT object", 1)), { includeSingle: true, sources });
+    const { data } = await setup.client.resumable("files", { where: (upload) => upload.hasLocalSource === true });
+
+    expect(data?.map((upload) => upload.id)).toEqual([setup.upload.id]);
   });
 });
 
@@ -134,7 +163,7 @@ describe("a source store that fails", () => {
   };
 
   it("fails no upload: the file is stored, and nothing is left unhandled", async () => {
-    const setup = persistFixture({ options: { persist: { includeSingle: true, sources: broken } } });
+    const setup = persistFixture({ options: { persist: { includeSingle: true, sources: broken }, ...whose } });
     const { data, error } = await setup.client.upload("files", small("a.txt"));
     await setup.drained();
 
@@ -158,6 +187,128 @@ describe("a source store that fails", () => {
       without: [without.error?.code, without.error?.details?.reason],
       picked: picked.error,
     }).toEqual({ listed: false, without: ["INVALID_INPUT", "no_local_source"], picked: null });
+  });
+});
+
+describe("a source store that never answers", () => {
+  it("holds up neither resumable() nor forget() and close({ abort: true }): each call is given up after the deadline", async () => {
+    vi.stubGlobal("indexedDB", fakeIndexedDb().indexedDB);
+    vi.stubGlobal("navigator", { locks: fakeLocks().locks });
+    const stuck: FileSourceStore = {
+      put: () => new Promise(() => {}),
+      get: async () => small("a.txt"),
+      remove: async () => undefined,
+      clear: async () => undefined,
+    };
+    const records = createRecords(true);
+    // The deadline of each store call, 10 seconds in a client, is 5 ms here.
+    const sources = createSources(stuck, NAMESPACE, 5);
+    // What resumable(), forget() and close() use of a client.
+    const context = { records, sources, ...whose, claims: new Set(), lifetime: createLifetime() } as UploadContext;
+    records.save({
+      id: "u-1",
+      ...whose,
+      route: "files",
+      metadata: undefined,
+      kind: "single",
+      name: "a.txt",
+      size: 1000,
+      type: "text/plain",
+      lastModified: 5,
+      fingerprint: "f",
+      token: "t",
+      key: "k",
+      partSize: 0,
+      partCount: 0,
+      expiresAt: "2999-01-01T00:00:00.000Z",
+      savedAt: 1,
+    });
+    sources.put("u-1", small("a.txt"), Promise.resolve({ route: "files", metadata: undefined }));
+    const listed = await resumable(context);
+    const forgotten = await forget(context, undefined);
+    await closeClient(context, true);
+
+    expect({
+      listed: listed.data?.map((upload) => [upload.id, upload.hasLocalSource]),
+      forgotten: forgotten.data,
+    }).toEqual({ listed: [["u-1", true]], forgotten: { forgotten: 1 } });
+  });
+});
+
+describe("a kept file whose upload ended first", () => {
+  it("is never written: three quick uploads behind a slow first put leave the store one put", async () => {
+    const first = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const puts: string[] = [];
+    const slow: FileSourceStore = {
+      put: async (_, file) => {
+        puts.push(file.name);
+        started.resolve();
+        if (puts.length === 1) await first.promise;
+      },
+      get: async () => null,
+      remove: async () => undefined,
+      clear: async () => undefined,
+    };
+    // The three files end while the first one's put is still being written.
+    const complete = gate((call) => call.label === "POST /complete");
+    const setup = persistFixture({
+      fault: complete.fault,
+      options: { persist: { includeSingle: true, sources: slow }, ...whose },
+    });
+    const done = setup.client.upload("files", [small("a.txt"), small("b.txt"), small("c.txt")]);
+    await started.promise;
+    complete.open();
+    const { error } = await done;
+    first.resolve();
+    // Resolves after everything queued for the source store.
+    await setup.client.forget();
+
+    expect({ error, puts }).toEqual({ error: null, puts: ["a.txt"] });
+  });
+});
+
+describe("a kept single PUT the page gives up", () => {
+  // /complete answers 503 on every attempt: the object is in the bucket, and nothing says a /complete finished it.
+  const busy: Fault = (call) => (call.label === "POST /complete" ? storageBusy() : undefined);
+  const lost: Fault = (call) => (call.label === "PUT object" ? unreachable() : undefined);
+  const upload = async (client: CloudropClient) => (await client.upload("files", small("a.txt"))).error?.code;
+  /** A failed file of start() holds its ticket for retry() until close() lets it go as a closing tab would. */
+  const startThenClose = async (client: CloudropClient) => {
+    const { error } = await client.start("files", small("a.txt")).done;
+    await client.close();
+    return error?.code;
+  };
+
+  it.each([
+    { name: "upload() that failed after the bucket stored the object", fault: busy, giveUp: upload },
+    { name: "close() of a file that failed after the bucket stored the object", fault: busy, giveUp: startThenClose },
+  ])("is aborted and keeps no record, since no lifecycle rule removes a stored object: $name", async (row) => {
+    const setup = persistFixture({ fault: row.fault, options: { persist: { includeSingle: true } } });
+    const code = await row.giveUp(setup.client);
+    await setup.drained();
+
+    expect({
+      code,
+      aborts: setup.fixture.requests.filter((request) => request === "POST /abort").length,
+      records: setup.db.stored(),
+      object: await setup.storedHash(setup.issued[0]?.key ?? ""),
+    }).toEqual({ code: "RATE_LIMITED", aborts: 1, records: {}, object: null });
+  });
+
+  it.each([
+    { name: "upload() whose PUT never landed", fault: lost, giveUp: upload },
+    { name: "close() of a file whose PUT never landed", fault: lost, giveUp: startThenClose },
+  ])("keeps its record for a resume and sends no /abort: $name", async (row) => {
+    const setup = persistFixture({ fault: row.fault, options: { persist: { includeSingle: true } } });
+    const code = await row.giveUp(setup.client);
+    await setup.drained();
+
+    expect({
+      code,
+      aborts: setup.fixture.requests.filter((request) => request === "POST /abort").length,
+      records: Object.keys(setup.db.stored()),
+    }).toEqual({ code: "NETWORK_ERROR", aborts: 0, records: [setup.issued[0]?.id] });
   });
 });
 
@@ -197,16 +348,14 @@ describe("the kept files of a namespace", () => {
   it("go on forget(), with the records", async () => {
     const sources = indexedDbBlobStore();
     const setup = await reloaded(small("a.txt"), gate(nth("PUT object", 1)), { ...options, sources });
-    const before = (await sources.get(setup.upload.id, { namespace: "" }))?.name;
+    const before = (await sources.get(setup.upload.id, whose))?.name;
     const forgotten = await setup.client.forget();
 
-    expect({ before, forgotten: forgotten.data, after: await sources.get(setup.upload.id, { namespace: "" }) }).toEqual(
-      {
-        before: "a.txt",
-        forgotten: { forgotten: 1 },
-        after: null,
-      },
-    );
+    expect({ before, forgotten: forgotten.data, after: await sources.get(setup.upload.id, whose) }).toEqual({
+      before: "a.txt",
+      forgotten: { forgotten: 1 },
+      after: null,
+    });
   });
 
   it("go on close({ abort: true }), also the file of an upload this page did not hold", async () => {
@@ -216,14 +365,14 @@ describe("the kept files of a namespace", () => {
     const held = setup.client.start("files", small("b.txt"));
     await setup.drained();
     const [ticket] = setup.issued.slice(-1);
-    const whileHeld = (await sources.get(ticket?.id ?? "", { namespace: "" }))?.name;
+    const whileHeld = (await sources.get(ticket?.id ?? "", whose))?.name;
     await setup.client.close({ abort: true });
     await held.done;
 
     expect({
       whileHeld,
-      held: await sources.get(ticket?.id ?? "", { namespace: "" }),
-      earlier: await sources.get(earlier, { namespace: "" }),
+      held: await sources.get(ticket?.id ?? "", whose),
+      earlier: await sources.get(earlier, whose),
     }).toEqual({ whileHeld: "b.txt", held: null, earlier: null });
   });
 });

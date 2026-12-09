@@ -190,8 +190,8 @@ export type ListedUpload<TName extends string = string> = Omit<ResumableUpload<T
 /** Which unfinished uploads `resumable()` lists. */
 export interface ResumableFilter<TUpload = ResumableUpload> {
   /**
-   * Return true to list this upload, such as one whose metadata names the album the page shows. An upload for which it
-   * throws is left out.
+   * Return true to list this upload, such as one whose metadata names the album the page shows. It gets the whole
+   * listed upload, `hasLocalSource` included. An upload for which it throws is left out.
    */
   where?: (upload: TUpload) => boolean;
 }

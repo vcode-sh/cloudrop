@@ -205,6 +205,22 @@ describe("createPool('auto')", () => {
     expect({ climbedTo, halved, held, after: run.held.length }).toEqual({ climbedTo: 8, halved: 4, held: 4, after: 5 });
   });
 
+  it("halves a pool with an app's own bounds on slowDown, below its start, and grows it back to its max", async () => {
+    const run = climbed(0, 1000, { start: 6, max: 8 });
+    await settle();
+    const atStart = run.held.length;
+    run.pool.slowDown();
+    run.release(6);
+    await settle();
+    const halved = run.held.length;
+    // Bytes doubling over 2 s windows: the first one after the halving is held, the second has no rate to compare
+    // with, and each of the next five adds a slot, up to 8.
+    for (let window = 1; window <= 9; window++) run.send(window * 2000, 1000 * 2 ** window);
+    await settle();
+
+    expect({ atStart, halved, after: run.held.length }).toEqual({ atStart: 6, halved: 3, after: 8 });
+  });
+
   it("grants nothing after shrinking below the slots in use until enough are given back", async () => {
     const run = clocked();
     run.ask(6);

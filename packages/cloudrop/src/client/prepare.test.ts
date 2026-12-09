@@ -1,8 +1,10 @@
-// Contract: M14-C3 to M14-C7 through the real client on the real handler: a file's own metadata travels with it to the
+// Contract: M14-C3 to M14-C6 through the real client on the real handler: a file's own metadata travels with it to the
 // route's callbacks; prepareFile changes a file and its metadata before /upload, a few files at a time, and its throw
-// or its file's cancel ends that file only; beforeStart skips files, which end `skipped` and are no error of the job;
-// with chunkSize the first chunk uploads while a later one is still prepared; a retry prepares a file that failed
-// there again; and an /upload body the server finds too large is asked again in pieces that fit.
+// or its file's cancel ends that file only, also when the function ignores its signal; beforeStart skips files, which
+// end `skipped` and are no error of the job; with chunkSize the first chunk uploads while a later one is still
+// prepared, and a chunk refused for a reason that holds for the job ends the chunks not yet asked; a retry prepares a
+// file that failed there again, never one that passed, and asks for it once; and an /upload body the server finds too
+// large fails as it did in 1.0.
 // Oracle: what the route's onComplete answered for each file, the bodies of the /upload requests the fixture read, and
 // the statuses and counts the rules give, worked by hand.
 
@@ -10,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudropError, createCloudropClient, type FileOutcome, type UploadJob } from "../client.ts";
 import { allowAnyone, route } from "../server/route.ts";
 import type { StandardSchema } from "../server/schema.ts";
-import { clientFixture, statuses } from "../testing/client-fixture.ts";
+import { clientFixture, type Fault, serverError, statuses } from "../testing/client-fixture.ts";
 import { bodiesOf } from "../testing/persist-fixture.ts";
 
 /** Takes `{ width, height }` with two numbers, and nothing else. */
@@ -227,6 +229,92 @@ describe("prepareFile and beforeStart", () => {
 
     expect({ error, most }).toEqual({ error: null, most: 2 });
   });
+
+  it("ends a file whose prepareFile ignores its signal at once, and gives its turn to the next file", async () => {
+    const { client, uploads } = setup();
+    const job = client.start("photos", photosOf(2), {
+      prepareConcurrency: 1,
+      prepareFile: (file) => (file.size === 1 ? new Promise<undefined>(() => {}) : { metadata: SIZE }),
+    });
+    job.files[0]?.abort();
+    const { data } = await job.done;
+
+    expect({ outcomes: data?.files.map(view), uploads: uploads() }).toEqual({
+      outcomes: [["aborted", "ABORTED", "1.jpg"], { type: "image/jpeg", fileMetadata: SIZE }],
+      uploads: 1,
+    });
+  });
+
+  it("ends a job closed while its beforeStart never answers: close() returns and done resolves", async () => {
+    const { client, uploads } = setup();
+    const called = Promise.withResolvers<void>();
+    const job = client.start("photos", photosOf(2), {
+      beforeStart: () => {
+        called.resolve();
+        return new Promise<undefined>(() => {});
+      },
+    });
+    await called.promise;
+    await client.close();
+    const { data } = await job.done;
+
+    expect({ outcomes: data?.files.map((file) => file.status), uploads: uploads() }).toEqual({
+      outcomes: ["aborted", "aborted"],
+      uploads: 0,
+    });
+  });
+});
+
+describe("retry() of a file the steps before /upload failed", () => {
+  it.each([
+    { name: "at once", chunkConcurrency: 2 },
+    { name: "while its own chunk waits its turn", chunkConcurrency: 1 },
+  ])("asks for it once when the chunk it failed in still prepares another file, retried $name", async (options) => {
+    const { client, bodies, fixture } = setup();
+    const second = Promise.withResolvers<{ metadata: typeof SIZE }>();
+    let broken = true;
+    const job = client.start("photos", photosOf(2), {
+      ...options,
+      prepareFile: (file) => {
+        if (file.size === 2) return second.promise;
+        if (!broken) return { metadata: SIZE };
+        broken = false;
+        throw new Error("the EXIF reader failed");
+      },
+    });
+    await until(job, ([first]) => first === "failed");
+    const retried = job.files[0]?.retry();
+    // The first chunk goes on while the retried file is not settled: it must leave that file to the retry.
+    second.resolve({ metadata: SIZE });
+    const outcomes = [await retried, ...((await job.retry()).data?.files.slice(1) ?? [])];
+
+    expect({
+      outcomes: outcomes.map((outcome) => outcome?.status),
+      asked: bodies.flatMap((body) => body.files.map((file) => file.name)).sort(),
+      completed: fixture.requests.filter((request) => request === "POST /complete").length,
+    }).toEqual({ outcomes: ["done", "done"], asked: ["1.jpg", "2.jpg"], completed: 2 });
+  });
+
+  it("does not prepare a file again that passed prepareFile and failed in beforeStart", async () => {
+    const { client, bodies } = setup();
+    let refusing = true;
+    const job = client.start("photos", photosOf(1), {
+      // Run on its own output, this would name the file p-p-1.jpg.
+      prepareFile: (file) => ({ file: new File([file], `p-${file.name}`, { type: file.type }), metadata: SIZE }),
+      beforeStart: () => {
+        if (refusing) throw new Error("the duplicate check failed");
+      },
+    });
+    const first = await job.done;
+    refusing = false;
+    const { error } = await job.retry();
+
+    expect({
+      first: first.data?.files.map(view),
+      error,
+      asked: bodies.map((body) => body.files.map((file) => file.name)),
+    }).toEqual({ first: [["failed", "INVALID_INPUT", "p-1.jpg"]], error: null, asked: [["p-1.jpg"]] });
+  });
 });
 
 describe("chunkSize", () => {
@@ -252,13 +340,34 @@ describe("chunkSize", () => {
       ],
     });
   });
+
+  it("fails the files of the chunks not yet asked with the refusal of a chunk that holds for the whole job", async () => {
+    const denied: Fault = (call) =>
+      call.label === "POST /upload" ? serverError(401, "UNAUTHORIZED", "Sign in, then upload again.") : undefined;
+    const { client, uploads } = setup({ fault: denied });
+    const prepared: string[] = [];
+    const { data, error } = await client.upload("photos", photosOf(6), {
+      chunkSize: 2,
+      chunkConcurrency: 1,
+      prepareFile: (file) => {
+        prepared.push(file.name);
+        return { metadata: SIZE };
+      },
+    });
+
+    expect({ job: error?.code, outcomes: data?.files.map(view), uploads: uploads(), prepared }).toEqual({
+      job: "UNAUTHORIZED",
+      outcomes: [1, 2, 3, 4, 5, 6].map((size) => ["failed", "UNAUTHORIZED", `${size}.jpg`]),
+      uploads: 1,
+      prepared: ["1.jpg", "2.jpg"],
+    });
+  });
 });
 
 describe("an /upload body the server finds too large", () => {
   // 20 files with 3.9 KiB of metadata each: 78 KiB, over the 64 KiB this server reads.
-  it("is asked again in pieces that fit the limit the 413 names, each under a key of its own", async () => {
+  it("fails the job with BODY_TOO_LARGE and the server's limit, after one request, as in 1.0", async () => {
     const any: StandardSchema = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } };
-    const asked = bodiesOf("POST /upload");
     const heavy = route({
       accept: "*/*",
       maxSize: 64,
@@ -267,31 +376,15 @@ describe("an /upload body the server finds too large", () => {
       maxFileMetadataBytes: 4096,
       authorize: allowAnyone,
     });
-    const statusesSeen: number[] = [];
-    const fixture = clientFixture(
-      { heavy },
-      {
-        maxBodyBytes: 65_536,
-        fault: async (call) => {
-          if (call.label !== "POST /upload") return undefined;
-          void asked.fault(call);
-          const answer = await call.forward(call.init);
-          statusesSeen.push(answer.status);
-          return answer;
-        },
-      },
-    );
+    const fixture = clientFixture({ heavy }, { maxBodyBytes: 65_536 });
     const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
     const files = photosOf(20).map((file) => ({ file, metadata: { note: "n".repeat(3900) } }));
     const { data, error } = await client.upload("heavy", files);
-    const bodies = asked.bodies as { files: unknown[]; idempotencyKey: string }[];
 
-    expect({
-      error,
-      done: data?.files.filter((file) => file.status === "done").length,
-      answers: statusesSeen,
-      sizes: bodies.map((body) => body.files.length),
-      keys: new Set(bodies.map((body) => body.idempotencyKey)).size,
-    }).toEqual({ error: null, done: 20, answers: [413, 200, 200, 200], sizes: [20, 7, 7, 6], keys: 4 });
+    expect({ data, error: [error?.code, error?.details?.limit], requests: fixture.requests }).toEqual({
+      data: null,
+      error: ["BODY_TOO_LARGE", 65_536],
+      requests: ["POST /upload"],
+    });
   });
 });

@@ -14,6 +14,11 @@ the bucket does not hold are sent.
 It is on by default and needs nothing on the server. Files sent in one `PUT` are not kept: a reload loses them, and the
 page starts them again.
 
+Since 1.1 two settings of `persist` go further, for pages where picking a file again is a burden, such as a phone's
+browser that reloaded the tab: `includeSingle` also keeps the uploads sent in one `PUT`, and `sources` keeps the files
+themselves, so `resume(upload)` needs no file. Both are in
+[Keep the files for a resume](client.md#keep-the-files-for-a-resume); the rest of this page holds for them too.
+
 ## Resume in your page
 
 ```ts
@@ -25,7 +30,9 @@ const client = createCloudropClient<typeof cloudrop>({
 // After the reload: what can be continued, newest first, for one route (every route without an argument). Uploads this
 // client holds itself, running, failed and kept for retry(), or being resumed, are left out.
 const { data: unfinished } = await client.resumable("files"); // null when the browser's storage failed
-const upload = unfinished?.[0]; // { id, route, name, size, type, lastModified, expiresAt }: enough to ask for the file
+// { id, route, name, size, type, lastModified, expiresAt, metadata }: enough to ask for the file, and, since 1.1, the
+// metadata the upload started with, so a page lists only its own: resumable("files", { where: (u) => ... }).
+const upload = unfinished?.[0];
 
 // The user picks the file again, through a file input or a drop.
 if (upload) {
@@ -60,6 +67,13 @@ key. Only `resume()` continues an upload. The earlier upload stays as it is, wit
 The same name, size, `lastModified` and type, and the same SHA-256 of its first and last 64 KiB (of the whole file, up
 to 128 KiB). It is a heuristic: a file changed only in the middle, with the same timestamp, passes.
 
+The file compared is the one that was uploaded. When the upload's
+[`prepareFile`](client.md#before-the-upload-prepare-skip-and-chunk) put another file in its place (a new type, a
+resized image), the record describes that one, and `resume()` runs no `prepareFile`: pass the file the user picks
+again through the same step before you hand it to `resume()`, and have the step keep the original's `lastModified`,
+which `new File()` otherwise sets to now. Or keep the files with
+[`persist.sources`](client.md#keep-the-files-for-a-resume): the kept file is the prepared one.
+
 ## What resume() does
 
 `resume(upload, file, options?)` returns an `UploadJob` of one file with everything a job of `start()` has:
@@ -73,7 +87,7 @@ The file is `queued` while the record, the file and the lock are checked. When a
 
 | Code | Why |
 | --- | --- |
-| `INVALID_INPUT` | Wrong arguments, or a different file than the one the upload started with. |
+| `INVALID_INPUT` | Wrong arguments, or a different file than the one the upload started with. With `details.reason` `"no_local_source"`: no file was passed, and the source store keeps none for the upload, or kept one that is not the upload's, which it then drops. |
 | `NOT_FOUND` | No unexpired record of that upload in the client's namespace: it finished, was cancelled or expired, or persistence is off. |
 | `BROWSER_STORAGE_ERROR` | The browser's storage cannot be read. |
 | `UPLOAD_IN_USE` | The upload is held in this page or another tab (see [Two tabs](#two-tabs)). |
@@ -129,14 +143,22 @@ What `keep` costs when the upload really was unfinished:
 
 One record per upload, in the IndexedDB database `cloudrop`:
 
-- the upload's id, route and the metadata sent to `/upload`;
+- the upload's id, route and the metadata sent to `/upload`, and since 1.1 the file's own metadata;
 - its upload token, key, part size, part count and expiry;
 - the file's name, size, type, `lastModified` and fingerprint;
-- the namespace.
+- the namespace;
+- since 1.1, for an upload sent in one `PUT` (`includeSingle`), `kind: "single"`.
 
-Never a presigned URL, an ETag or a part list.
+Never a presigned URL, an ETag or a part list. The database stays at version 1: 1.1 only adds optional fields, so a
+page still running 1.0 in another tab reads the records of multipart uploads as before. It deletes a `kind: "single"`
+record when it reads the store, as it deletes any record it cannot resume, and that upload then starts again.
 
-The token is a bearer credential for its upload for 24 hours: it signs `PUT`s for its key (until 15 minutes before it
+The files themselves are kept only when you pass a `sources` store, and never in this database:
+`indexedDbBlobStore()` from `cloudrop/persistence` uses one of its own, `cloudrop-files`, within the limits you give
+it.
+
+The token is a bearer credential for its upload for as long as it lives (24 hours unless the route's `tokenTtlSeconds`
+says otherwise): it signs `PUT`s for its key (until 15 minutes before it
 expires), completes the upload, and
 through `/abort` cancels it or deletes its finished file (not with a [database store](store.md), which keeps a finished
 file). It is signed, not encrypted, so what `authorize` returned and
@@ -185,6 +207,10 @@ its `/abort`, or at once when no `/abort` is sent.
 Pass the signed-in user's id as `namespace` (a string of up to 256 characters). It defaults to `account` when that is a
 string, so a client created with `account: user.id` needs no `namespace`; otherwise the default is `""`. A function
 `account` keeps `""`: its value is known only at `/upload`. A client sees only its namespace's records. The namespace is fixed when the client is created, so create a new client when the user changes.
+
+A client that keeps the files themselves (`persist.sources`) must name its namespace, or have an `account` that is a
+string: without one `createCloudropClient` throws `INVALID_CONFIG`, since under the shared `""` the browser's next
+user could resume an upload from a file they never picked.
 
 At sign-out, close the client, then call `forget()`:
 
@@ -274,11 +300,12 @@ storage.
 
 ## Not supported
 
-- **Resuming without picking the file again.** A copy into the origin-private file system is deferred to a later opt-in:
-  it needs Safari 26 or a worker, and writes every file a second time.
-- **Files sent in one `PUT`.**
+- **Resuming without picking the file again, unless you keep the files.** By default nothing of a file is kept. With
+  `persist: { sources }` (since 1.1) the client keeps each picked file in the store you pass and resumes from it. A
+  copy into the origin-private file system stays deferred: it needs Safari 26 or a worker.
+- **Files sent in one `PUT`, unless you ask for them** with `persist: { includeSingle: true }` (since 1.1).
 - **Resuming on another device or browser.**
-- **Continuing an upload after its 24-hour token expired.** Its record is deleted, the old parts wait for the bucket's
+- **Continuing an upload after its token expired.** Its record is deleted, the old parts wait for the bucket's
   lifecycle rule, and the file is started again.
 
 Why it works this way: the resume decisions `M3-U60` to `M3-U91` in [m3-uploader.md](../decisions/m3-uploader.md).

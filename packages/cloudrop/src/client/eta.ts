@@ -20,11 +20,23 @@ const STALL_MS = 6000;
 const UPWARD_HYSTERESIS_RATIO = 1.35;
 const UPWARD_SUSTAIN_MS = 6000;
 
+/**
+ * The estimate once the totals have no byte left: 0 for a job that is through. The totals leave out failed, aborted
+ * and skipped files, so they also read 0 of 0 for an empty view, and all sent while a failed file waits for a retry:
+ * no byte is on its way there, and that is no estimate, not one of 0 (M14-C15).
+ */
+const whenSent = (files: readonly { status: FileStatus }[]): 0 | null =>
+  !files.some(({ status }) => status === "failed") &&
+  files.some(({ status }) => status !== "aborted" && status !== "skipped")
+    ? 0
+    : null;
+
 /** What a page shows of the time left. */
 export interface StableEta {
   /**
    * Seconds left, changing at most every 1.8 s, and upward only after a slowdown that lasted; null while there is too
    * little to go by (the first 3.5 s and 2 % of the bytes) and while no file is being sent; 0 once every byte is sent.
+   * Never 0 for a view without files or one in which a failed file is left: nothing is on its way there, so null.
    */
   etaSeconds: number | null;
   /** A file is being sent and no byte has moved for 6 seconds. */
@@ -86,7 +98,7 @@ export function createStableEtaEstimator({ now = () => Date.now() }: { now?: () 
       const left = size - bytes;
       const wasSending = sending;
       sending = files.some((file) => file.status === "uploading");
-      if (left <= 0) return { etaSeconds: 0, stalled: false };
+      if (left <= 0) return { etaSeconds: whenSent(files), stalled: false };
       if (!sending) return { etaSeconds: null, stalled: false };
       if (!wasSending) {
         startedAt ??= at;

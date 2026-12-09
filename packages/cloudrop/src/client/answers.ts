@@ -15,12 +15,12 @@ import {
   type SingleTicket,
   type UploadedFile,
 } from "../protocol/types.ts";
+import { isCount } from "./arguments.ts";
 import type { Ticket } from "./endpoints.ts";
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value));
 const isSafeInteger = (value: unknown): value is number => Number.isSafeInteger(value);
-const isCount = (value: unknown): value is number => isSafeInteger(value) && value > 0;
 
 // What every S3-compatible storage takes (rules.ts), checked without knowing which one the server uses: parts of 5 MiB
 // to 5 GiB, the last one excepted, and at most 10,000 of them.
@@ -133,7 +133,7 @@ function readError(value: unknown): ErrorBody | null {
     content: readContent(value.content),
     details: readDetails(value.details),
   };
-  return Array.isArray(parts) && parts.every(isCount) ? { ...body, parts } : body;
+  return Array.isArray(parts) && parts.every((part) => isCount(part)) ? { ...body, parts } : body;
 }
 
 function readFileTicket(value: unknown, size: number): Ticket | ErrorBody | null {
@@ -180,15 +180,18 @@ export function readCompleted(json: unknown): CompleteResponse<unknown> | null {
 }
 
 /**
- * `{ results }` of /complete-batch, one per token in the order sent: a completed file as /complete answers it, or the
- * error body /complete would have answered. One that cannot be read makes the whole answer unreadable.
+ * `{ results }` of /complete-batch, one per token in the order sent: a completed file as /complete answers it, the
+ * error body /complete would have answered, or null for an item this client cannot read, such as one of a kind a newer
+ * server added. That item is its own file's unreadable answer, and the other files keep theirs; only a list of another
+ * length makes the whole answer unreadable.
  */
-export function readBatch(json: unknown, count: number): (CompleteResponse<unknown> | ErrorBody)[] | null {
+export function readBatch(json: unknown, count: number): (CompleteResponse<unknown> | ErrorBody | null)[] | null {
   if (!isPlainObject(json) || !Array.isArray(json.results) || json.results.length !== count) return null;
-  const results = json.results.map((result: unknown) =>
-    !isPlainObject(result) ? null : result.kind === "failed" ? readError(result.error) : readCompleted(result),
-  );
-  return results.every((result) => result !== null) ? results : null;
+  return json.results.map((result: unknown) => {
+    if (!isPlainObject(result)) return null;
+    if (result.kind === "failed") return readError(result.error);
+    return result.kind === "completed" ? readCompleted(result) : null;
+  });
 }
 
 /** `{ error }` of a non-2xx answer; `parts` and `content`, when they have another shape than theirs, are dropped. */

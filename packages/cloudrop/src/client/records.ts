@@ -211,13 +211,17 @@ export function createRecords(
     return false;
   };
 
+  // Expired records of any namespace are dropped too, since their tokens no longer work (spec §3.2): what earlier
+  // pages left by this client's first save, the rest by each list(). Not by every save: that read every record.
+  let swept = false;
   return {
     enabled: true,
     save(pending) {
       const work = Promise.resolve(pending).then((record) => (store: IDBObjectStore) => {
         store.put(record);
-        // Expired records of any namespace are dropped too: their tokens no longer work (spec §3.2).
+        if (swept) return;
         onResult(store.getAll(), (all: UploadRecord[]) => {
+          swept = true;
           for (const stale of all) usable(store, stale.id, stale);
         });
       });

@@ -16,6 +16,12 @@ import { MAX_ATTEMPTS, pause, retryDelay, waitsTooLong, withRetry } from "./retr
 
 type Answer = Result<(Ticket | CloudropError)[]>;
 
+/** How one /upload ask ended: its refusal as a whole, and whether it asked for every file of the job. */
+export interface Asked {
+  refusal: CloudropError | null;
+  whole: boolean;
+}
+
 /**
  * A new `/upload` idempotency key: 128 random bits as 32 hex digits. Not `crypto.randomUUID()`, which a page outside a
  * secure context (plain http on a LAN address) does not have, while uploads work there. Where there is no
@@ -127,7 +133,8 @@ function askAlone<T>(
 
 /**
  * Asks one /upload for tickets for `entries`, then runs every file at once (the pool decides who sends); each
- * `entry.run` settles with its file. Resolves with the /upload's refusal when it asked for every file of the job.
+ * `entry.run` settles with its file. Resolves with the /upload's refusal as a whole, which is the job's error when the
+ * /upload asked for every file of the job.
  * With `first`, the attempt of the budget it starts at, it asks for its one file alone, on that file's own signals
  * (M3-U92), after `waitMs`: a cancel ends the waits and the file, a pause ends a wait and holds the file, and
  * resume() asks at once with the attempt count kept. `first` above 1 is a re-ask after a refusal, so never the whole
@@ -137,7 +144,7 @@ export async function launch(
   job: Job,
   entries: readonly Entry[],
   { first, waitMs = 0, after }: { first?: number; waitMs?: number; after?: Promise<unknown> } = {},
-): Promise<CloudropError | null> {
+): Promise<Asked> {
   const { context, args } = job;
   const own = first === undefined ? undefined : entries[0];
   // job.abort() and the caller's signal cancel every file, so a file's own signal hears them too.
@@ -170,6 +177,5 @@ export async function launch(
   // Counted with the /aborts: a job whose files were all cancelled one by one leaves the client's jobs while this ask
   // is still to answer, and close() waits for the tickets it brings to be aborted (M11-R264).
   void counted(context, Promise.allSettled(entries.map((entry) => entry.run)));
-  const { error } = await started;
-  return whole ? error : null;
+  return { refusal: (await started).error, whole };
 }

@@ -19,11 +19,17 @@ export interface FileSourceStore {
   clear(namespace: string | null): Promise<void>;
 }
 
-/** The app's source store as the client uses it: in the client's namespace, in order, and never rejecting. */
+/**
+ * The app's source store as the client uses it: in the client's namespace, in order, never rejecting, and never
+ * waiting for one call longer than its deadline.
+ */
 export interface Sources {
   /** False without a source store: then nothing below does anything. */
   readonly enabled: boolean;
-  /** Keeps the file once `saved` resolves with the upload's route and metadata; a rejection keeps nothing. */
+  /**
+   * Keeps the file once `saved` resolves with the upload's route and metadata; a rejection keeps nothing, and neither
+   * does a remove() of the upload made before the store was called.
+   */
   put(id: string, file: File, saved: Promise<{ route: string; metadata: unknown }>): void;
   /** The upload's file, or null when there is none or the store failed. */
   get(id: string): Promise<File | null>;
@@ -33,7 +39,18 @@ export interface Sources {
   clear(all?: boolean): Promise<void>;
 }
 
-export function createSources(store: FileSourceStore | undefined, namespace: string): Sources {
+/**
+ * How long one call of the store may take before the calls queued behind it go on. As long as an /abort may take, which
+ * close() waits for too: a `put` of a large file passes it only on a store that hangs.
+ */
+const STORE_DEADLINE_MS = 10_000;
+
+/** `store` for the client of `namespace`; `deadlineMs` replaces the deadline of each call of the store, for tests. */
+export function createSources(
+  store: FileSourceStore | undefined,
+  namespace: string,
+  deadlineMs: number = STORE_DEADLINE_MS,
+): Sources {
   // One after the other, as records are written (M3-U71): a remove made after a put runs after it, also while the
   // put still waits for its record, so a file that ends at once leaves nothing behind.
   let queue: Promise<unknown> = Promise.resolve();
@@ -43,19 +60,42 @@ export function createSources(store: FileSourceStore | undefined, namespace: str
     queue = done;
     return done;
   };
+  /**
+   * What `call`, one call of the store, resolves with, or null once the deadline passed: the queue then moves on, so
+   * a store that never answers cannot hold up forget() and close(), the sign-out calls. The call is left to end by
+   * itself, and its failure is dropped as any other (M14-C13).
+   */
+  const inTime = <T>(call: Promise<T>): Promise<T | null> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(null), deadlineMs);
+      // Promise.resolve: a store written in plain JavaScript may answer without a promise.
+      void Promise.resolve(call)
+        .then(resolve, reject)
+        .then(() => clearTimeout(timer));
+    });
+  // The uploads whose put still waits in the queue: for one that ends meanwhile nothing is written or removed.
+  const waiting = new Set<string>();
   return {
     enabled: store !== undefined,
-    put: (id, file, saved) =>
+    put(id, file, saved) {
+      if (!store) return;
+      waiting.add(id);
       void enqueue(async (store) => {
-        const { route, metadata } = await saved;
-        await store.put(id, file, { namespace, route, metadata });
-      }),
+        const record = await saved.catch(() => null);
+        // The upload ended meanwhile, or no record of it was made: nothing is kept.
+        if (!waiting.delete(id) || !record) return;
+        await inTime(store.put(id, file, { namespace, route: record.route, metadata: record.metadata }));
+      });
+    },
     get: (id) =>
       enqueue(async (store) => {
-        const file = await store.get(id, { namespace });
+        const file = await inTime(store.get(id, { namespace }));
         return file instanceof File ? file : null;
       }),
-    remove: (id, of = namespace) => void enqueue((store) => store.remove(id, { namespace: of })),
-    clear: async (all) => void (await enqueue((store) => store.clear(all ? null : namespace))),
+    remove(id, of = namespace) {
+      if (waiting.delete(id)) return;
+      void enqueue((store) => inTime(store.remove(id, { namespace: of })));
+    },
+    clear: async (all) => void (await enqueue((store) => inTime(store.clear(all ? null : namespace)))),
   };
 }

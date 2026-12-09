@@ -86,7 +86,13 @@ async function checkInTurn(
   // A kept file passes the same check as a picked one: a store that answers other bytes resumes nothing.
   const file = given ?? (await context.sources.get(id));
   if (!file) return refuse(noSource());
-  if (!(await isSameFile(record, file))) return refuse(notSameFile());
+  if (!(await isSameFile(record, file))) {
+    if (given) return refuse(notSameFile());
+    // A kept file that is not the upload's is dropped, so the upload is listed without one and the page asks for a
+    // pick (M14-C13).
+    context.sources.remove(id);
+    return refuse(noSource());
+  }
   const lock = lockUpload(id);
   const taken = await lock.taken;
   if (taken) {

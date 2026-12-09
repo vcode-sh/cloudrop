@@ -37,8 +37,11 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
    * Called once per file before /upload, such as to read an image's size from its first bytes or to hash it. The file
    * is `preparing` meanwhile. Answer a file to upload in its place, its metadata, or `skip`; nothing leaves the file
    * as it is. A throw or a rejection fails that file only: a CloudropError as it is, anything else as INVALID_INPUT
-   * with the thrown value as its `cause`. `signal` fires when the file is cancelled. `index` counts from 0 in the
-   * order the files were passed and `total` is their number. A retry() of a file that failed here calls it again.
+   * with the thrown value as its `cause`. `signal` fires when the file is cancelled: the file ends then, without
+   * waiting for the call, and what the call answers later is dropped. `index` counts from 0 in the order the files
+   * were passed and `total` is their number. A retry() of a file that failed here calls it again; a file that passed
+   * is never prepared twice. Give a file you answer the `lastModified` of the one passed, or resume() cannot match
+   * the file the user picks again.
    */
   prepareFile?: (
     file: File,
@@ -50,7 +53,7 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
    * Called once per chunk (once per job without `chunkSize`) after its files were prepared and before its /upload,
    * with the files `prepareFile` did not skip or fail, such as to ask your server which of them it already has.
    * Answer one entry per file in the same order, or nothing. A throw or a rejection fails every file of the chunk.
-   * `signal` fires when the job is cancelled.
+   * `signal` fires when the job is cancelled, which then ends without waiting for the call.
    */
   beforeStart?: (context: {
     files: readonly FileInput<TFileMetadata>[];
@@ -59,7 +62,9 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
   /**
    * Sends the files in chunks of this many, each through its own `prepareFile` calls, `beforeStart` and /upload, so
    * the first files upload while later chunks are still prepared. Keep it at or under the route's `maxFiles`. Without
-   * it every file goes through one /upload. A whole number of 1 or more.
+   * it every file goes through one /upload. A whole number of 1 or more. When a chunk's /upload is refused for good
+   * for a reason that is not that request's size, such as UNAUTHORIZED, the files of the chunks not yet asked fail
+   * with that error, neither prepared nor asked for.
    */
   chunkSize?: number;
   /** How many chunks are prepared and asked for at once: 1 to 6. Default 2. A chunk's bucket PUTs do not count. */

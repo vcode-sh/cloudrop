@@ -85,6 +85,16 @@ export function newUpload(ticket: Ticket, entry: Entry, unlock: () => void, save
 }
 
 /**
+ * Whether a reload can still resume `upload`, so a page that gives it up keeps its record and sends no /abort: the
+ * page keeps a record of it, and it is not a single PUT whose object the bucket stored. Parts nobody completes go
+ * with the bucket's lifecycle rule; a stored object never does, so that upload takes the /abort of an upload the page
+ * keeps no record of (M14-C14). Until a resumed upload's probe has answered, what the bucket holds is not known, and
+ * the record stays.
+ */
+export const resumesLater = ({ saved, ticket, probe, entry }: Upload): boolean =>
+  saved && !(ticket.kind === "single" && !probe && entry.landed.has(1));
+
+/**
  * A resumed upload's probe got `done`. Its first answer that lists what landed, success or PARTS_MISSING naming
  * `missing`, ends the probe: the parts it did not name count their whole size from now; no byte flowed, so neither the
  * pool nor the speed hears of them (M3-U75, audit I3). That PARTS_MISSING is the list of what is left, not a repair:

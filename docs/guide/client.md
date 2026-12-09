@@ -31,7 +31,7 @@ each route's `onComplete` returns.
 | `order` | Which `PUT`s go first when they wait for a connection: `"added"` or `"smallest-first"`. | `"added"` |
 | `persist` | Keeps unfinished multipart uploads in IndexedDB so they can resume after a reload. `false` keeps nothing on disk. An object also keeps single `PUT`s and the files themselves (see [Keep the files for a resume](#keep-the-files-for-a-resume)). | `true` |
 | `batchComplete` | Confirms finished files several at a time through `/complete-batch`: `true`, or its settings (see [Confirm files in batches](#confirm-files-in-batches)). | `false` |
-| `namespace` | Keeps one signed-in user's unfinished uploads apart from another's: pass the user's id. At most 256 characters. | `account` when it is a string, otherwise `""` |
+| `namespace` | Keeps one signed-in user's unfinished uploads apart from another's: pass the user's id. At most 256 characters. A client with `persist.sources` must have one, or an `account` that is a string. | `account` when it is a string, otherwise `""` |
 
 A wrong option throws `INVALID_CONFIG` when the client is created. Wire types (`UploadRequest`, `FileTicket`,
 `ErrorBody` and the rest) and the route inference types (`RouteName`, `RouteMetadata`, `RouteFileMetadata`,
@@ -241,7 +241,12 @@ const job = client.start("photos", files, {
   metadata: { albumId },
   // Per file, 4 at a time (prepareConcurrency): another File, the file's own metadata, or a skip.
   prepareFile: async (file, { signal }) => ({
-    file: file.type === "" ? new File([file], file.name, { type: "image/heic" }) : undefined,
+    // The same bytes under the type the browser did not name. Keep lastModified, or the file is no longer the one
+    // the user picks again for a resume.
+    file:
+      file.type === ""
+        ? new File([file], file.name, { type: "image/heic", lastModified: file.lastModified })
+        : undefined,
     metadata: await readDimensions(file, signal), // your code
   }),
   // Per chunk, with the files prepareFile left: one entry per file, such as a skip for each duplicate.
@@ -254,10 +259,16 @@ const job = client.start("photos", files, {
 ```
 
 - **A file is `preparing`** from `start()` until its chunk's `/upload` is asked. `pause()` holds it before its first
-  `PUT`; `abort()` ends it at once and fires the `signal` its `prepareFile` got.
+  `PUT`; `abort()` ends it at once and fires the `signal` its `prepareFile` got. Neither the file nor the job waits
+  for a `prepareFile` or `beforeStart` that ignores its `signal`: what such a call answers later is dropped.
 - **`prepareFile` that throws or rejects** fails that file only: a `CloudropError` as thrown, anything else as
   `INVALID_INPUT` with the thrown value as its `cause`. `retry()` of that file calls it again; a file that passed is
-  not prepared twice. A `beforeStart` that throws fails every file of its chunk.
+  not prepared twice, also when `beforeStart` then failed it. A `beforeStart` that throws fails every file of its
+  chunk, and a retry calls it again for them.
+- **A file `prepareFile` replaced is the upload's file**: its record for a [resume](resume.md) holds the new file's
+  name, size, type, `lastModified` and fingerprint. `resume()` runs no `prepareFile`, so pass the file the user picks
+  again through the same step first, or keep the files with
+  [`persist.sources`](#keep-the-files-for-a-resume), which keeps the prepared one.
 - **A skipped file** ends `skipped`, a final status: it is never sent, its snapshot and its outcome carry `skip`
   (`{ reason, data }` as you gave it), and its outcome's `error` is `ABORTED` with `details.reason` `"skipped"`. A
   skip is no error of the job: `error` of the result stays `null` when every other file ended done. `upload()` of one
@@ -265,7 +276,11 @@ const job = client.start("photos", files, {
 - **`chunkSize`** sends the files in chunks of that many, each through its own `prepareFile` calls, `beforeStart`
   and `/upload`, inside the one job: the first files upload while later chunks are still prepared. Two chunks are
   prepared and asked for at a time (`chunkConcurrency`, 1 to 6). Without it every file goes through one `/upload`,
-  which the route's `maxFiles` limits.
+  which the route's `maxFiles` and the server's body limit (`maxBodyBytes`) bound.
+- **A chunk whose `/upload` is refused** fails its own files, and the other chunks go on. One refusal is taken for the
+  whole job: an error that is not retryable and is not about that request's size (`TOO_MANY_FILES`,
+  `BODY_TOO_LARGE`), such as `UNAUTHORIZED`. The files of the chunks not yet asked then fail with that error, neither
+  prepared nor asked for; files already uploading go on, and `retry()` starts the failed ones again.
 
 ### Snapshots and React
 
@@ -462,11 +477,12 @@ const client = createCloudropClient<typeof cloudrop>({
 | Setting | What it does | Default |
 | --- | --- | --- |
 | `maxBatchSize` | The most files one call confirms, 1 to 100. | 32 |
-| `flushDelayMs` | How long a finished file waits for others before its batch is sent anyway. | 1500 |
+| `flushDelayMs` | How long a finished file waits for others before its batch is sent anyway, in milliseconds, 0 to 60,000. | 1500 |
 | `firstFlushSize`, `firstFlushDelayMs` | The size and the wait of a job's first batch, so its first files show as done early. | as the two above |
 
 - A batch is sent when it is full, when a file has waited its time, and at once when every file of a job has finished
-  its `PUT`s, so the last files of a job never wait.
+  its `PUT`s, so the last files of a job never wait. When a job's last file fails or is cancelled instead, the files
+  that wait are sent when their time is up.
 - Each file gets its own answer, what `/complete` would have said: one file's `PARTS_MISSING` sends only that file's
   parts again, one file's refusal fails only that file. A call that fails as a whole (the network, a `5xx`) is every
   file's failure, and each retries as after its own `/complete`.
@@ -476,7 +492,14 @@ const client = createCloudropClient<typeof cloudrop>({
   on the server). The client keeps to both: it counts each call's bytes, and when the server answers a smaller limit,
   it sends the same files again in calls that fit.
 - A server older than 1.1 has no `/complete-batch` and answers `404`: the client then confirms every file through
-  `/complete`, for as long as it lives. During a rolling deploy, either kind of server works.
+  `/complete`, those already waiting at once, for as long as it lives. A page on another origin never sees that `404`,
+  which a 1.0 server sends without CORS headers, only a request that failed. So until a `/complete-batch` call of the
+  client has been answered, a call that got no answer has its files ask `/complete` instead, and the first of those
+  the server answers settles it: the client stops batching. A network that is down answers neither, and the client
+  goes on batching. During a rolling deploy, either kind of server works; a client that met a 1.0 instance first keeps
+  to `/complete` until the page reloads.
+- One result of a kind the client does not know, as a newer server may send, fails that file alone with a
+  `SERVER_ERROR`; the other files of the call keep their answers.
 
 ### When /upload refuses one file
 
@@ -491,10 +514,10 @@ server started it) asks `/upload` again for itself alone, with the backoff above
   brings waits paused.
 - A refusal that is not retryable, such as a file over the size limit, fails the file at once.
 
-An `/upload` whose body the server finds too large (`413 BODY_TOO_LARGE`, as many files with large metadata can be) is
-asked again in pieces that fit the limit the answer names. Nothing was reserved for the refused request, and the files
-of each piece go on as if the job had asked for them that way. One file whose own request is too large fails with
-`BODY_TOO_LARGE`. `chunkSize` avoids the extra round trip.
+An `/upload` whose body the server finds too large (`413 BODY_TOO_LARGE`, as many files with large metadata can be)
+fails as a whole, as in 1.0: `done` resolves `{ data: null, error }`, and since 1.1 `error.details.limit` is the
+server's limit in bytes. Nothing was reserved for the refused request. The client does not split it: send a large job
+in chunks with [`chunkSize`](#before-the-upload-prepare-skip-and-chunk), each of which has its own `/upload`.
 
 ## Concurrency and order
 
@@ -575,7 +598,7 @@ that reloaded the tab:
 import { indexedDbBlobStore } from "cloudrop/persistence";
 
 const client = createCloudropClient<typeof cloudrop>({
-  namespace: userId,
+  namespace: userId, // required with `sources`, unless `account` is the user's id as a string
   persist: { includeSingle: true, sources: indexedDbBlobStore({ maxTotalBytes: 256 * 1024 * 1024 }) },
 });
 
@@ -588,17 +611,28 @@ for (const upload of unfinished ?? []) {
 ```
 
 - **`includeSingle`** also keeps the uploads sent in one `PUT`. After a reload, `resume()` sends such a file again
-  under its own ticket, without a new `/upload`.
+  under its own ticket, without a new `/upload`. When the page gives such an upload up (a failed `upload()`, a failed
+  file when the page hides, `close()`), its record stays only while the bucket holds no object of it. One whose `PUT`
+  landed is aborted, as a single `PUT` is without `includeSingle`: no lifecycle rule removes a stored object, as it
+  removes the parts of a multipart upload nobody resumed.
 - **`sources`** is a store for the files themselves, anything with the `put`, `get`, `remove` and `clear` of
   `FileSourceStore`. `indexedDbBlobStore()` from `cloudrop/persistence` keeps them in IndexedDB within `maxTotalBytes`
   (256 MiB), `maxFileBytes` and `maxFiles` (500), dropping the files kept longest first. With a source store,
   `resumable()` says for each upload whether its file is there (`hasLocalSource`), and `resume(upload)` needs no file.
-  The kept file passes the same check as a picked one before a byte is sent.
+  The kept file passes the same check as a picked one before a byte is sent; one that fails it is dropped from the
+  store, and `resume(upload)` answers `INVALID_INPUT` with `details.reason` `"no_local_source"`, as when no file was
+  kept: ask the user for the file.
+- **A client with `sources` needs a `namespace`**, or an `account` that is a string: the signed-in user's id. Without
+  one `createCloudropClient` throws `INVALID_CONFIG`. Under the shared default `""`, the browser's next user could
+  resume an upload from a file they never picked.
 - **A kept file goes** when its upload is done, cancelled, discarded or expired, on `forget()`, and on
-  `close({ abort: true })`, which drops every kept file of the namespace. A source store that fails (no room, private
-  browsing) never fails an upload: that upload resumes with the file picked again.
-- **`resumable(route, { where })`** lists only the uploads `where` answers true for. Each listed upload carries the
-  `metadata` and `fileMetadata` it started with, as copies; never its token or key.
+  `close({ abort: true })`, which drops every kept file of the namespace. A file whose upload ends before the store
+  wrote it is never written. A source store that fails (no room, private browsing) never fails an upload: that upload
+  resumes with the file picked again. A call of the store that takes over 10 seconds is no longer waited for, so a
+  store that hangs holds up neither `resumable()` nor `forget()` and `close()`.
+- **`resumable(route, { where })`** lists only the uploads `where` answers true for, and `where` sees the whole listed
+  upload, `hasLocalSource` included. Each listed upload carries the `metadata` and `fileMetadata` it started with, as
+  copies; never its token or key.
 - **A page still running cloudrop 1.0** in another tab deletes the records of single `PUT`s when it reads the store,
   as it deletes any record it does not know: those uploads then need a new `upload()`. Records of multipart uploads are
   read by both versions.
@@ -624,8 +658,9 @@ await refresh.flush(); // at the end of the upload
 
 - **`createStableEtaEstimator()`** answers `etaSeconds` only after 3.5 seconds and 2 % of the bytes, changes it at most
   every 1.8 seconds, and raises it only when the new estimate has been over 1.35 times the shown one for 6 seconds.
-  `stalled` is true when a file is being sent and no byte has moved for 6 seconds. It takes a job's snapshot or what
-  `useUpload` returns. The wording is yours.
+  `stalled` is true when a file is being sent and no byte has moved for 6 seconds. `etaSeconds` is 0 once every byte
+  is sent, and `null`, never 0, for a view without files and while a failed file is all that is left. It takes a job's
+  snapshot or what `useUpload` returns. The wording is yours.
 - **`createInvalidationCoalescer({ delayMs, run })`** calls `run` at most once per `delayMs` with every key scheduled
   since the last run, and never starts a run while one is in flight. `flush()` runs now; `cancel()` drops what waits.
 
@@ -653,7 +688,7 @@ await client.forget(); // then delete the user's unfinished uploads
 - **`close()` without options,** when another user signed in in another tab, stops each file as closing the tab would.
   A multipart upload sends no `/abort` and keeps its record, which the same user [resumes](resume.md) on a new client
   after signing in again, in this page or after a reload. A single `PUT` is cancelled unless the client keeps it
-  (`includeSingle`), and so is every file when persistence is off or unavailable.
+  (`includeSingle`) and the bucket has not stored it yet, and so is every file when persistence is off or unavailable.
 - **A file whose `/complete` may have finished** is kept, never deleted, either way.
 - **It resolves** once every file it stopped has ended and each `/abort` it sent was answered; it never rejects. A file
   in the middle of `/complete` waits for that answer, at most 2 minutes, and an `/upload` in flight for its own, at

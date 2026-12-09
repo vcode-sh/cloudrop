@@ -74,7 +74,9 @@ function readFiles(files: unknown): Result<FileInput[]> {
 }
 
 const isFunction = (value: unknown) => value === undefined || typeof value === "function";
-const isCount = (value: unknown, most: number) =>
+
+/** A whole number from 1 to `most`, which without one is the largest a number holds exactly. */
+export const isCount = (value: unknown, most: number = Number.MAX_SAFE_INTEGER): value is number =>
   Number.isInteger(value) && (value as number) >= 1 && (value as number) <= most;
 
 /** The steps before /upload, or null when the call asked for none; undefined when one of their options is wrong. */

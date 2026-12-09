@@ -4,7 +4,7 @@
 
 import type { UploadContext } from "./context.ts";
 import type { Job } from "./job-run.ts";
-import type { Upload } from "./upload.ts";
+import { resumesLater, type Upload } from "./upload.ts";
 
 /** What close() reads and sets, shared by every copy of a client's context, as its claims are. */
 export interface Lifetime {
@@ -57,13 +57,14 @@ export function closeClient({ lifetime, sources }: UploadContext, abort: boolean
 }
 
 /**
- * After close() without `abort`, lets a cancelled `upload` go as a closing tab would (M8-L2): a multipart upload a
- * reload can resume keeps its record and sends no /abort, and its lock goes, so a new client in this page can resume
- * it. True when it did; otherwise the caller ends the upload as any cancel does.
+ * After close() without `abort`, lets a cancelled `upload` go as a closing tab would (M8-L2): an upload a reload can
+ * resume keeps its record and sends no /abort, and its lock goes, so a new client in this page can resume it. True
+ * when it did; otherwise the caller ends the upload as any cancel does, also a kept single PUT the bucket already
+ * stored (M14-C14).
  */
 export function keptForResume(context: UploadContext, upload: Upload): boolean {
   const keeping = context.lifetime.closed?.abort === false;
-  if (!keeping || !upload.saved) return false;
+  if (!keeping || !resumesLater(upload)) return false;
   upload.dropped = true;
   upload.unlock();
   return true;

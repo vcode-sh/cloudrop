@@ -40,9 +40,7 @@ export async function resumable(
       expiresAt,
       metadata,
       ...(fileMetadata === undefined ? {} : { fileMetadata }),
-    }))
-    // A `where` that throws for an upload leaves that one out and the others listed (M14-C2).
-    .filter((upload) => !where || tryRead(() => (where as (upload: ResumableUpload) => unknown)(upload)));
+    }));
   if (context.sources.enabled) {
     await Promise.all(
       uploads.map(async (upload) => {
@@ -50,7 +48,10 @@ export async function resumable(
       }),
     );
   }
-  return ok(uploads);
+  // On the finished listing, `hasLocalSource` included, as useResumable filters. A `where` that throws for an upload
+  // leaves that one out and the others listed (M14-C2).
+  const passes = where as ((upload: ResumableUpload) => unknown) | undefined;
+  return ok(passes ? uploads.filter((upload) => tryRead(() => passes(upload))) : uploads);
 }
 
 /** forget() deletes the client's namespace, forget({ all: true }) every record of this browser (M3-U78). */

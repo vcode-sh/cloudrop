@@ -8,20 +8,23 @@ import { type CompleteResponse, LARGE_BODY_BYTES } from "../protocol/types.ts";
 import type { UploadContext } from "./context.ts";
 import type { Endpoints } from "./endpoints.ts";
 import { type Entry, isSettled } from "./entry.ts";
-import { aborted } from "./failures.ts";
+import { aborted, wasSent } from "./failures.ts";
 import type { Upload } from "./upload.ts";
 
 export interface BatchCompleteOptions {
   /** The most files one /complete-batch call confirms: 1 to 100. Default 32. A route takes at most its `maxFiles`. */
   maxBatchSize?: number;
-  /** How long a finished file waits for others, in milliseconds, before its batch is sent anyway. Default 1500. */
+  /** How long a finished file waits for others, in milliseconds, before its batch is sent anyway: 0 to 60,000. Default 1500. */
   flushDelayMs?: number;
   /**
    * The size of a job's first batch, such as 4, so its first files show as done early while the rest fill whole
    * batches. Default: `maxBatchSize`.
    */
   firstFlushSize?: number;
-  /** How long a job's first finished file waits before the first batch is sent, in milliseconds. Default: `flushDelayMs`. */
+  /**
+   * How long a job's first finished file waits before the first batch is sent, in milliseconds: 0 to 60,000. Default:
+   * `flushDelayMs`.
+   */
   firstFlushDelayMs?: number;
 }
 
@@ -66,8 +69,10 @@ export function createConfirm(
   const begun = new WeakSet<readonly Entry[]>();
   // What one call's body may weigh: the server's default cap, or less once it named its own (M14-C9).
   let budget = LARGE_BODY_BYTES;
-  // A server older than 1.1 has no /complete-batch: from its first 404 on, this client asks /complete (M14-C8).
+  // A server older than 1.1 has no /complete-batch: once that shows, this client asks /complete for good (M14-C8).
   let unbatched = false;
+  // Some /complete-batch call got an HTTP answer: the endpoint is there, and a call without an answer is the network's.
+  let reached = false;
 
   /**
    * The server takes fewer tokens or a smaller body than the call of `sent` files and `size` bytes had: notes what it
@@ -86,26 +91,58 @@ export function createConfirm(
     return true;
   }
 
-  /** The files of `batch` still to send: one cancelled since it was first sent ends aborted here. */
-  function wanted(batch: Waiting[]): Waiting[] {
+  /** The files of `batch` still to send: one cancelled since it was first sent gets `answer` here, and ends aborted. */
+  function wanted(batch: Waiting[], answer?: Answer): Waiting[] {
     return batch.filter((file) => {
-      if (file.cancelled) file.settle(fail(aborted()));
+      if (file.cancelled) file.settle(answer ?? fail(aborted()));
       return !file.cancelled;
     });
   }
 
-  /** Each file of `batch` through its own /complete. */
-  const singly = (batch: Waiting[]): void => {
-    for (const file of batch) void alone(file.upload).then(file.settle);
+  /** Each file of `batch` through its own /complete, whose answer `heard` hears first. */
+  const singly = (batch: Waiting[], heard?: (answer: Answer) => void): void => {
+    for (const file of batch) {
+      void alone(file.upload).then((answer) => {
+        heard?.(answer);
+        file.settle(answer);
+      });
+    }
   };
+
+  /** The server has no /complete-batch: every later file asks /complete, and so do those that wait, at once. */
+  function fallBack(): void {
+    unbatched = true;
+    for (const buffer of buffers.values()) {
+      clearTimeout(buffer.timer);
+      singly(buffer.waiting.splice(0));
+    }
+  }
+
+  /**
+   * The call for `batch` got no answer, and no call to this endpoint ever had one. A 1.0 server answers an endpoint it
+   * does not know without CORS headers, so a page on another origin sees its 404 as this failure: each file asks
+   * /complete, as after a 404, and the first of them the server answers shows that it is there and the batch endpoint
+   * is not. A network that is down answers neither, and the client goes on batching (M14-C8).
+   */
+  function unanswered(batch: Waiting[], error: CloudropError): void {
+    // A file cancelled meanwhile ends with the call's failure.
+    const asking = wanted(batch, fail(error));
+    // A call that left the page may have completed its files on a server whose answer was lost: that doubt stays,
+    // whatever /complete answers next, as after a /complete without an answer (upload.ts, S14).
+    for (const { upload } of asking) upload.mayBeComplete ||= wasSent(error);
+    singly(asking, (answer) => {
+      if (!reached && answer.error?.code !== "NETWORK_ERROR") fallBack();
+    });
+  }
 
   /** The call for `batch` failed as a whole with `error`: sent another way when that can help, or every file's. */
   function failed(route: string, batch: Waiting[], error: CloudropError): void {
     const buffer = buffers.get(route) as Buffer;
     if (error.code === "NOT_FOUND") {
-      unbatched = true;
-      void send(route, wanted(batch));
-    } else if (shrink(buffer, error, batch.length, bodyBytes(batch))) {
+      fallBack();
+      singly(wanted(batch));
+    } else if (error.code === "NETWORK_ERROR" && !reached) unanswered(batch, error);
+    else if (shrink(buffer, error, batch.length, bodyBytes(batch))) {
       buffer.waiting.unshift(...wanted(batch));
       check(route);
     }
@@ -121,6 +158,7 @@ export function createConfirm(
     if (unbatched) return singly(batch);
     if (batch.length === 0) return;
     const { data, error } = await endpoints.completeBatch(batch.map((file) => file.upload.ticket.token));
+    if (error?.code !== "NETWORK_ERROR") reached = true;
     if (error) return failed(route, batch, error);
     for (const [index, file] of batch.entries()) file.settle(data[index] as Answer);
   }
@@ -128,11 +166,13 @@ export function createConfirm(
   /** Whether what waits is sent now: a batch is full, a file has waited its time, or a job has drained. */
   function isDue({ waiting, limit }: Buffer, now: number): boolean {
     const most = Math.min(maxBatchSize, limit);
-    const early = waiting.some((file) => !begun.has(file.upload.entry.peers));
+    // Each job once, however many of its files wait.
+    const jobs = [...new Set(waiting.map((file) => file.upload.entry.peers))];
+    const early = jobs.some((peers) => !begun.has(peers));
     return (
       waiting.length >= Math.min(most, early ? firstFlushSize : most) ||
       waiting.some((file) => file.dueAt <= now) ||
-      waiting.some((file) => file.upload.entry.peers.every((peer) => isSettled(peer) || held.has(peer)))
+      jobs.some((peers) => peers.every((peer) => isSettled(peer) || held.has(peer)))
     );
   }
 

@@ -307,8 +307,10 @@ client's list before `where`.
 `resumeUpload(upload, file)` continues a record with the file the user picked again, as one more upload in the hook's
 `files`, which every component on the hook's route shows. A browser never gives a page a file back after a reload, so
 the user has to pick it, unless the client keeps the files itself
-([`persist.sources`](client.md#keep-the-files-for-a-resume)): then `upload.hasLocalSource` says whether the file is
-there, and `resumeUpload(upload)` needs none. What counts as the same file, and what the server is asked first:
+([`persist.sources`](client.md#keep-the-files-for-a-resume), which needs the client's `namespace`): then
+`upload.hasLocalSource` says whether the file is there, and `resumeUpload(upload)` needs none. A file the upload's
+`prepareFile` replaced is the one to pass: `resumeUpload` runs no `prepareFile`, so run the picked file through the
+same step first. What counts as the same file, and what the server is asked first:
 [Resume after reload](resume.md).
 
 `discard(upload)` drops a listed upload without its file: the client's

@@ -1,7 +1,8 @@
 // Contract: M14-C15 through createStableEtaEstimator with an injected clock: no estimate in the first 3.5 s or before
 // 2 % of the bytes, then the bytes left over the average speed; the estimate changes at most every 1.8 s, goes down
 // freely, and goes up only once the new one has been over 1.35 times the shown one for 6 s; no byte for 6 s is a stall;
-// a job that sends nothing (paused, completing) has no estimate and is no stall.
+// a job that sends nothing (paused, completing) has no estimate and is no stall; and 0 is answered only for a job that
+// is through, never for an empty view or one whose remaining files failed.
 // Oracle: a job of 100 MB at exactly 1 MB/s, where every sample is 1,000,000 bytes per second and the estimates are
 // worked by hand; for a changed speed, how the shown estimate relates to the one shown before the change.
 
@@ -43,6 +44,21 @@ function drive(size = 100 * MB) {
 }
 
 describe("createStableEtaEstimator", () => {
+  it.each([
+    { name: "an empty view", files: [], totals: { bytes: 0, size: 0 } },
+    // A failed file is left out of the bytes: 0 of 0 when every file failed, all of them when the others are done.
+    { name: "a job whose every file failed", files: [{ status: "failed" as const }], totals: { bytes: 0, size: 0 } },
+    {
+      name: "a job whose last file failed",
+      files: [{ status: "done" as const }, { status: "failed" as const }],
+      totals: { bytes: 5 * MB, size: 5 * MB },
+    },
+  ])("answers no estimate, not 0, where no byte is on its way and the job is not through: $name", (snapshot) => {
+    const estimator = createStableEtaEstimator({ now: () => 0 });
+
+    expect(estimator.update(snapshot)).toEqual({ etaSeconds: null, stalled: false });
+  });
+
   it("answers nothing for the first 3.5 s, then the bytes left over the speed", () => {
     const job = drive();
     // 1 MB/s: after 3.5 s, 96.5 MB are left.
