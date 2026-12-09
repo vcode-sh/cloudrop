@@ -208,7 +208,7 @@ them into `RATE_LIMITED` or `STORAGE_ERROR` before a browser sees them (see [How
 
 ## Database store file API errors
 
-With a [database store](store.md), `cloudrop.api.file`, `files`, `allFiles`, `usage`, `revokeUploads`, `deleteFile`,
+With a [database store](store.md), `cloudrop.api.file`, `files`, `allFiles`, `usage`, `revokeUploads`, `expireUpload`, `deleteFile`,
 `eraseOwner`, `reopenOwner`, `reconcile` and `sweep` answer these. Without a store each answers `INVALID_CONFIG`: "api.<name> needs a
 database store. Pass store to createCloudrop." `allFiles` answers `INVALID_CONFIG` too with a store written by hand
 that has no `listAll` method.
@@ -229,7 +229,7 @@ id; the next sweep, or the next call, finishes the work.
 
 | Code | Thrown by | What to do |
 | --- | --- | --- |
-| `INVALID_CONFIG` | `createCloudrop`, `route`, `r2`, `s3`, `createCloudropClient`, `toNextHandler`, `toNodeHandler`, a plugin's `extendRoute`, and the store adapters (`sqlStore`, `drizzleStore`, `prismaStore`); a store also throws it on its first call when a table or column is missing, which the handler logs while answering a retryable `SERVER_ERROR` | Fix the option the message names. A missing setting names its environment variable when there is one; a missing column names its table. |
+| `INVALID_CONFIG` | `createCloudrop`, `route`, `r2`, `s3`, `createCloudropClient`, `indexedDbBlobStore`, `defineMinimalStore`, `toNextHandler`, `toNodeHandler`, a plugin's `extendRoute`, and the store adapters (`sqlStore`, `drizzleStore`, `prismaStore`); a store also throws it on its first call when a table or column is missing, which the handler logs while answering a retryable `SERVER_ERROR` | Fix the option the message names. A missing setting names its environment variable when there is one; a missing column names its table. |
 
 Settings read from the environment (`CLOUDROP_SECRET`, `CLOUDROP_R2_*`, `CLOUDROP_S3_*`) are reported on the first
 request instead of thrown, and `INVALID_CONFIG` then arrives in a result: the handler logs it (again only when the

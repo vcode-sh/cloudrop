@@ -24,11 +24,14 @@ const uploads = createUploads({
   quotaBytes: settings.quotaBytes,
 });
 
+const shutdown = new AbortController();
+
 /** Every page in one call; a failed listing stops the run, and the next run starts over. */
 async function sweepOnce() {
-  const { data, error } = await uploads.api.sweep({ all: true, signal: AbortSignal.timeout(SWEEP_TIME_LIMIT_MS) });
+  const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIME_LIMIT_MS)]);
+  const { data, error } = await uploads.api.sweep({ all: true, signal });
   if (error) {
-    console.error(`Sweep stopped: ${error.message} The next run retries.`);
+    if (!shutdown.signal.aborted) console.error(`Sweep stopped: ${error.message} The next run retries.`);
     return;
   }
   // Its onComplete may have recorded the file, so the sweep keeps the object: check each one by hand.
@@ -40,11 +43,23 @@ async function sweepOnce() {
   );
 }
 
-await sweepOnce();
-const timer = setInterval(sweepOnce, settings.sweepIntervalMs);
+let timer: ReturnType<typeof setTimeout> | undefined;
+let running: Promise<void> = Promise.resolve();
+// Chained setTimeout prevents overlapping sweeps when sweepIntervalMs is shorter than SWEEP_TIME_LIMIT_MS.
+const schedule = () => {
+  if (shutdown.signal.aborted) return;
+  timer = setTimeout(() => {
+    running = sweepOnce().finally(schedule);
+  }, settings.sweepIntervalMs);
+};
+running = sweepOnce();
+await running;
+schedule();
 console.info(`Worker sweeping every ${settings.sweepIntervalMs / 60_000} minutes`);
 const stop = async () => {
-  clearInterval(timer);
+  shutdown.abort();
+  clearTimeout(timer);
+  await running;
   await db.$client.end();
   process.exit(0);
 };

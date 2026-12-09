@@ -32,20 +32,29 @@ const announcement = (totals: Totals, isUploading: boolean): string =>
 
 /** Every file of the route, from any component's useUpload("files"), with the controls that act on all of them. */
 export function UploadList() {
-  const { files, totals, isUploading, pause, resume, abort, retry, clear } = useUpload("files");
-  // From the hooks' contracts: pause() acts on queued and uploading files, resume() on paused ones, and abort() on every
-  // file not ended done or aborted, failed ones included. clear() removes only uploads whose every file ended done or
-  // aborted: a failed file keeps its upload for retry(), so Clear finished waits until no file has failed.
-  const pausable = files.some((file) => file.status === "queued" || file.status === "uploading");
+  const { files, totals, isUploading, startError, pause, resume, abort, retry, clear } = useUpload("files");
+  // From the hooks' contracts: pause() acts on queued, preparing and uploading files, resume() on paused ones, and
+  // abort() on every file not ended done, aborted or skipped (failed ones included). clear() removes only uploads whose
+  // every file ended done, aborted or skipped: a failed file keeps its upload for retry().
+  const pausable = files.some(
+    (file) => file.status === "queued" || file.status === "preparing" || file.status === "uploading",
+  );
   const hasPaused = files.some((file) => file.status === "paused");
-  const cancellable = files.some((file) => file.status !== "done" && file.status !== "aborted");
-  const clearable = totals.failed === 0 && totals.done + totals.aborted > 0;
+  const cancellable = files.some(
+    (file) => file.status !== "done" && file.status !== "aborted" && file.status !== "skipped",
+  );
+  const clearable = totals.failed === 0 && totals.done + totals.aborted + totals.skipped > 0;
   return (
     <>
       {/* Rendered before the first file, so that a screen reader is already listening when it changes. */}
       <p role="status" className="sr-only">
         {announcement(totals, isUploading)}
       </p>
+      {startError && (
+        <p role="alert" className="text-destructive text-sm">
+          {startError.message}
+        </p>
+      )}
       {files.length > 0 && (
         <section aria-labelledby="uploads-heading" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

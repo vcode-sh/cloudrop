@@ -615,9 +615,11 @@ for (const upload of unfinished ?? []) {
   file when the page hides, `close()`), its record stays only while the bucket holds no object of it. One whose `PUT`
   landed is aborted, as a single `PUT` is without `includeSingle`: no lifecycle rule removes a stored object, as it
   removes the parts of a multipart upload nobody resumed.
-- **`sources`** is a store for the files themselves, anything with the `put`, `get`, `remove` and `clear` of
-  `FileSourceStore`. `indexedDbBlobStore()` from `cloudrop/persistence` keeps them in IndexedDB within `maxTotalBytes`
-  (256 MiB), `maxFileBytes` and `maxFiles` (500), dropping the files kept longest first. With a source store,
+- **`sources`** is a store for the files themselves, anything with the `put`, `get`, `remove`, `clear` and optional
+  `has` of `FileSourceStore` (implementing `has` avoids reading full `File` blobs during `resumable()`).
+  `indexedDbBlobStore()` from `cloudrop/persistence` implements all five and stores lightweight metadata and file bytes
+  in separate `meta` and `blobs` object stores inside `cloudrop-files` within `maxTotalBytes` (256 MiB), `maxFileBytes`
+  and `maxFiles` (500), dropping the files kept longest first without reading stored blobs. With a source store,
   `resumable()` says for each upload whether its file is there (`hasLocalSource`), and `resume(upload)` needs no file.
   The kept file passes the same check as a picked one before a byte is sent; one that fails it is dropped from the
   store, and `resume(upload)` answers `INVALID_INPUT` with `details.reason` `"no_local_source"`, as when no file was

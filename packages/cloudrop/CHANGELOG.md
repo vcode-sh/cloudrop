@@ -64,8 +64,10 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
 - **`POST /complete-batch`: many files in one request.** The server verifies every file in the storage at once (up to
   `verifyConcurrency`, 8 by default) while no database connection is held, then runs the route's new
   `onCompleteBatch` once with every verified file, in one transaction on a transactional store: one lock, one quota
-  write, one insert of many rows. An item it answers `{ ok: false, error }` is refused alone and its object deleted;
-  a throw rolls the batch back and keeps every object for the retry. `afterCompleteBatch` runs once after the commit,
+  write, one insert of many rows. When at least one item is accepted, refused items (`{ ok: false, error }`) are ended
+  `rejected` atomically inside that same transaction and their objects deleted (write through `tx` only for accepted
+  items); when `onCompleteBatch` throws or refuses every item, the whole transaction rolls back, with a throw keeping
+  every object for retry. `afterCompleteBatch` runs once after the commit,
   for one queue call. A route with only `onComplete` still gains the single request and the parallel verification,
   each file in its own transaction. On the client, `batchComplete: true` collects finished files and sends them
   together, at most `maxBatchSize` (32) or after `flushDelayMs` (1500), with an optional quick first flush. A 1.0.x
@@ -98,10 +100,11 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
 - **Unfinished uploads carry their metadata**, and `client.resumable(route, { where })` and
   `useResumable(route, { where })` list only the ones a page asks for; never a token or a key (`M14-C1`, `M14-C2`).
 - **Resume without picking the file again.** `persist: { includeSingle, sources }` keeps single-`PUT` uploads too and
-  keeps each picked file in a `FileSourceStore`; `resume(upload)` then needs no file. The new entry
-  `cloudrop/persistence` has `indexedDbBlobStore({ maxTotalBytes, maxFileBytes, maxFiles })`, which keeps files in
-  IndexedDB within its limits, oldest out first. A client that keeps files needs a `namespace`, so one user's kept
-  files are never another's (`M14-C13`, `M14-C14`, `M14-C17`).
+  keeps each picked file in a `FileSourceStore` (with optional `has()` so `resumable()` skips reading full Blobs);
+  `resume(upload)` then needs no file. The new entry `cloudrop/persistence` has `indexedDbBlobStore({ maxTotalBytes,
+  maxFileBytes, maxFiles })`, which stores lightweight metadata and file bytes in separate IndexedDB stores within its
+  limits, oldest out first, caching its connection across calls. A client that keeps files needs a `namespace`, so one
+  user's kept files are never another's (`M14-C13`, `M14-C14`, `M14-C17`).
   Guide: [Keep the files for a resume](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/client.md#keep-the-files-for-a-resume).
 - **More parallel PUTs:** `concurrency` takes 1 to 32 or `{ start, max }`, and `"auto"` grows to 12 on a link that
   carries it (`M14-C10`).
@@ -127,8 +130,8 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
 
 ### Changed
 
-- **Sizes.** `cloudrop/client` is 18.77 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.02 kB, `cloudrop/persistence`
-  1.01 kB; the server bundled is 35.17 kB (30.94 kB), and 58.1 kB with `sqlStore` (47.92 kB). The ceilings of the
+- **Sizes.** `cloudrop/client` is 19.08 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.2 kB, `cloudrop/persistence`
+  1.04 kB; the server bundled is 35.39 kB (30.94 kB), and 58.44 kB with `sqlStore` (47.92 kB). The ceilings of the
   entries that grew were raised to about 25% over these (`M14-R1`).
 - **The store's code shape is version 2.** A store built by a 1.0.x copy of cloudrop beside a 1.1 server is refused as
   installed twice, as any second copy is. Install cloudrop once (`M14-R2`).

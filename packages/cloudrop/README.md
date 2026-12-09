@@ -1,12 +1,13 @@
 # cloudrop
 
 Direct-to-bucket file uploads for Cloudflare R2 and S3-compatible storage. Your server decides who may upload and signs
-short-lived links; the browser sends the bytes straight to the bucket, with progress, retries, pause and resume after a
-reload.
+short-lived links; the browser sends the bytes straight to the bucket, with progress, retries, pause, resume after a
+reload (even without re-picking files), pre-upload pipelines, and batched completion for bulk uploaders.
 
 From 1.0 the public API follows semantic versioning
-([Stability](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/stability.md)); every change is in the
-[changelog](https://github.com/vcode-sh/cloudrop/blob/main/packages/cloudrop/CHANGELOG.md).
+([Stability](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/stability.md)); see the
+[highlights](https://github.com/vcode-sh/cloudrop/blob/main/CHANGELOG.md) and the full
+[package changelog](https://github.com/vcode-sh/cloudrop/blob/main/packages/cloudrop/CHANGELOG.md).
 
 ```bash
 npm i cloudrop    # or: bun add cloudrop, pnpm add cloudrop
@@ -75,12 +76,17 @@ the signed-in user's ID as `account`, and a route with a store refuses an upload
 someone else. A bearer token for your API goes in the client's `headers` option, which never reaches the bucket.
 
 `onComplete` runs at least once per file: a client that lost the answer to `/complete` asks again, so make it
-idempotent before it sends an email or calls a webhook. To keep a row per upload in your own database, with a quota per
-user, revocation, a listing of each user's files, one file per user on routes such as avatars (`replace: true`),
-erasure of a user's files (`api.eraseOwner`) and a sweep for abandoned uploads, pass a store from `cloudrop/adapters/sql`,
-`cloudrop/adapters/drizzle` or `cloudrop/adapters/prisma`. With a store, `onComplete` runs once per file, except after a
-crash, a throw or a run longer than its lease; only its writes through `tx` on Postgres with `transaction: true` commit
-exactly once: [Database store](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/store.md#what-it-guarantees).
+idempotent before it sends an email or calls a webhook. For bulk uploads, add `onCompleteBatch` and `fileMetadata` on
+your route, `batchComplete: true`, `prepareFile`, `beforeStart` and `chunkSize` on the client, and
+`indexedDbBlobStore()` from `cloudrop/persistence` so interrupted uploads resume without re-picking files.
+
+To keep a row per upload in your own database, with a quota per user, revocation, a listing of each user's files,
+one file per user on routes such as avatars (`replace: true`), erasure of a user's files (`api.eraseOwner`) and a sweep
+for abandoned uploads, pass a store from `cloudrop/adapters/sql`, `cloudrop/adapters/drizzle` or
+`cloudrop/adapters/prisma` (or wrap your own with `defineStore` / `defineMinimalStore` from `cloudrop/store`; set
+`usageTracking: "external"` if you already count usage in your own tables). With a store, `onComplete` runs once per
+file, except after a crash, a throw or a run longer than its lease; only its writes through `tx` on Postgres with
+`transaction: true` commit exactly once: [Database store](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/store.md#what-it-guarantees).
 
 ## Testing your app
 

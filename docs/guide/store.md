@@ -793,9 +793,10 @@ completed file, `replace`, `revokeUploads`, `deleteFile`, the listings and the s
 | | With `usageTracking: "external"` |
 | --- | --- |
 | `quota` | Refused when the server starts: `createCloudrop` throws `INVALID_CONFIG` naming `quota` and `usageTracking`, rather than pass a limit nothing enforces. The store says how it counts in its `usageTracking` property, which a spread copy keeps; its `reserve` refuses a limit too, should one still reach it, with `INVALID_CONFIG` in the log and a retryable `SERVER_ERROR` for the client. Remove `quota`, and admit or refuse files in the route's `admit` and `onComplete`, inside your own transaction. |
+| `erase` | Refused when the server starts: `createCloudrop` throws `INVALID_CONFIG` naming `erase` and `usageTracking`, because the erase mark lives in the usage table. |
 | `api.usage(owner)` | Counted from the owner's rows on every call: exact, and as slow as reading every row the owner ever had. No erase mark. |
 | `api.reconcile()` | Repairs nothing and answers `{ checked: 0, repaired: 0 }`: there is no counter to drift. |
-| `api.eraseOwner(owner)` | Refused the same way as `quota`: the erase mark lives in the usage table. Refuse the owner's uploads in `authorize`, then call `api.revokeUploads(owner)` and `api.deleteFile` for each file `api.files` lists. `api.reopenOwner` answers `reopened: false`, and the sweep's erase pass finds no owner. |
+| `api.eraseOwner(owner)` | Answers `INVALID_CONFIG`: the erase mark lives in the usage table. Refuse the owner's uploads in `authorize`, then call `api.revokeUploads(owner)` and `api.deleteFile` for each file `api.files` lists. `api.reopenOwner` answers `reopened: false`, and the sweep's erase pass finds no owner. |
 
 The default, `"internal"`, is what every store did before 1.1. Changing a running app from `"internal"` to
 `"external"` needs no migration: the usage table is left as it is and no longer read. Going back needs the counters

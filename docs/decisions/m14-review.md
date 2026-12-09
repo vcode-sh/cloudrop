@@ -8,11 +8,11 @@ Rulings made while the parts of 1.1.0 were put together and reviewed before rele
 - **Decision:** The ceilings in `scripts/size-limit.config.ts` that 1.1.0's features reach are raised to about 25% over
   the size measured for the release, as the owner set them for 1.0 (`M12-P1`). The owner said so again for this
   release (2026-12-09): a ceiling is raised rather than a feature cut. Measured 2026-12-09, with
-  the new ceiling: `cloudrop/client` 18.77 kB (14.33 kB in 1.0.1), 18 to 23 kB; `cloudrop` summed 50.06 kB, 60 to
-  63 kB; `cloudrop (bundled)` 35.17 kB, 40 to 44 kB; `cloudrop + adapters/sql (bundled)` 58.1 kB, 60 to 72 kB;
-  `cloudrop/adapters/sql` 32.58 kB, 32 to 40 kB; `cloudrop/adapters/drizzle` 34.48 kB, 34 to 42 kB;
-  `cloudrop/adapters/prisma` 32.07 kB, 32 to 39 kB; `cloudrop/store` 17.87 kB, 20 to 22 kB. `cloudrop/persistence`
-  (1.01 kB) gets its own ceiling of 2 kB. The helpers
+  the new ceiling: `cloudrop/client` 19.08 kB (14.33 kB in 1.0.1), 18 to 23 kB; `cloudrop` summed 50.38 kB, 60 to
+  63 kB; `cloudrop (bundled)` 35.39 kB, 40 to 44 kB; `cloudrop + adapters/sql (bundled)` 58.44 kB, 60 to 72 kB;
+  `cloudrop/adapters/sql` 32.73 kB, 32 to 40 kB; `cloudrop/adapters/drizzle` 34.63 kB, 34 to 42 kB;
+  `cloudrop/adapters/prisma` 32.23 kB, 32 to 39 kB; `cloudrop/store` 18.02 kB, 20 to 22 kB. `cloudrop/persistence`
+  (1.04 kB) gets its own ceiling of 2 kB. The helpers
   (`createStableEtaEstimator`, `createInvalidationCoalescer`) and `indexedDbBlobStore` stay outside what
   `createCloudropClient` imports, so an app that uses none of them ships none of them.
 - **Why:** The client gained the pre-upload pipeline, batched completion, file sources, single-`PUT` records and

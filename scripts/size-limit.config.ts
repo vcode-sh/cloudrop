@@ -47,7 +47,7 @@ export default [
   // 2.26 kB. After /abort's `keep` (M3-U94): cloudrop 37.09 kB. Measured 2026-11-21 for 0.6.0: cloudrop 46.79 kB,
   // next 0.83 kB, node 2.35 kB.
   // On 2026-11-22: cloudrop 47.08 kB before the store's code left index.js's chunks, 40.29 kB after (M12-S1).
-  // Measured 2026-12-09 for 1.1.0 (batched completion, admission, events, deferred multipart): 50.06 kB. Every
+  // Measured 2026-12-09 for 1.1.0 (batched completion, admission, events, deferred multipart): 50.38 kB. Every
   // ceiling that release reaches is about 25% over its measured size, as the owner asked again for it (M14-R1).
   { name: "cloudrop", path: withImportedChunks("index.js"), gzip: true, limit: "63 kB", ...summed },
   { name: "cloudrop/next", path: withImportedChunks("next.js"), gzip: true, limit: "2 kB", ...summed },
@@ -63,7 +63,7 @@ export default [
   // each adapter carries it and counts only the files index.js does not load (M12-S3); measured 2026-11-22: sql
   // 22.06 kB, drizzle 23.8 kB, prisma 21.54 kB. Counted with index.js's chunks they were 35.61, 37.35 and 35.09 kB.
   // Measured 2026-12-09 for 1.1.0, with the batch methods and the batch completion code the store carries: sql
-  // 32.58 kB, drizzle 34.48 kB, prisma 32.07 kB (M14-R1).
+  // 32.73 kB, drizzle 34.63 kB, prisma 32.23 kB (M14-R1).
   { name: "cloudrop/adapters/sql", path: beyondCloudrop("adapters/sql.js"), gzip: true, limit: "40 kB", ...summed },
   {
     name: "cloudrop/adapters/drizzle",
@@ -80,7 +80,7 @@ export default [
     ...summed,
   },
   // defineStore and the store's code, for a hand-written store, counted as the adapters are (M12-S2, M12-S3). Measured
-  // 2026-11-22 when it was added: 10.64 kB; 17.87 kB on 2026-12-09 for 1.1.0 (M14-R1).
+  // 2026-11-22 when it was added: 10.64 kB; 18.02 kB on 2026-12-09 for 1.1.0 (M14-R1).
   { name: "cloudrop/store", path: beyondCloudrop("store.js"), gzip: true, limit: "22 kB", ...summed },
   // Its own file only: index.js and client.js, which it imports, are the cloudrop and cloudrop/client budgets, and
   // only an app's tests load it (M9-T2). Measured 2026-11-21: 12.71 kB when it was added, 14.17 kB for 0.6.0.
@@ -97,7 +97,7 @@ export default [
   // `keep` (M3-U94), 29.55 kB at 0.3.0 and 30.76 kB after onDelete and the file filters, when the ceiling went from 30
   // to 32 kB (M10-D10). 0.6.0's features and review fixes pass 32 kB: the owner set 36 kB for 0.6.0 (M11-R100).
   // Measured 2026-11-21 for 0.6.0: 34.71 kB. 28.25 kB on 2026-11-22 once the store's code left it (M12-S1), 29.47 kB
-  // at the end of the 1.0 branch, 35.17 kB on 2026-12-09 for 1.1.0 (M14-R1).
+  // at the end of the 1.0 branch, 35.39 kB on 2026-12-09 for 1.1.0 (M14-R1).
   {
     name: "cloudrop (bundled)",
     path: join(dist, "index.js"),
@@ -113,7 +113,7 @@ export default [
     path: [join(dist, "index.js"), join(dist, "adapters/sql.js")],
     import: { [join(dist, "index.js")]: "{ createCloudrop }", [join(dist, "adapters/sql.js")]: "{ sqlStore }" },
     gzip: true,
-    // 58.1 kB on 2026-12-09 for 1.1.0 (M14-R1).
+    // 58.44 kB on 2026-12-09 for 1.1.0 (M14-R1).
     limit: "72 kB",
     modifyEsbuildConfig: quietBareImport,
   },
@@ -121,7 +121,7 @@ export default [
   // (M3-U91), 11.03 kB after M4a (M4-F23), 11.09 kB after the /upload idempotency key (M5-T104), 11.3 kB after
   // discard() (M3-U93), 11.32 kB once it sends `keep` (M3-U94). Measured 2026-11-21 for 0.6.0: 13.48 kB.
   // 14.33 kB at 1.0.1. 1.1.0's pre-upload pipeline, batched completion, file sources, single-PUT records and deferred
-  // tickets bring it to 18.77 kB, measured 2026-12-09: the owner said the ceiling is raised rather than the work cut,
+  // tickets bring it to 19.08 kB, measured 2026-12-09: the owner said the ceiling is raised rather than the work cut,
   // so it goes from 18 to 23 kB, about 25% over the measured size as the others are (M14-R1).
   {
     name: "cloudrop/client",
@@ -131,7 +131,7 @@ export default [
     limit: "23 kB",
   },
   // Bundled and minified without the client's chunks: indexedDbBlobStore, which only an app that keeps picked files
-  // for a resume without re-picking imports (M14-C17). Measured 2026-12-09: 1.01 kB.
+  // for a resume without re-picking imports (M14-C17). Measured 2026-12-09: 1.04 kB.
   {
     name: "cloudrop/persistence",
     path: join(dist, "persistence.js"),

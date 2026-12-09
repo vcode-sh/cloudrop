@@ -109,7 +109,7 @@ withProfile(
     await keep();
     await album("beta");
     await page.getByLabel("Connections", { exact: true }).selectOption("1");
-    await delay("1000");
+    await delay("3000");
     await chooseOnDisk(page, large.path);
     await upload(page);
     await partOneStored(page);
@@ -158,7 +158,7 @@ test("in a WebKit private window, whose IndexedDB refuses a File, the upload is 
   await signIn(page);
   await page.getByLabel(/Keep the files for a resume/).check();
   await page.getByLabel("Connections", { exact: true }).selectOption("1");
-  await page.getByLabel(/Delay every bucket PUT by/).fill("1000");
+  await page.getByLabel(/Delay every bucket PUT by/).fill("3000");
   await chooseOnDisk(page, file.path);
   await upload(page);
   await partOneStored(page);

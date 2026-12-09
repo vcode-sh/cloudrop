@@ -45,8 +45,8 @@ export const UploadRow = memo(function UploadRow({ file }: { file: FileItem }) {
   };
   const state = ATTACHMENT_STATE[file.status];
   const Icon = ICONS[state];
-  const moving = file.status === "queued" || file.status === "uploading";
-  const ended = file.status === "done" || file.status === "aborted";
+  const moving = file.status === "queued" || file.status === "preparing" || file.status === "uploading";
+  const ended = file.status === "done" || file.status === "aborted" || file.status === "skipped";
   return (
     <li ref={row} tabIndex={-1} className="rounded-3xl outline-offset-2 focus-visible:outline-2">
       <Attachment state={state} className="w-full">

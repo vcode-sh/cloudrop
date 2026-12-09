@@ -179,7 +179,7 @@ failure never throws: `error.code` is for your code to branch on (`UNAUTHORIZED`
 | `cloudrop/adapters/sql` | `sqlStore` with node-postgres, postgres.js, `node:sqlite` and Cloudflare D1 executors |
 | `cloudrop/adapters/drizzle` | `drizzleStore` and the table definitions for Drizzle on Postgres and SQLite (drizzle-orm 0.45 or later) |
 | `cloudrop/adapters/prisma` | `prismaStore` for Prisma 7 |
-| `cloudrop/store` | `defineStore` and the store types, for a database store you write yourself |
+| `cloudrop/store` | `defineStore`, `defineMinimalStore` and the store types, for a database store you write yourself |
 | `cloudrop/testing` | `testBucket`, `testClient` and `memoryStore`: your routes and a whole upload in your tests, with no bucket or browser |
 | `cloudrop/plugins` | `contentChecks`: the server reads each file's first bytes and refuses one whose content is not what it claims |
 
@@ -266,7 +266,7 @@ Start at the [documentation index](docs/README.md). The guides:
 
 ## Status
 
-cloudrop 1.0 is stable. The exports of every entry, documented behaviour, the error codes and their HTTP statuses, the
+cloudrop is stable from 1.0 onward. The exports of every entry, documented behaviour, the error codes and their HTTP statuses, the
 wire protocol, the token format, the command's flags and the guaranteed table columns follow semantic versioning:
 what a minor may add, and what only a major changes, is in [Stability](docs/guide/stability.md). The plugin API is
 marked experimental and stays outside that promise.

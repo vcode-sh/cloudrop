@@ -62,7 +62,7 @@ A patch release fixes bugs, and changes behaviour only to match what the documen
 What semver promises depends on who writes the code on each side of a type.
 
 - **Types an app calls, which is most of the API:** covered as above.
-- **Interfaces an app implements:** `StorageDriver`, `CloudropStore` and `SqlExecutor`. A minor release may add an
+- **Interfaces an app implements:** `StorageDriver`, `CloudropStore`, `SqlExecutor` and `FileSourceStore`. A minor release may add an
   optional member to one of them, never a required one. A required member waits for a major release. A store you wrote
   yourself and wrapped with `defineStore` keeps compiling and working across minor releases.
 - **The plugin API:** `CloudropPlugin`, `ServerHooks` with its contexts (`BeforeUploadContext`, `AfterVerifyContext`,

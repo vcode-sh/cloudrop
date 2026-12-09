@@ -178,11 +178,12 @@ they were.
   waiting out `flushDelayMs` after the fallback would be the only ones of the client still
   delayed. A delay over 24.8 days overflows `setTimeout`, which then fires at once, and a file that waits a minute
   for its batch serves no page.
-- **If wrong:** A file that fails or is cancelled last, instead of finishing, leaves the others to the delay. A file
-  retried after a failed call arrives alone and is sent once the files of its job are back or the delay passed. A
-  client whose first batch call met an outage that ended before its `/complete` calls left stops batching against a
-  1.1 server, until the page reloads; so does a page that met a 1.0 instance during a rolling deploy. In an outage
-  that began before any batch call was answered, each attempt costs the batch call and one `/complete` per file.
+- **If wrong:** A file retried after a failed call arrives alone and is sent once the files of its job are back or the
+  delay passed. A client whose first batch call met an outage that ended before its `/complete` calls left stops
+  batching against a 1.1 server, until the page reloads; so does a page that met a 1.0 instance during a rolling deploy.
+  In an outage that began before any batch call was answered, each attempt costs the batch call and one `/complete` per
+  file. (When the last active peer of a job fails, cancels, or is skipped, `job.ts` notifies `confirm.drain`, so waiting
+  files flush immediately rather than waiting out `flushDelayMs`.)
 - **Status:** in force.
 - **Visible in:** `src/client/confirm.ts`, `src/client/answers.ts`, `src/client/upload.ts`, `src/client/options.ts`,
   `src/client/confirm.test.ts`, `src/client/confirm-fallback.test.ts`, `src/client.test.ts`.

@@ -6,14 +6,17 @@ import { orpc } from "@/lib/orpc";
 import { useUploads } from "@/lib/upload";
 import { cn } from "@/lib/utils";
 import { announcement, UploadRow } from "./upload-row";
-import { useRefreshFilesWhenDone } from "./use-refresh-files";
+import { useRefreshFiles } from "./use-refresh-files";
 
 /** The avatar route: one image of at most 2 MB, sent in one PUT; the server keeps the newest and deletes the last. */
 export function AvatarPicker() {
   const avatar = useQuery(orpc.files.avatar.queryOptions());
   const { useUpload } = useUploads();
-  const { files, totals, isUploading, getInputProps } = useUpload("avatar", { accept: "image/*" });
-  useRefreshFilesWhenDone(totals.done);
+  const refreshFiles = useRefreshFiles();
+  const { files, totals, isUploading, startError, getInputProps } = useUpload("avatar", {
+    accept: "image/*",
+    onUploaded: refreshFiles,
+  });
   const latest = files.at(-1);
 
   return (
@@ -38,6 +41,11 @@ export function AvatarPicker() {
           <p role="status" className="sr-only">
             {announcement(totals, isUploading)}
           </p>
+          {startError && (
+            <p role="alert" className="text-destructive text-sm">
+              {startError.message}
+            </p>
+          )}
           {latest && <UploadRow file={latest} />}
         </div>
       </CardContent>

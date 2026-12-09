@@ -707,9 +707,12 @@ const photo = store.route(
 );
 ```
 
-`onCompleteBatch` answers one outcome per item, in the order given. A file it refuses with `{ ok: false, error }` is
-refused as `onComplete` refuses one, alone: the others commit. A throw rolls the whole batch back, keeps every object
-and answers each file a retryable `SERVER_ERROR`. Each item carries its own `auth`, the authorize snapshot of its
+`onCompleteBatch` answers one outcome per item, in the order given. When at least one item is accepted (`{ ok: true }`),
+the transaction commits: accepted items are recorded and refused items (`{ ok: false, error }`) are ended `rejected`
+atomically inside that same transaction, with their bucket objects deleted — so write through `tx` only for accepted
+items, never before deciding whether an item is refused. When `onCompleteBatch` throws, or refuses **every** item in
+the batch, the whole transaction rolls back (undoing any writes through `tx`); a throw keeps every object and answers
+each file a retryable `SERVER_ERROR`, while all-refused items are ended `rejected` and their objects deleted. Each item carries its own `auth`, the authorize snapshot of its
 token, since the files may come from several `/upload` calls. Its `metadata` is its own for the same reason: a batch is
 the files of one route and, with a store and an `owner`, of one owner, never of one `/upload` request. So group the
 items by what each one says, as the example does by `albumId`, and never read `items[0]` for the others; on a route

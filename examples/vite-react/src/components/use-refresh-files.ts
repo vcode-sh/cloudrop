@@ -1,11 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useCallback } from "react";
 import { orpc } from "@/lib/orpc";
 
-/** Reads `files.*` again each time another upload finishes, so the table and the avatar show it. */
-export function useRefreshFilesWhenDone(done: number): void {
+/** Returns an `onUploaded` callback that invalidates `files.*`, so the table and avatar refresh without useEffect loops. */
+export function useRefreshFiles(): () => void {
   const queryClient = useQueryClient();
-  useEffect(() => {
-    if (done > 0) void queryClient.invalidateQueries({ queryKey: orpc.files.key() });
-  }, [done, queryClient]);
+  return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: orpc.files.key() });
+  }, [queryClient]);
 }
