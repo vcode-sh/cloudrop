@@ -26,10 +26,11 @@ export function batchWrites({
     async claimBatch(ids, claim, now, leaseMs) {
       if (ids.length === 0) return [];
       const b = binder("sqlite");
+      // `+status` keeps SQLite off the secondary status indexes so it looks up the batch's ids by primary key (M11-L7).
       const update = b.statement(`UPDATE ${files}
         SET status = 'completing', claim = ${b.text(claim)}, claimed_at = ${b.time(now)}, updated_at = ${b.time(now)}
-        WHERE id IN (${b.ids(ids)}) AND (status = 'pending'
-          OR (status = 'completing' AND claimed_at < ${b.time(new Date(now.getTime() - leaseMs))}))
+        WHERE id IN (${b.ids(ids)}) AND (+status = 'pending'
+          OR (+status = 'completing' AND claimed_at < ${b.time(new Date(now.getTime() - leaseMs))}))
         RETURNING id`);
       const [claimed, found] = await executor.batch([update, read(ids)]);
       const [taken, rows] = [idsOf(claimed), byId(found)];
@@ -41,24 +42,26 @@ export function batchWrites({
       const ids = items.map((item) => item.id);
       // The usage first, counted from the rows while they are still completing with this claim: the files statement
       // after it tests the same condition, so both apply to the same rows. One write per owner, by that owner's sum.
-      const counter = binder("sqlite");
-      const count = counter.statement(`UPDATE ${usage} SET reserved_bytes = reserved_bytes - moved.bytes,
-          active_bytes = active_bytes + moved.bytes, files = files + moved.completed,
-          updated_at = ${counter.time(now)}
-        FROM (SELECT owner, sum(size) AS bytes, count(*) AS completed FROM ${files}
-          WHERE id IN (${counter.ids(ids)}) AND status = 'completing' AND claim = ${counter.text(claim)}
-            AND owner IS NOT NULL GROUP BY owner) AS moved
-        WHERE ${usage}.owner = moved.owner`);
+      const counted = (): SqlStatement => {
+        const counter = binder("sqlite");
+        return counter.statement(`UPDATE ${usage} SET reserved_bytes = reserved_bytes - moved.bytes,
+            active_bytes = active_bytes + moved.bytes, files = files + moved.completed,
+            updated_at = ${counter.time(now)}
+          FROM (SELECT owner, sum(size) AS bytes, count(*) AS completed FROM ${files}
+            WHERE id IN (${counter.ids(ids)}) AND +status = 'completing' AND claim = ${counter.text(claim)}
+              AND owner IS NOT NULL GROUP BY owner) AS moved
+          WHERE ${usage}.owner = moved.owner`);
+      };
       const b = binder("sqlite");
       // Each item is an object of the JSON array, so a row takes the result of its own id.
       const update =
         b.statement(`UPDATE ${files} SET status = 'completed', result = json_extract(item.value, '$.result'),
           completed_at = ${b.time(now)}, updated_at = ${b.time(now)}
         FROM json_each(${b.text(JSON.stringify(items.map(({ id, result }) => ({ id, result }))))}) AS item
-        WHERE ${files}.id = json_extract(item.value, '$.id') AND ${files}.status = 'completing'
+        WHERE ${files}.id = json_extract(item.value, '$.id') AND +${files}.status = 'completing'
           AND ${files}.claim = ${b.text(claim)}
         RETURNING id`);
-      const results = await executor.batch([...(tracked ? [count] : []), update, read(ids)]);
+      const results = await executor.batch([...(tracked ? [counted()] : []), update, read(ids)]);
       const [updated, found] = results.slice(-2);
       const [changed, rows] = [idsOf(updated), byId(found)];
       return items.map(({ id }) => transition(changed.has(id), rows.get(id)));

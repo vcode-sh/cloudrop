@@ -102,13 +102,38 @@ export function sqliteWrites(context: SqlContext): GuardedWrites {
     ...batchWrites(context),
 
     async reserve({ owner, limit, expiresAt, requestKey, files: accepted }, now) {
+      if (accepted.length === 0) return [];
+      const superseded = requestKey === null ? [] : supersede(requestKey, owner, accepted, now);
+      // No owner, or a store that keeps no counters: insert every file in one statement through json_each instead of
+      // one INSERT per file (stays well within D1's batch and parameter bounds).
+      if (owner === null || !tracked) {
+        const b = binder("sqlite");
+        const items = accepted.map(({ id, route, key, name, type, size, metadata, fileMetadata }) => ({
+          id,
+          route,
+          key,
+          name,
+          type,
+          size,
+          metadata,
+          fileMetadata: fileMetadata ?? null,
+        }));
+        const insert = b.statement(`INSERT INTO ${files} (${insertColumns(upgraded)})
+          SELECT json_extract(item.value, '$.id'), json_extract(item.value, '$.route'),
+            json_extract(item.value, '$.key'), ${b.text(owner)}, 'pending',
+            json_extract(item.value, '$.name'), json_extract(item.value, '$.type'),
+            json_extract(item.value, '$.size'), json_extract(item.value, '$.metadata'),
+            ${b.time(expiresAt)}, ${b.time(now)}, ${b.time(now)}, ${b.text(requestKey)}
+            ${upgraded ? ", json_extract(item.value, '$.fileMetadata')" : ""}
+          FROM json_each(${b.text(JSON.stringify(items))}) AS item`);
+        await executor.batch([...superseded, insert]);
+        return accepted.map(() => "reserved");
+      }
       // The quota check reads the usage row as the earlier files of this batch left it; the same check guards the usage
       // write, which runs before anything else changes that row, so the two always agree. Every statement also reads
       // the erase mark, which nothing in the batch writes: one batch is one writer, so all of them see the same mark.
-      // No owner, or a store that keeps no counters: nothing to count, and no quota or erase mark to read.
-      const counting = owner !== null && tracked;
       const fits = (b: Binder, file: NewFile) =>
-        !counting || limit === null
+        limit === null
           ? notErased(b, owner)
           : `${notErased(b, owner)} AND coalesce((SELECT reserved_bytes + active_bytes FROM ${usage}
               WHERE owner = ${b.text(owner)}), 0) + ${b.bigint(file.size)} <= ${b.bigint(limit)}`;
@@ -120,7 +145,6 @@ export function sqliteWrites(context: SqlContext): GuardedWrites {
             ${row.time(expiresAt)}, ${row.time(now)}, ${row.time(now)}, ${row.text(requestKey)}
             ${upgraded ? `, ${row.text(file.fileMetadata ?? null)}` : ""}
           WHERE ${fits(row, file)} RETURNING id`);
-        if (!counting) return [insert];
         const counter = binder("sqlite");
         // SQLite needs the WHERE before an upsert's ON CONFLICT, so the bare `1` stays when there is no limit.
         const count = counter.statement(`INSERT INTO ${usage} (owner, reserved_bytes, active_bytes, files, updated_at)
@@ -130,16 +154,13 @@ export function sqliteWrites(context: SqlContext): GuardedWrites {
             updated_at = excluded.updated_at`);
         return [insert, count];
       });
-      if (statements.length === 0) return [];
-      const superseded = requestKey === null ? [] : supersede(requestKey, owner, accepted, now);
       const m = binder("sqlite");
       // First in the batch, so its answer tells a file refused by the mark from one over the quota.
       const marked = m.statement(`SELECT 1 AS erased WHERE NOT ${notErased(m, owner)}`);
       const [erased = [], ...results] = await executor.batch([marked, ...superseded, ...statements]);
       if (erased.length > 0) return accepted.map(() => "erased");
-      const step = counting ? 2 : 1;
       const inserted = results.slice(superseded.length);
-      return accepted.map((_, index) => ((inserted[index * step]?.length ?? 0) > 0 ? "reserved" : "over-quota"));
+      return accepted.map((_, index) => ((inserted[index * 2]?.length ?? 0) > 0 ? "reserved" : "over-quota"));
     },
 
     async claim(id, claim, now, leaseMs) {
@@ -185,15 +206,17 @@ export function sqliteWrites(context: SqlContext): GuardedWrites {
     },
 
     async revoke(owner, now) {
-      const counter = binder("sqlite");
       const pending = (b: Binder) => `FROM ${files} WHERE owner = ${b.text(owner)} AND status = 'pending'`;
-      const count = counter.statement(`UPDATE ${usage}
-        SET reserved_bytes = reserved_bytes - (SELECT sum(size) ${pending(counter)}), updated_at = ${counter.time(now)}
-        WHERE owner = ${counter.text(owner)} AND EXISTS (SELECT 1 ${pending(counter)})`);
+      const counted = (): SqlStatement => {
+        const counter = binder("sqlite");
+        return counter.statement(`UPDATE ${usage}
+          SET reserved_bytes = reserved_bytes - (SELECT sum(size) ${pending(counter)}), updated_at = ${counter.time(now)}
+          WHERE owner = ${counter.text(owner)} AND EXISTS (SELECT 1 ${pending(counter)})`);
+      };
       const b = binder("sqlite");
       const revoke = b.statement(`UPDATE ${files} SET status = 'aborted', ended_at = ${b.time(now)},
         updated_at = ${b.time(now)} WHERE owner = ${b.text(owner)} AND status = 'pending' RETURNING id`);
-      const revoked = (await executor.batch(tracked ? [count, revoke] : [revoke])).at(-1);
+      const revoked = (await executor.batch(tracked ? [counted(), revoke] : [revoke])).at(-1);
       return revoked?.length ?? 0;
     },
 

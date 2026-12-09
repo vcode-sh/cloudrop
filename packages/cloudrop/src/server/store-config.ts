@@ -155,6 +155,11 @@ function readErase(given: unknown, store: CloudropStore<unknown> | undefined): E
   if (!store) {
     throw configError("erase needs a database store, which erases by the owner's rows. Pass store, or remove erase.");
   }
+  if (store.usageTracking === "external") {
+    throw configError(
+      'erase needs the store\'s erase mark, and the store was built with usageTracking: "external", which keeps none. Remove erase from createCloudrop, or build the store without usageTracking.',
+    );
+  }
   const { prefixes } = (typeof given === "object" && given !== null ? given : { prefixes: null }) as EraseSettings;
   if (prefixes !== undefined && !isFunction(prefixes)) {
     throw configError(

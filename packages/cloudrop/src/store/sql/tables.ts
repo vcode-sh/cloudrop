@@ -78,20 +78,24 @@ async function findMissing(missing: MissingRead, table: string, columns: readonl
   return null;
 }
 
+/** SQLite adds one column per statement; Postgres takes them in one `ALTER TABLE`. */
+function addColumns(dialect: SqlDialect, table: string, columns: readonly string[], typeOf: (col: string) => string) {
+  const adds = columns.map((column) => `ADD COLUMN ${column} ${typeOf(column)}`);
+  return dialect === "postgres"
+    ? `ALTER TABLE ${table} ${adds.join(", ")};`
+    : adds.map((add) => `ALTER TABLE ${table} ${add};`).join(" ");
+}
+
 /**
  * The SQL that adds the erase mark to a usage table of 0.6 or earlier, for this dialect and these names: the `columns`
  * it lacks, then the index, which cannot exist while either is missing. No `columns` (a migration added them while the
  * check read the table) leaves the index alone.
  */
-export function eraseMarkUpgrade(dialect: SqlDialect, names: TableNames, columns: readonly string[]): string {
+function eraseMarkUpgrade(dialect: SqlDialect, names: TableNames, columns: readonly string[]): string {
   const usage = quoteTables(names).usage;
   const index = `CREATE INDEX "${names.usage}_erasing_idx" ON ${usage} (owner) WHERE erase_requested_at IS NOT NULL AND erased_at IS NULL;`;
   if (columns.length === 0) return index;
-  // SQLite adds one column per statement.
-  const added =
-    dialect === "postgres"
-      ? `ALTER TABLE ${usage} ${columns.map((column) => `ADD COLUMN ${column} timestamptz(3)`).join(", ")};`
-      : columns.map((column) => `ALTER TABLE ${usage} ADD COLUMN ${column} INTEGER;`).join(" ");
+  const added = addColumns(dialect, usage, columns, () => (dialect === "postgres" ? "timestamptz(3)" : "INTEGER"));
   return `${added} ${index}`;
 }
 
@@ -105,14 +109,9 @@ const UPGRADE_TYPES: Record<SqlDialect, Record<string, string>> = {
  * The SQL that adds 1.1's `columns` to a files table of 1.0, for this dialect and these names, and with
  * `confirm_retry_until` the index the sweep finds overdue files by, which cannot exist without the column.
  */
-export function filesUpgrade(dialect: SqlDialect, names: TableNames, columns: readonly string[]): string {
+function filesUpgrade(dialect: SqlDialect, names: TableNames, columns: readonly string[]): string {
   const files = quoteTables(names).files;
-  const adds = columns.map((column) => `ADD COLUMN ${column} ${UPGRADE_TYPES[dialect][column]}`);
-  // SQLite adds one column per statement.
-  const added =
-    dialect === "postgres"
-      ? `ALTER TABLE ${files} ${adds.join(", ")};`
-      : adds.map((add) => `ALTER TABLE ${files} ${add};`).join(" ");
+  const added = addColumns(dialect, files, columns, (column) => UPGRADE_TYPES[dialect][column] ?? "TEXT");
   if (!columns.includes("confirm_retry_until")) return added;
   return `${added} CREATE INDEX "${names.files}_status_confirm_retry_until_idx" ON ${files} (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;`;
 }

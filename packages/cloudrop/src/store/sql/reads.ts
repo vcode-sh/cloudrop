@@ -160,6 +160,7 @@ export function singleStatementMethods(context: SqlContext): SingleStatementMeth
     },
 
     async getMany(ids) {
+      if (ids.length === 0) return [];
       const b = binder(dialect);
       const sql = `SELECT ${record} FROM ${files} WHERE id IN (${b.ids(ids)})`;
       return (await run(b.statement(sql))).map(toRecord);

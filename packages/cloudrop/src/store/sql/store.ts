@@ -49,8 +49,8 @@ type Base = Omit<SqlContext, "executor" | "upgraded" | "record">;
 
 function methodsOver(context: SqlContext): StoreMethods {
   const writes = context.dialect === "postgres" ? postgresWrites(context) : sqliteWrites(context);
-  const methods = { ...singleStatementMethods(context), ...erasureMethods(context), ...writes };
-  return context.tracked ? methods : { ...methods, ...untrackedMethods(context, methods.reserve) };
+  const rest = context.tracked ? erasureMethods(context) : untrackedMethods(context, writes.reserve);
+  return { ...singleStatementMethods(context), ...writes, ...rest };
 }
 
 /**
@@ -75,21 +75,17 @@ function needsUpgrade(method: string, args: readonly unknown[]): boolean {
   return files.some((file) => file.fileMetadata != null);
 }
 
-/**
- * The methods of `setFor`, each deferred until `serving` has answered which set serves the call (or refused it), and
- * then run through `unit`.
- */
+/** The methods of `setFor`, each deferred until `serving` has answered which set serves the call, and retried on conflict. */
 function deferred(
   setFor: (upgraded: boolean) => StoreMethods,
   serving: (method: string, args: readonly unknown[]) => Promise<boolean>,
-  unit: <T>(call: () => Promise<T>) => Promise<T>,
 ): StoreMethods {
   const checked: Record<string, (...args: never[]) => Promise<unknown>> = {};
   for (const name of Object.keys(setFor(true))) {
     checked[name] = async (...args) => {
       const methods = setFor(await serving(name, args));
       const method = methods[name as keyof StoreMethods] as (...args: never[]) => Promise<unknown>;
-      return unit(() => method(...args));
+      return onceMoreAfterConflict(() => method(...args));
     };
   }
   // Every key of the set was copied with its own signature, only deferred.
@@ -149,7 +145,7 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
   // The store's code travels on the store object, so a copy with spread, the transaction's below included, keeps it.
   // It says how it counts, so createCloudrop can refuse a quota no counter would hold (M14-D6).
   const store: CloudropStore<TTx> = defineStore({
-    ...deferred(methodSets(base, executor), serving, onceMoreAfterConflict),
+    ...deferred(methodSets(base, executor), serving),
     usageTracking,
   });
   if (!options.transaction) return store;
@@ -160,10 +156,10 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
     ...store,
     async transaction<T>(run: (tx: TTx, store: StoreMethods) => Promise<T>): Promise<T> {
       const absent = await ready();
+      const upgraded = absent.length === 0;
       // Inside the transaction nothing reads the schema again: that read would need a second connection while this
       // one is held. A call that needs a missing column is refused, and the next call outside checks again.
-      const inside = async (method: string, args: readonly unknown[]): Promise<boolean> => {
-        if (absent.length === 0 || !needsUpgrade(method, args)) return absent.length === 0;
+      const refuseUpgrade = (): never => {
         schema = undefined;
         throw upgradeNeeded(dialect, names, absent);
       };
@@ -174,7 +170,15 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
         let answer: { value: T } | undefined;
         try {
           return await transaction<T>(async (inner, tx) => {
-            const methods = deferred(methodSets(base, inner), inside, (call) => call());
+            const raw = methodsOver({ ...base, executor: inner, upgraded, record: recordColumns(upgraded) });
+            const methods: StoreMethods = upgraded
+              ? raw
+              : {
+                  ...raw,
+                  reserve: (input, now) =>
+                    input.files.some((file) => file.fileMetadata != null) ? refuseUpgrade() : raw.reserve(input, now),
+                  retryUntil: () => refuseUpgrade(),
+                };
             // The cap covers the claim alone: onComplete's own statements through tx then run at whatever lock
             // timeout the session had, restored exactly (a session-level SET included, which DEFAULT would drop).
             // Another /complete holding the row lock past the cap makes the row busy, not broken. The CTE is

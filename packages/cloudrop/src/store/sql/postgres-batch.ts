@@ -14,6 +14,7 @@ export function batchWrites(context: SqlContext): Pick<GuardedWrites, "claimBatc
   const { executor, tables, record, tracked } = context;
   const { files, usage } = tables;
   const ofFile = qualifiedColumns(record, "f");
+  const ofChanged = qualifiedColumns(record, "c");
   // The call's rows that match `where`, each locked (`locking`) in byte order of id before any is changed (M11-R61).
   const inOrder = (where: string, locking: string) =>
     `SELECT id FROM ${files} WHERE id IN (SELECT id FROM input) AND ${where} ORDER BY id COLLATE "C" ${locking}`;
@@ -29,11 +30,14 @@ export function batchWrites(context: SqlContext): Pick<GuardedWrites, "claimBatc
       // batch behind one whose completion is still running in its transaction, and a batch cannot give up one row
       // after a lock timeout as a single claim does: the timeout fails the statement, and with it every row (M14-D4).
       // A statement that never waits for a row cannot deadlock on one either.
+      // Put the claimable condition inside the locking subquery so completed, ended and live-completing rows are never
+      // locked FOR UPDATE while onCompleteBatch runs.
+      const claimable = `(status = 'pending'
+        OR (status = 'completing' AND claimed_at < ${b.time(new Date(now.getTime() - leaseMs))}))`;
       const sql = `WITH input AS (SELECT * FROM json_to_recordset(${input}) AS input(ord integer, id text)),
         claimed AS (
           UPDATE ${files} SET status = 'completing', claim = ${b.text(claim)}, claimed_at = ${at}, updated_at = ${at}
-          WHERE id IN (${inOrder("TRUE", "FOR UPDATE SKIP LOCKED")}) AND (status = 'pending'
-            OR (status = 'completing' AND claimed_at < ${b.time(new Date(now.getTime() - leaseMs))}))
+          WHERE id IN (${inOrder(claimable, "FOR UPDATE SKIP LOCKED")})
           RETURNING id
         )
         SELECT input.ord, input.id IN (SELECT id FROM claimed) AS claimed, ${ofFile}
@@ -74,7 +78,7 @@ export function batchWrites(context: SqlContext): Pick<GuardedWrites, "claimBatc
             AND f.id IN (${inOrder(ours, "FOR UPDATE")})
           RETURNING ${ofFile}
         )${counted}
-        SELECT input.ord, true AS changed, ${qualifiedColumns(record, "c")}
+        SELECT input.ord, true AS changed, ${ofChanged}
         FROM input JOIN changed AS c ON c.id = input.id
         UNION ALL
         SELECT input.ord, false, ${ofFile} FROM input JOIN ${files} AS f ON f.id = input.id
@@ -93,7 +97,11 @@ export function batchWrites(context: SqlContext): Pick<GuardedWrites, "claimBatc
         r.statement(`SELECT ${record} FROM ${files} WHERE id IN (${r.ids(unsure)})`),
       );
       const reread = new Map(current.map((row) => [String(row.id), transition(false, row)]));
-      return found.map((answer) => reread.get(answer.record?.id ?? "") ?? answer);
+      return found.map((answer) =>
+        !answer.changed && answer.record?.status === "completing"
+          ? (reread.get(answer.record.id) ?? { changed: false, record: null })
+          : answer,
+      );
     },
   };
 }

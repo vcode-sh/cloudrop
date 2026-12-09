@@ -28,32 +28,20 @@ const inputJson = (files: readonly NewFile[]): string =>
   );
 
 /**
- * The condition of the update that supersedes an attempt's pending rows: the rows that match `where`, each locked in
- * byte order of id before any is changed. Two statements that lock the same rows in different orders, one along an
- * index and one out of a hash join, deadlock (40P01); in one order the second waits at the first row they share
- * (M11-R61). It waits for a row another statement holds, such as the attempt's own attach, and so supersedes it too.
- */
-const pendingInOrder = (files: string, where: string): string =>
-  `status = 'pending' AND id IN (
-    SELECT id FROM ${files} WHERE ${where} AND status = 'pending' ORDER BY id COLLATE "C" FOR UPDATE)`;
-
-/**
  * A retry of a request whose answer was lost ends that attempt's pending rows in the reserve's statement: the CTE that
  * does it, and the bytes it frees. Every CTE reads one snapshot, so the counters read beside it still hold those bytes
  * and the freed sum is taken off them. `key` and `who` are bound placeholders (`who` may be `NULL`). No key: no CTE,
- * nothing freed. An owner whose mark the snapshot shows supersedes nothing (M12-O2). One marked after the snapshot
- * may still have an attempt superseded by the reserve the mark then refuses: its bytes are released with it, and the
- * erasure would have ended that attempt anyway. `marked` is the condition that reads the mark, or none for a store
- * without the usage table.
+ * nothing freed. Rows are locked in byte order of id before any is changed, so two statements never deadlock (M11-R61).
+ * An owner whose mark the snapshot shows supersedes nothing (M12-O2). `marked` is the condition that reads the mark,
+ * or none when there is no owner or no usage table.
  */
 function superseding(files: string, key: string | null, who: string, at: string, marked: string) {
   if (key === null) return { cte: "", freed: "0" };
+  const where = `request_key = ${key} AND owner IS NOT DISTINCT FROM ${who} AND route IN (SELECT route FROM input)${marked}`;
   const cte = `, superseded AS (
     UPDATE ${files} SET status = 'aborted', ended_at = ${at}, updated_at = ${at}
-    WHERE ${pendingInOrder(
-      files,
-      `request_key = ${key} AND owner IS NOT DISTINCT FROM ${who} AND route IN (SELECT route FROM input)${marked}`,
-    )}
+    WHERE status = 'pending' AND id IN (
+      SELECT id FROM ${files} WHERE ${where} AND status = 'pending' ORDER BY id COLLATE "C" FOR UPDATE)
     RETURNING size
   )`;
   return { cte, freed: "(SELECT coalesce(sum(size), 0) FROM superseded)" };
@@ -67,7 +55,8 @@ export function reserving({ executor, tables, upgraded, tracked }: SqlContext): 
     const b = binder("postgres");
     const [input, expires, at, key] = [b.json(inputJson(accepted)), b.time(expiresAt), b.time(now), b.text(requestKey)];
     const who = owner === null ? "NULL" : b.text(owner);
-    const marked = tracked
+    const counting = tracked && owner !== null;
+    const marked = counting
       ? ` AND NOT EXISTS (SELECT 1 FROM ${usage} WHERE owner = ${who} AND erase_requested_at IS NOT NULL)`
       : "";
     const { cte, freed } = superseding(files, requestKey === null ? null : key, who, at, marked);
@@ -75,7 +64,7 @@ export function reserving({ executor, tables, upgraded, tracked }: SqlContext): 
     const values = `input.id, input.route, input.key, ${who}, 'pending', input.name, input.type, input.size,
       input.metadata, ${expires}, ${at}, ${at}, ${key}${upgraded ? ", input.file_metadata" : ""}`;
     // Nothing to count or to decide: no owner, or a store that keeps no counters and so no quota and no erase mark.
-    if (owner === null || !tracked) {
+    if (!counting) {
       await runStatement(
         executor,
         b.statement(`WITH ${head} INSERT INTO ${files} (${columns}) SELECT ${values} FROM input`),

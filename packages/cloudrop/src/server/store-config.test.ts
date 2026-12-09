@@ -135,4 +135,11 @@ describe("createCloudrop: the 1.1 route options that need a store", () => {
       expect(make(outside)).toThrow(expect.objectContaining({ code: "INVALID_CONFIG" }));
     }
   });
+
+  it('refuses erase with a store built with usageTracking: "external"', () => {
+    const store = { ...memoryStore(), usageTracking: "external" as const };
+    expect(create({ store, erase: { prefixes: (owner: string) => [`exports/${owner}/`] } })).toThrow(
+      expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringContaining("erase") }),
+    );
+  });
 });
