@@ -5,9 +5,9 @@ Every notable change to the `cloudrop` package. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 1.0, what semver covers is in
 the stability guide (`docs/stability.md` in the package); before 1.0, a minor version could change the API.
 
-## Unreleased
+## 1.1.0 - 2026-12-09
 
-This will be 1.1.0, the release for bulk uploaders: hundreds of files in one job, metadata of each file, one request
+The release for bulk uploaders: hundreds of files in one job, metadata of each file, one request
 that completes many files in one database transaction, admission rules and refusals of your own, and a client that
 prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x client works with a 1.1.0 server and a
 1.1.0 client with a 1.0.x server, and nothing new is on until you turn it on.

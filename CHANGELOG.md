@@ -6,7 +6,7 @@ For the full, detailed technical release notes, migration SQL, and semver upgrad
 
 ---
 
-## Unreleased — `1.1.0` (Bulk Uploaders, Pipelines & Zero-Repick Resume)
+## `1.1.0` — 2026-12-09 (Bulk Uploaders, Pipelines & Zero-Repick Resume)
 
 Built for apps uploading dozens or hundreds of files at once — galleries, media libraries, mobile photo dumps — while
 staying **100% additive** with 1.0 (every new capability is opt-in, and 1.0 clients and 1.1 servers interoperate cleanly).
