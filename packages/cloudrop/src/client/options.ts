@@ -142,9 +142,7 @@ function readConcurrency(concurrency: unknown): PoolSize {
       !((bounds.start as number) > (bounds.max as number))
     : concurrency === "auto" || isCount(concurrency, 32);
   if (!fits) {
-    throw configError(
-      'concurrency must be "auto", a whole number from 1 to 32, or { start, max } with whole numbers from 1 to 32 and start no larger than max.',
-    );
+    throw configError('concurrency must be "auto", 1..32, or { start, max } (1..32, start <= max).');
   }
   return concurrency as PoolSize;
 }
@@ -156,14 +154,13 @@ function readPersist(persist: unknown): Required<Omit<PersistOptions, "sources">
     const { enabled = true, includeSingle = false, sources } = given as PersistOptions;
     const isStore =
       sources === undefined ||
-      ["put", "get", "remove", "clear"].every((method) => typeof Object(sources)[method] === "function");
+      (["put", "get", "remove", "clear"].every((method) => typeof Object(sources)[method] === "function") &&
+        (sources.has === undefined || typeof sources.has === "function"));
     if (typeof enabled === "boolean" && typeof includeSingle === "boolean" && isStore) {
       return { enabled, includeSingle, sources };
     }
   }
-  throw configError(
-    "persist must be true, false, or { enabled, includeSingle, sources } with two booleans and a source store that has put, get, remove and clear.",
-  );
+  throw configError("persist must be boolean or { enabled, includeSingle, sources } (put, get, remove, clear).");
 }
 
 /** The longest a finished file may wait for its batch. */
@@ -189,7 +186,7 @@ function readBatch(batchComplete: unknown): Required<BatchCompleteOptions> | nul
     }
   }
   throw configError(
-    "batchComplete must be true, false, or { maxBatchSize, flushDelayMs, firstFlushSize, firstFlushDelayMs }: sizes from 1 to 100 and delays from 0 to 60,000 milliseconds.",
+    "batchComplete must be boolean or { maxBatchSize, firstFlushSize (1..100), flushDelayMs, firstFlushDelayMs (0..60000) }.",
   );
 }
 
@@ -218,9 +215,7 @@ export function readOptions(options: ClientOptions | null): Connection & {
   // Kept files under the namespace every client shares by default could be resumed by the browser's next user, who
   // never picked them: a client that keeps files says whose they are (M14-C13).
   if (kept.enabled && kept.sources && given.namespace === undefined && typeof account !== "string") {
-    throw configError(
-      "persist.sources keeps the files of unfinished uploads in this browser, so the client must say whose they are: pass the signed-in user's id as namespace.",
-    );
+    throw configError("persist.sources requires a user-scoped namespace (or a string account) to isolate kept files.");
   }
   return {
     ...connection,

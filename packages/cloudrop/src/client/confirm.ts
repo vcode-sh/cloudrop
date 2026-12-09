@@ -86,7 +86,8 @@ export function createConfirm(
    */
   function shrink(buffer: Buffer, { code, details }: CloudropError, sent: number, size: number): boolean {
     const limit = details?.limit ?? 0;
-    if (details?.unit === "files" && limit >= 1 && limit < sent) {
+    const filesLimit = code === "INVALID_INPUT" || code === "TOO_MANY_FILES";
+    if (filesLimit && details?.unit === "files" && limit >= 1 && limit < sent) {
       buffer.limit = limit;
       return true;
     }
@@ -104,7 +105,6 @@ export function createConfirm(
     });
   }
 
-  /** Each file of `batch` through its own /complete, whose answer `heard` hears first. */
   const singly = (batch: Waiting[], heard?: (answer: Answer) => void): void => {
     for (const file of batch) {
       void alone(file.upload).then((answer) => {
@@ -136,7 +136,7 @@ export function createConfirm(
     // whatever /complete answers next, as after a /complete without an answer (upload.ts, S14).
     for (const { upload } of asking) upload.mayBeComplete ||= wasSent(error);
     singly(asking, (answer) => {
-      if (!reached && answer.error?.code !== "NETWORK_ERROR") fallBack();
+      if (!unbatched && !reached && answer.error?.code !== "NETWORK_ERROR") fallBack();
     });
   }
 
@@ -146,7 +146,7 @@ export function createConfirm(
     if (error.code === "NOT_FOUND") {
       fallBack();
       singly(wanted(batch));
-    } else if (error.code === "NETWORK_ERROR" && crossOrigin && !reached) unanswered(batch, error);
+    } else if (error.code === "NETWORK_ERROR" && crossOrigin && !reached && wasSent(error)) unanswered(batch, error);
     else if (shrink(buffer, error, batch.length, bodyBytes(batch))) {
       buffer.waiting.unshift(...wanted(batch));
       check(route);
@@ -190,7 +190,10 @@ export function createConfirm(
       // As many as fit the count and the body's budget, at least one: a token alone is never over a server's cap.
       const most = Math.min(maxBatchSize, buffer.limit, waiting.length);
       let count = 1;
-      while (count < most && bodyBytes(waiting.slice(0, count + 1)) <= budget) count++;
+      for (let bytes = 15 + (waiting[0] as Waiting).upload.ticket.token.length; count < most; count++) {
+        bytes += (waiting[count] as Waiting).upload.ticket.token.length + 3;
+        if (bytes > budget) break;
+      }
       const batch = waiting.splice(0, count);
       for (const file of batch) begun.add(file.upload.entry.peers);
       void send(route, batch);
@@ -225,6 +228,10 @@ export function createConfirm(
         const at = buffer.waiting.indexOf(file);
         if (at === -1) return;
         buffer.waiting.splice(at, 1);
+        if (buffer.waiting.length === 0) {
+          clearTimeout(buffer.timer);
+          buffer.timer = undefined;
+        }
         file.settle(fail(aborted()));
       }
       signal.addEventListener("abort", cancel, { once: true });

@@ -127,4 +127,22 @@ describe("createStableEtaEstimator", () => {
       completing: { etaSeconds: 0, stalled: false },
     });
   });
+
+  it("resets its estimate when reused for a new upload after the previous one finished", () => {
+    let at = 0;
+    const eta = createStableEtaEstimator({ now: () => at });
+    // Upload 1: finishes after 10 s at 1 MB/s.
+    for (let step = 1; step <= 10; step++) {
+      at = step * 1000;
+      eta.update({ files: [{ status: "uploading" }], totals: { bytes: step * MB, size: 10 * MB } });
+    }
+    expect(eta.update({ files: [{ status: "done" }], totals: { bytes: 10 * MB, size: 10 * MB } })).toEqual({
+      etaSeconds: 0,
+      stalled: false,
+    });
+    // Upload 2 starts at t = 20 s: must warm up again instead of flashing upload 1's stale ETA.
+    at = 20_000;
+    const first = eta.update({ files: [{ status: "uploading" }], totals: { bytes: 1000, size: 50 * MB } });
+    expect(first).toEqual({ etaSeconds: null, stalled: false });
+  });
 });

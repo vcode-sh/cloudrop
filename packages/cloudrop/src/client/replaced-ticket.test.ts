@@ -32,13 +32,16 @@ afterEach(() => {
 });
 
 /** A page of the owner "u1", whose quota fits the four-part file once, with a fake IndexedDB and fake Web Locks. */
-function ownedPage(fault: Fault) {
+function ownedPage(fault: Fault, routeOptions: { tokenTtlSeconds?: number } = {}) {
   const db = fakeIndexedDb();
   const locks = fakeLocks();
   vi.stubGlobal("indexedDB", db.indexedDB);
   vi.stubGlobal("navigator", { locks: locks.locks });
   const store = memoryStore();
-  const owned = route({ accept: "*/*", maxSize: "100MB", authorize: allowAnyone }, { owner: () => "u1" });
+  const owned = route(
+    { accept: "*/*", maxSize: "100MB", authorize: allowAnyone, ...routeOptions },
+    { owner: () => "u1" },
+  );
   // Two reservations of the file never fit together.
   const fixture = clientFixture({ owned }, { store, quota: () => FOUR_PARTS + 1000, multipartThreshold: "8MB", fault });
   // One PUT at a time, so the order of requests is fixed.
@@ -65,9 +68,9 @@ function ownedPage(fault: Fault) {
 }
 
 /** The page before the reload is interrupted with parts 1 and 2 in the bucket; the new client lists that upload. */
-async function reloadedWithQuota() {
+async function reloadedWithQuota(routeOptions: { tokenTtlSeconds?: number } = {}) {
   const held = gate(partThree);
-  const page = ownedPage(held.fault);
+  const page = ownedPage(held.fault, routeOptions);
   page.client().start("owned", fourParts());
   await held.reached;
   await page.saved();
@@ -92,6 +95,17 @@ describe("a resumed upload that starts over, for an owner whose quota fits the f
       sent: ["POST /complete", "POST /abort", "POST /upload", ...WHOLE_FILE],
       outcome: "done",
       rows: ["aborted", "completed"],
+    });
+  });
+
+  it("keeps uploaded parts on a short-TTL route instead of discarding them under the 15-minute default margin", async () => {
+    const setup = await reloadedWithQuota({ tokenTtlSeconds: 600 });
+    const { data } = await setup.client.resume(setup.upload, fourParts()).done;
+
+    expect({ sent: setup.sent(), outcome: codeOf(data?.files[0]), rows: await setup.rows() }).toEqual({
+      sent: ["POST /complete", "POST /sign", "PUT part 3", "PUT part 4", "POST /complete"],
+      outcome: "done",
+      rows: ["completed"],
     });
   });
 });

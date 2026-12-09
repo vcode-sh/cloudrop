@@ -19,9 +19,7 @@ export async function resumable(
 ): Promise<Result<ResumableUpload[]>> {
   const where = tryRead(() => (filter as { where?: unknown } | null | undefined)?.where);
   if (filter !== undefined && (!isPlainObject(filter) || (where !== undefined && typeof where !== "function"))) {
-    return fail(
-      invalidInput("Pass resumable() a filter as { where }, a function that answers true for the uploads to list."),
-    );
+    return fail(invalidInput("Pass resumable() { where } with a filter function."));
   }
   const listed = await context.records.list(context.namespace);
   if (listed.error) return listed;
@@ -44,7 +42,7 @@ export async function resumable(
   if (context.sources.enabled) {
     await Promise.all(
       uploads.map(async (upload) => {
-        upload.hasLocalSource = (await context.sources.get(upload.id)) !== null;
+        upload.hasLocalSource = await context.sources.has(upload.id);
       }),
     );
   }
@@ -59,11 +57,7 @@ export async function forget(context: UploadContext, options: unknown): Promise<
   const all = options !== undefined;
   // Exactly { all: true }: forget(userId) would otherwise look as if it forgot that user.
   if (all && !tryRead(() => isPlainObject(options) && options.all === true && Object.keys(options).length === 1)) {
-    return fail(
-      invalidInput(
-        "Call forget() for this client's unfinished uploads, or forget({ all: true }) for every one in this browser.",
-      ),
-    );
+    return fail(invalidInput("Call forget() for this client or forget({ all: true }) for the whole browser."));
   }
   const cleared = await context.records.clear(all ? null : context.namespace);
   // The kept files go with the records, also when the records could not be read (M14-C13).

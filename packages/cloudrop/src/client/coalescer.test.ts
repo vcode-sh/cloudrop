@@ -44,11 +44,11 @@ describe("createInvalidationCoalescer", () => {
     coalescer.schedule("photos");
     const running = coalescer.flush();
     coalescer.schedule("quota");
-    void coalescer.flush();
+    const drained = coalescer.flush();
     const meanwhile = [...runs];
     first.resolve();
     await running;
-    await coalescer.flush();
+    await drained;
 
     expect({ meanwhile, runs }).toEqual({ meanwhile: [["photos"]], runs: [["photos"], ["quota"]] });
   });

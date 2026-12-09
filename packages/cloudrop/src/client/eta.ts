@@ -57,13 +57,24 @@ export function createStableEtaEstimator({ now = () => Date.now() }: { now?: () 
   let startedAt: number | null = null;
   // Whether the last snapshot had a file being sent: the time before one is sent is no sample of the speed.
   let sending = false;
+  let completed = false;
   let sampleAt = 0;
   let sampleBytes = 0;
+  let lastBytes = 0;
   let movedAt = 0;
   let bytesPerSecond = 0;
   let shown: number | null = null;
   let shownAt = 0;
   let slowerSince: number | null = null;
+
+  const reset = () => {
+    startedAt = null;
+    bytesPerSecond = 0;
+    shown = null;
+    shownAt = 0;
+    slowerSince = null;
+    completed = false;
+  };
 
   /** `raw` seconds against the estimate shown: down at the display's pace, up only after a slowdown that lasted. */
   function reconcile(raw: number, at: number): void {
@@ -92,25 +103,37 @@ export function createStableEtaEstimator({ now = () => Date.now() }: { now?: () 
     sampleBytes = bytes;
   }
 
+  const observe = (bytes: number, at: number, wasSending: boolean): boolean => {
+    if (!wasSending) {
+      if (completed) reset();
+      startedAt ??= at;
+      sampleAt = at;
+      sampleBytes = bytes;
+      lastBytes = bytes;
+      movedAt = at;
+    }
+    // A retry that starts a file over, or a failed file leaving the totals, lowers the bytes: no speed to read.
+    sampleBytes = Math.min(sampleBytes, bytes);
+    if (bytes > lastBytes) movedAt = at;
+    lastBytes = bytes;
+    const stalled = at - movedAt >= STALL_MS;
+    sample(bytes, at, stalled);
+    return stalled;
+  };
+
   return {
     update({ files, totals: { bytes, size } }) {
       const at = now();
       const left = size - bytes;
       const wasSending = sending;
       sending = files.some((file) => file.status === "uploading");
-      if (left <= 0) return { etaSeconds: whenSent(files), stalled: false };
-      if (!sending) return { etaSeconds: null, stalled: false };
-      if (!wasSending) {
-        startedAt ??= at;
-        sampleAt = at;
-        sampleBytes = bytes;
-        movedAt = at;
+      if (left <= 0) {
+        const done = whenSent(files);
+        if (done === 0) completed = true;
+        return { etaSeconds: done, stalled: false };
       }
-      // A retry that starts a file over, or a failed file leaving the totals, lowers the bytes: no speed to read.
-      sampleBytes = Math.min(sampleBytes, bytes);
-      if (bytes > sampleBytes) movedAt = at;
-      const stalled = at - movedAt >= STALL_MS;
-      sample(bytes, at, stalled);
+      if (!sending) return { etaSeconds: null, stalled: false };
+      const stalled = observe(bytes, at, wasSending);
       const warm = at - (startedAt as number) >= WARMUP_MS && bytes / size >= WARMUP_MIN_RATIO;
       if (!warm) return { etaSeconds: null, stalled };
       // In a stall the estimate stays as shown, and takes its time to change once bytes move again.

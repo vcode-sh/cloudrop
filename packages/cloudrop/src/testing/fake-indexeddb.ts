@@ -45,29 +45,33 @@ class FakeTransaction {
   onerror: Handler = null;
   onabort: Handler = null;
   error: DOMException | null = null;
-  readonly #name: string;
-  readonly #store: Store;
+  readonly #stores: ReadonlyMap<string, Store>;
   readonly #writable: boolean;
   readonly #nextFailure: () => DOMException | null;
   readonly #ended: () => void;
-  readonly #before: Rows;
+  readonly #before: Map<Store, Rows>;
   #pending = 0;
   #finished = false;
 
-  constructor(name: string, store: Store, mode: string, nextFailure: () => DOMException | null, ended: () => void) {
+  constructor(
+    stores: ReadonlyMap<string, Store>,
+    mode: string,
+    nextFailure: () => DOMException | null,
+    ended: () => void,
+  ) {
     this.#ended = ended;
-    this.#name = name;
-    this.#store = store;
+    this.#stores = stores;
     this.#writable = mode === "readwrite";
     this.#nextFailure = nextFailure;
-    this.#before = new Map(store.rows);
+    this.#before = new Map([...stores.values()].map((store) => [store, new Map(store.rows)]));
     // A transaction that makes no request completes too.
     queueMicrotask(() => this.#completeIfIdle());
   }
 
   objectStore(name: string) {
-    if (name !== this.#name) throw new DOMException(`No object store "${name}" in this transaction.`, "NotFoundError");
-    const { keyPath, rows } = this.#store;
+    const store = this.#stores.get(name);
+    if (!store) throw new DOMException(`No object store "${name}" in this transaction.`, "NotFoundError");
+    const { keyPath, rows } = store;
     return {
       put: (value: unknown) => {
         // Cloned now, as a browser does: a later change to `value` is not stored, and an uncloneable value throws here.
@@ -78,8 +82,10 @@ class FakeTransaction {
         });
       },
       get: (key: string) => this.#request(false, () => structuredClone(rows.get(key))),
+      count: (key?: string) => this.#request(false, () => (key === undefined ? rows.size : rows.has(key) ? 1 : 0)),
       getAll: () => this.#request(false, () => [...rows.keys()].sort().map((key) => structuredClone(rows.get(key)))),
       delete: (key: string) => this.#request(true, () => void rows.delete(key)),
+      clear: () => this.#request(true, () => rows.clear()),
     };
   }
 
@@ -117,8 +123,10 @@ class FakeTransaction {
   #abort(error: DOMException): void {
     this.#finished = true;
     this.error = error;
-    this.#store.rows.clear();
-    for (const [key, value] of this.#before) this.#store.rows.set(key, value);
+    for (const [store, before] of this.#before) {
+      store.rows.clear();
+      for (const [key, value] of before) store.rows.set(key, value);
+    }
     queueMicrotask(() => {
       this.onerror?.();
       this.onabort?.();
@@ -147,16 +155,22 @@ export function fakeIndexedDb(): FakeIndexedDb {
     const connection = {
       onclose: null as (() => void) | null,
       onversionchange: null as (() => void) | null,
+      objectStoreNames: { contains: (name: string) => stores.has(name) },
       createObjectStore(name: string, options: { keyPath: string }): void {
         if (!upgrading()) throw new DOMException("Not in an upgrade.", "InvalidStateError");
         stores.set(name, { keyPath: options.keyPath, rows: new Map() });
       },
-      transaction(name: string, mode = "readonly"): FakeTransaction {
+      transaction(names: string | readonly string[], mode = "readonly"): FakeTransaction {
         if (closed) throw new DOMException("The database connection is closing.", "InvalidStateError");
-        const store = stores.get(name);
-        if (store === undefined) throw new DOMException(`No object store "${name}".`, "NotFoundError");
+        const list = typeof names === "string" ? [names] : names;
+        const selected = new Map<string, Store>();
+        for (const name of list) {
+          const store = stores.get(name);
+          if (store === undefined) throw new DOMException(`No object store "${name}".`, "NotFoundError");
+          selected.set(name, store);
+        }
         pending += 1;
-        return new FakeTransaction(name, store, mode, nextFailure, ended);
+        return new FakeTransaction(selected, mode, nextFailure, ended);
       },
       close(): void {
         closed = true;

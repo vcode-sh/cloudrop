@@ -144,7 +144,6 @@ describe("prepareFile and beforeStart", () => {
     const { data, error } = await client.upload("photos", photo(1), {
       prepareFile: () => ({ skip: { reason: "duplicate" } }),
     });
-
     expect({ data, error: [error?.code, error?.details?.reason, error?.file?.name], uploads: uploads() }).toEqual({
       data: null,
       error: ["ABORTED", "skipped", "1.jpg"],
@@ -258,10 +257,10 @@ describe("prepareFile and beforeStart", () => {
     await client.close();
     const { data } = await job.done;
 
-    expect({ outcomes: data?.files.map((file) => file.status), uploads: uploads() }).toEqual({
-      outcomes: ["aborted", "aborted"],
-      uploads: 0,
-    });
+    expect({
+      outcomes: data?.files.map((file) => file.status),
+      uploads: uploads(),
+    }).toEqual({ outcomes: ["aborted", "aborted"], uploads: 0 });
   });
 });
 
@@ -295,15 +294,19 @@ describe("retry() of a file the steps before /upload failed", () => {
     }).toEqual({ outcomes: ["done", "done"], asked: ["1.jpg", "2.jpg"], completed: 2 });
   });
 
-  it("does not prepare a file again that passed prepareFile and failed in beforeStart", async () => {
+  it("does not prepare a file again or partially mutate files when beforeStart rejects an invalid entry", async () => {
     const { client, bodies } = setup();
     let refusing = true;
-    const job = client.start("photos", photosOf(1), {
+    const job = client.start("photos", photosOf(2), {
       // Run on its own output, this would name the file p-p-1.jpg.
       prepareFile: (file) => ({ file: new File([file], `p-${file.name}`, { type: file.type }), metadata: SIZE }),
-      beforeStart: () => {
-        if (refusing) throw new Error("the duplicate check failed");
-      },
+      beforeStart: ({ files }) =>
+        refusing
+          ? [
+              { file: new File([files[0]?.file as File], "mutated.jpg", { type: "image/jpeg" }) },
+              { skip: { reason: "" } },
+            ]
+          : undefined,
     });
     const first = await job.done;
     refusing = false;
@@ -313,7 +316,14 @@ describe("retry() of a file the steps before /upload failed", () => {
       first: first.data?.files.map(view),
       error,
       asked: bodies.map((body) => body.files.map((file) => file.name)),
-    }).toEqual({ first: [["failed", "INVALID_INPUT", "p-1.jpg"]], error: null, asked: [["p-1.jpg"]] });
+    }).toEqual({
+      first: [
+        ["failed", "INVALID_INPUT", "p-1.jpg"],
+        ["failed", "INVALID_INPUT", "p-2.jpg"],
+      ],
+      error: null,
+      asked: [["p-1.jpg", "p-2.jpg"]],
+    });
   });
 });
 
@@ -380,7 +390,6 @@ describe("an /upload body the server finds too large", () => {
     const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
     const files = photosOf(20).map((file) => ({ file, metadata: { note: "n".repeat(3900) } }));
     const { data, error } = await client.upload("heavy", files);
-
     expect({ data, error: [error?.code, error?.details?.limit], requests: fixture.requests }).toEqual({
       data: null,
       error: ["BODY_TOO_LARGE", 65_536],

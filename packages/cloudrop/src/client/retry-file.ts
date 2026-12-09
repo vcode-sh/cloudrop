@@ -30,7 +30,7 @@ function needsTicket({ upload, error, landed }: Entry): boolean {
   // again is still counted as landed until the retry queues it.
   const partCount = ticket.kind === "single" ? 1 : ticket.partCount;
   const unsent = step === "resend" || landed.size < partCount;
-  return expired || (unsent && !canSign(ticket));
+  return expired || (unsent && !canSign(upload));
 }
 
 /**

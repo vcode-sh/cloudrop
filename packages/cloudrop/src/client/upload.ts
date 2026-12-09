@@ -17,16 +17,22 @@ import { senderFor } from "./sender.ts";
 /** /complete may answer PARTS_MISSING this many times before the file fails (S13). */
 const REPAIR_ROUNDS = 2;
 
-/** The server signs no URL in a ticket's last 15 minutes (spec §5.2, M9-H3). */
+/** Default maximum signing margin before token expiry: 15 minutes (M9-H3), capped at half the token's life (M14-S9). */
 const SIGNING_MARGIN_MS = 15 * 60_000;
 
-/** Whether the server still signs URLs for `ticket`, by this page's clock. */
-export const canSign = (ticket: Ticket): boolean => Date.parse(ticket.expiresAt) - SIGNING_MARGIN_MS > Date.now();
+/** Whether the server still signs URLs for `upload`, by this page's clock. */
+export function canSign({ ticket, issuedAt }: Pick<Upload, "ticket" | "issuedAt">): boolean {
+  const expiresAt = Date.parse(ticket.expiresAt);
+  const margin = Math.min(SIGNING_MARGIN_MS, Math.max(0, Math.floor((expiresAt - issuedAt) / 2)));
+  return expiresAt - margin > Date.now();
+}
 
 /** A file's upload under one ticket, across its passes and same-ticket retries. */
 export interface Upload {
   readonly ticket: Ticket;
   readonly entry: Entry;
+  /** When the ticket was issued (Date.now() at /upload, or record.savedAt on resume), to bound short-TTL signing margin. */
+  readonly issuedAt: number;
   /**
    * Some /complete that left the page got no answer or a SERVER_ERROR, so the server may have completed the file: a
    * cancel keeps it.
@@ -66,12 +72,20 @@ export interface Upload {
  * `entry`'s upload under `ticket`, from its first pass; `saved` when the page keeps its record, `probe` when resume()
  * rebuilt it from one.
  */
-export function newUpload(ticket: Ticket, entry: Entry, unlock: () => void, saved: boolean, probe = false): Upload {
+export function newUpload(
+  ticket: Ticket,
+  entry: Entry,
+  unlock: () => void,
+  saved: boolean,
+  probe = false,
+  issuedAt: number = Date.now(),
+): Upload {
   // A single PUT is part 1 of 1, so one routine sends both kinds; one rebuilt from its record has no URL yet.
   const signed = ticket.kind === "multipart" ? ticket.parts : ticket.put ? [{ partNumber: 1, ...ticket.put }] : [];
   return {
     ticket,
     entry,
+    issuedAt,
     mayBeComplete: false,
     keepStored: probe,
     repairs: 0,
@@ -104,7 +118,7 @@ export const resumesLater = ({ saved, ticket, probe, entry }: Upload): boolean =
  */
 function probed(upload: Upload, done: Result<unknown>, missing: readonly number[] | undefined): CloudropError | null {
   if (!upload.probe || (done.error && !missing)) return null;
-  if (missing?.length && !canSign(upload.ticket)) return uploadExpired();
+  if (missing?.length && !canSign(upload)) return uploadExpired();
   const { entry, ticket } = upload;
   upload.probe = false;
   // Each size comes from the plan, without slicing the file (final review M2); a single PUT is the whole file.

@@ -2,15 +2,12 @@
 
 import { fail, ok, type Result } from "../errors.ts";
 import { invalidInput, isPlainObject } from "../input.ts";
-import { createGate, type Gate } from "./gate.ts";
 import type { FileInput, UploadOptions } from "./upload-options.ts";
 
 /** The steps a job runs on its files before /upload (prepare.ts), present when the call asked for one. */
 export interface Pipeline extends Pick<UploadOptions, "prepareFile" | "beforeStart" | "chunkSize"> {
-  /** One for the job: `prepareConcurrency` prepareFile calls at once, whatever chunk they belong to. */
-  prepareGate: Gate;
-  /** `chunkConcurrency` chunks between the start of their preparing and their /upload's answer. */
-  chunkGate: Gate;
+  prepareConcurrency: number;
+  chunkConcurrency: number;
 }
 
 export interface Arguments {
@@ -41,6 +38,10 @@ export const isList = (value: unknown): value is ArrayLike<unknown> =>
   ) === true;
 
 const refuse = (message: string) => fail(invalidInput(message));
+const notJson = (subject: string, pronoun: string) =>
+  refuse(
+    `${subject} must be JSON data, such as objects, strings and numbers: ${pronoun} holds a value JSON cannot encode, such as a BigInt or a circular reference.`,
+  );
 
 export function encodesAsJson(value: unknown): boolean {
   try {
@@ -64,9 +65,7 @@ function readFiles(files: unknown): Result<FileInput[]> {
     const input: Record<string, unknown> = isPlainObject(given) ? given : { file: given };
     const { file, metadata } = input;
     if (!(file instanceof File)) {
-      return refuse(
-        'Pass the files as File objects, such as input.files from <input type="file" multiple>, or as { file, metadata } objects.',
-      );
+      return refuse("Pass files as File objects (e.g. input.files) or { file, metadata } objects.");
     }
     list.push({ file, metadata });
   }
@@ -85,20 +84,14 @@ function readPipeline(options: Record<string, unknown>): Pipeline | null | undef
   if (
     !isFunction(prepareFile) ||
     !isFunction(beforeStart) ||
-    !(chunkSize === undefined || isCount(chunkSize, Infinity)) ||
+    !(chunkSize === undefined || isCount(chunkSize)) ||
     !isCount(prepareConcurrency, 32) ||
     !isCount(chunkConcurrency, 6)
   ) {
     return undefined;
   }
   if (!prepareFile && !beforeStart && !chunkSize) return null;
-  return {
-    prepareFile,
-    beforeStart,
-    chunkSize,
-    prepareGate: createGate(prepareConcurrency as number),
-    chunkGate: createGate(chunkConcurrency as number),
-  } as Pipeline;
+  return { prepareFile, beforeStart, chunkSize, prepareConcurrency, chunkConcurrency } as Pipeline;
 }
 
 function read(route: unknown, files: unknown, options: unknown): Result<Arguments> {
@@ -116,20 +109,12 @@ function read(route: unknown, files: unknown, options: unknown): Result<Argument
     return refuse("options.signal must be an AbortSignal, such as new AbortController().signal.");
   }
   // Retrying cannot fix a BigInt or a cycle, so it is the caller's mistake, not a network failure.
-  if (!encodesAsJson(metadata)) {
-    return refuse(
-      "options.metadata must be JSON data, such as objects, strings and numbers: it holds a value JSON cannot encode, such as a BigInt or a circular reference.",
-    );
-  }
-  if (!encodesAsJson(listed.data.map((file) => file.metadata))) {
-    return refuse(
-      "Each file's metadata must be JSON data, such as objects, strings and numbers: one holds a value JSON cannot encode, such as a BigInt or a circular reference.",
-    );
-  }
+  if (!encodesAsJson(metadata)) return notJson("options.metadata", "it");
+  if (!encodesAsJson(listed.data.map((file) => file.metadata))) return notJson("Each file's metadata", "one");
   const pipeline = readPipeline(options ?? {});
   if (pipeline === undefined) {
     return refuse(
-      "options.prepareFile and options.beforeStart must be functions, chunkSize a whole number of 1 or more, prepareConcurrency a whole number from 1 to 32 and chunkConcurrency one from 1 to 6.",
+      "prepareFile/beforeStart must be functions; chunkSize >= 1; prepareConcurrency 1..32; chunkConcurrency 1..6.",
     );
   }
   return ok({ route, files: listed.data, metadata, signal, pipeline });
@@ -138,6 +123,6 @@ function read(route: unknown, files: unknown, options: unknown): Result<Argument
 export function readArguments(route: unknown, files: unknown, options: unknown): Result<Arguments> {
   return (
     tryRead(() => read(route, files, options)) ??
-    refuse("An argument threw an error while it was read. Pass plain values: a route name, File objects and options.")
+    refuse("An argument threw while being read. Pass plain values: a route name, File objects and options.")
   );
 }

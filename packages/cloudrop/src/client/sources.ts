@@ -13,6 +13,8 @@ export interface FileSourceStore {
   put(id: string, file: File, context: { namespace: string; route: string; metadata?: unknown }): Promise<void>;
   /** The file kept for upload `id`, when it can be read without asking the user; otherwise null. */
   get(id: string, context: { namespace: string }): Promise<File | null>;
+  /** Optional lightweight check for whether a file is kept for upload `id`, avoiding blob reads during `resumable()`. */
+  has?(id: string, context: { namespace: string }): Promise<boolean>;
   /** Drops what is kept for upload `id`: it finished, was cancelled or discarded, or expired. */
   remove(id: string, context: { namespace: string }): Promise<void>;
   /** Drops everything kept for `namespace`, or for every namespace when it is null. */
@@ -33,6 +35,8 @@ export interface Sources {
   put(id: string, file: File, saved: Promise<{ route: string; metadata: unknown }>): void;
   /** The upload's file, or null when there is none or the store failed. */
   get(id: string): Promise<File | null>;
+  /** Whether the store holds a file for `id`, using `store.has` when available to avoid reading blob bytes. */
+  has(id: string): Promise<boolean>;
   /** `namespace`: the record's own when it is another client's (an expired record of any namespace is dropped). */
   remove(id: string, namespace?: string): void;
   /** Everything of the client's namespace, or of every namespace with `all`. Resolves once it ran. */
@@ -45,26 +49,31 @@ export interface Sources {
  */
 const STORE_DEADLINE_MS = 10_000;
 
+const NO_SOURCES: Sources = {
+  enabled: false,
+  put() {},
+  get: async () => null,
+  has: async () => false,
+  remove() {},
+  clear: async () => {},
+};
+
 /** `store` for the client of `namespace`; `deadlineMs` replaces the deadline of each call of the store, for tests. */
 export function createSources(
   store: FileSourceStore | undefined,
   namespace: string,
   deadlineMs: number = STORE_DEADLINE_MS,
 ): Sources {
+  if (!store) return NO_SOURCES;
   // One after the other, as records are written (M3-U71): a remove made after a put runs after it, also while the
   // put still waits for its record, so a file that ends at once leaves nothing behind.
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(work: (store: FileSourceStore) => Promise<T>): Promise<T | null> => {
-    // A store that throws, rejects or never had the upload: the page goes on without the file (quota, private mode).
-    const done = queue.then(() => (store ? work(store) : null)).catch(() => null);
+    const done = queue.then(() => work(store)).catch(() => null);
     queue = done;
     return done;
   };
-  /**
-   * What `call`, one call of the store, resolves with, or null once the deadline passed: the queue then moves on, so
-   * a store that never answers cannot hold up forget() and close(), the sign-out calls. The call is left to end by
-   * itself, and its failure is dropped as any other (M14-C13).
-   */
+  /** What `call` resolves with, or null once the deadline passed, so a hung store never stalls sign-out (M14-C13). */
   const inTime = <T>(call: Promise<T>): Promise<T | null> =>
     new Promise((resolve, reject) => {
       const timer = setTimeout(() => resolve(null), deadlineMs);
@@ -76,26 +85,30 @@ export function createSources(
   // The uploads whose put still waits in the queue: for one that ends meanwhile nothing is written or removed.
   const waiting = new Set<string>();
   return {
-    enabled: store !== undefined,
+    enabled: true,
     put(id, file, saved) {
-      if (!store) return;
       waiting.add(id);
-      void enqueue(async (store) => {
-        const record = await saved.catch(() => null);
+      void enqueue(async (active) => {
+        const record = await inTime(saved.catch(() => null));
         // The upload ended meanwhile, or no record of it was made: nothing is kept.
         if (!waiting.delete(id) || !record) return;
-        await inTime(store.put(id, file, { namespace, route: record.route, metadata: record.metadata }));
+        await inTime(active.put(id, file, { namespace, route: record.route, metadata: record.metadata }));
       });
     },
     get: (id) =>
-      enqueue(async (store) => {
-        const file = await inTime(store.get(id, { namespace }));
+      enqueue(async (active) => {
+        const file = await inTime(active.get(id, { namespace }));
         return file instanceof File ? file : null;
       }),
+    has: async (id) =>
+      (await enqueue(async (active) => {
+        if (active.has) return Boolean(await inTime(active.has(id, { namespace })));
+        return (await inTime(active.get(id, { namespace }))) instanceof File;
+      })) === true,
     remove(id, of = namespace) {
       if (waiting.delete(id)) return;
-      void enqueue((store) => inTime(store.remove(id, { namespace: of })));
+      void enqueue((active) => inTime(active.remove(id, { namespace: of })));
     },
-    clear: async (all) => void (await enqueue((store) => inTime(store.clear(all ? null : namespace)))),
+    clear: async (all) => void (await enqueue((active) => inTime(active.clear(all ? null : namespace)))),
   };
 }

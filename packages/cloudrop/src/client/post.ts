@@ -37,7 +37,7 @@ const rejectOnAbort = (signal: AbortSignal): Promise<never> =>
   });
 
 /** Calls `stop` when `signal` fires, or at once when it has; the returned function stops listening. */
-function onAbort(signal: AbortSignal | undefined, stop: () => void): () => void {
+export function onAbort(signal: AbortSignal | undefined, stop: () => void): () => void {
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
   return () => signal?.removeEventListener("abort", stop);

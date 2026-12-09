@@ -146,7 +146,7 @@ async function resumeRun(
     ? { ...record, kind: "multipart", parts: [] }
     : { ...record, kind: "single" };
   for (let part = 1; part <= (record.partCount || 1); part++) entry.landed.add(part);
-  const upload = newUpload(ticket, entry, unlock, true, true);
+  const upload = newUpload(ticket, entry, unlock, true, true, record.savedAt);
   entry.upload = upload;
   // Settled once this run ends, a start over included.
   await job.runUpload(upload).finally(job.idle);
@@ -185,7 +185,7 @@ export function resumeJob(
       ? readArguments("resume", shown, options)
       : fail(
           invalidInput(
-            "Pass resume() an upload from resumable() and the File the user picked again; the file can be left out only on a client with persist.sources.",
+            "Pass resume() an upload from resumable() and its File (or omit the file when persist.sources is set).",
           ),
         );
   // A resume sends one file as it is: the steps before /upload are start()'s.

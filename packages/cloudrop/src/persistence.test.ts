@@ -106,4 +106,16 @@ describe("indexedDbBlobStore", () => {
     await expect(store.put("b", file("b.txt", 4), context)).rejects.toMatchObject({ name: "QuotaExceededError" });
     expect(await keptOf(store, ["a", "b"])).toEqual(["a.txt", null]);
   });
+
+  it("checks existence via has() and recovers after the browser closes its cached connection", async () => {
+    const db = fakeIndexedDb();
+    vi.stubGlobal("indexedDB", db.indexedDB);
+    const store = indexedDbBlobStore();
+    await store.put("a", file("a.txt", 4), context);
+    expect([await store.has?.("a", mine), await store.has?.("missing", mine)]).toEqual([true, false]);
+    // Silent close (no onclose event) triggers InvalidStateError on the next transaction, which reopens transparently.
+    db.closeConnections(false);
+    expect(await store.has?.("a", mine)).toBe(true);
+    expect((await store.get("a", mine))?.name).toBe("a.txt");
+  });
 });

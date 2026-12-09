@@ -1,6 +1,9 @@
 // The cloudrop/persistence entry (M14-C17): a source store that keeps the files of unfinished uploads in IndexedDB, so
 // that a page reloaded on a phone resumes them without the user picking the files again. An entry of its own: the
 // client never imports it, and an app that keeps no files ships none of it.
+//
+// Metadata (`meta`) and file bytes (`blobs`) live in separate object stores so `put()`, `has()`, and `clear()` never
+// deserialize existing File blobs. One connection is reused and yields on `onversionchange` / `onclose`.
 
 import type { FileSourceStore } from "./client/sources.ts";
 import { configError } from "./errors.ts";
@@ -17,56 +20,25 @@ export interface BlobStoreOptions {
 }
 
 const DATABASE = "cloudrop-files";
-const STORE = "files";
+const META = "meta";
+const BLOBS = "blobs";
+const BOTH = [META, BLOBS] as const;
 
-/** One kept file. `order` counts up with every file kept, so the oldest is the one with the lowest. */
-interface Kept {
+/** Lightweight index row (~70 B, no Blob), so eviction and namespace clearing never touch stored File bytes. */
+interface Meta {
   key: string;
   namespace: string;
-  file: File;
   size: number;
   order: number;
 }
 
-/** A namespace and an id as one key: JSON keeps apart what a separator inside either would join. */
-const keyOf = (namespace: string, id: string) => JSON.stringify([namespace, id]);
-
-const open = (): Promise<IDBDatabase> =>
-  new Promise((resolve, reject) => {
-    // Read when used, never when the store is created: an app creates it where it defines its client, also on a server.
-    const request = globalThis.indexedDB.open(DATABASE, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "key" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-
-/**
- * Runs `work` in one transaction on a connection of its own, and resolves with what it settled once the transaction
- * committed. Rejects when the browser has no IndexedDB, refuses it (private browsing) or is out of room.
- */
-async function transact<T>(work: (store: IDBObjectStore, settle: (value: T) => void) => void): Promise<T> {
-  const database = await open();
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const transaction = database.transaction(STORE, "readwrite");
-      let value: T;
-      transaction.oncomplete = () => resolve(value);
-      // A failed request aborts its transaction, and so does a failed commit (a full disk).
-      transaction.onabort = () => reject(transaction.error);
-      work(transaction.objectStore(STORE), (settled) => {
-        value = settled;
-      });
-    });
-  } finally {
-    database.close();
-  }
+interface BlobRow {
+  key: string;
+  file: File;
 }
 
-/** Every kept file, oldest first, handed to `use` inside the transaction. */
-const withAll = (store: IDBObjectStore, use: (all: Kept[]) => void): void => {
-  const request: IDBRequest<Kept[]> = store.getAll();
-  request.onsuccess = () => use(request.result.sort((a, b) => a.order - b.order));
-};
+/** A namespace and an id as one key: JSON keeps apart what a separator inside either would join. */
+const keyOf = (namespace: string, id: string) => JSON.stringify([namespace, id]);
 
 /**
  * A source store for `persist.sources` that keeps each unfinished upload's file in the browser's IndexedDB, in a
@@ -82,11 +54,77 @@ export function indexedDbBlobStore(options: BlobStoreOptions = {}): FileSourceSt
       throw configError(`${name} must be a number of 1 or more. Pass it to indexedDbBlobStore({ ${name} }).`);
     }
   }
+
+  let connection: Promise<IDBDatabase> | null = null;
+  const dropConnection = () => {
+    connection = null;
+  };
+  const open = (): Promise<IDBDatabase> => {
+    connection ??= new Promise<IDBDatabase>((resolve, reject) => {
+      const request = globalThis.indexedDB.open(DATABASE, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: "key" });
+        if (!db.objectStoreNames.contains(BLOBS)) db.createObjectStore(BLOBS, { keyPath: "key" });
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onclose = dropConnection;
+        db.onversionchange = () => {
+          dropConnection();
+          db.close();
+        };
+        resolve(db);
+      };
+      request.onerror = () => {
+        dropConnection();
+        reject(request.error);
+      };
+    });
+    return connection;
+  };
+
+  /** Runs `work` in one transaction, reopening once if the browser silently closed the cached connection. */
+  async function transact<T>(
+    stores: string | readonly string[],
+    mode: IDBTransactionMode,
+    work: (tx: IDBTransaction, settle: (value: T) => void) => void,
+    reopen = true,
+  ): Promise<T> {
+    const db = await open();
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(stores as string | string[], mode);
+    } catch (error) {
+      if (reopen && error instanceof DOMException && error.name === "InvalidStateError") {
+        dropConnection();
+        return transact(stores, mode, work, false);
+      }
+      throw error;
+    }
+    return new Promise<T>((resolve, reject) => {
+      let value: T;
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = () => reject(tx.error);
+      work(tx, (settled) => {
+        value = settled;
+      });
+    });
+  }
+
+  /** Reads lightweight metadata rows only (never Blobs), oldest first. */
+  const withMeta = (store: IDBObjectStore, use: (all: Meta[]) => void): void => {
+    const request: IDBRequest<Meta[]> = store.getAll();
+    request.onsuccess = () => use(request.result.sort((a, b) => a.order - b.order));
+  };
+
   return {
     async put(id, file, { namespace }) {
       if (file.size > maxFileBytes || file.size > maxTotalBytes) return;
-      await transact<void>((store) =>
-        withAll(store, (all) => {
+      await transact<void>(BOTH, "readwrite", (tx) => {
+        const meta = tx.objectStore(META);
+        const blobs = tx.objectStore(BLOBS);
+        withMeta(meta, (all) => {
           const key = keyOf(namespace, id);
           // The file's own earlier copy is replaced, so it counts for nothing.
           const others = all.filter((kept) => kept.key !== key);
@@ -94,25 +132,48 @@ export function indexedDbBlobStore(options: BlobStoreOptions = {}): FileSourceSt
           let count = others.length;
           for (const oldest of others) {
             if (bytes + file.size <= maxTotalBytes && count < maxFiles) break;
-            store.delete(oldest.key);
+            meta.delete(oldest.key);
+            blobs.delete(oldest.key);
             bytes -= oldest.size;
             count--;
           }
-          store.put({ key, namespace, file, size: file.size, order: (all.at(-1)?.order ?? 0) + 1 } satisfies Kept);
-        }),
-      );
+          meta.put({ key, namespace, size: file.size, order: (all.at(-1)?.order ?? 0) + 1 } satisfies Meta);
+          blobs.put({ key, file } satisfies BlobRow);
+        });
+      });
     },
     get: (id, { namespace }) =>
-      transact<File | null>((store, settle) => {
-        const request: IDBRequest<Kept | undefined> = store.get(keyOf(namespace, id));
+      transact<File | null>(BLOBS, "readonly", (tx, settle) => {
+        const request: IDBRequest<BlobRow | undefined> = tx.objectStore(BLOBS).get(keyOf(namespace, id));
         request.onsuccess = () => settle(request.result?.file ?? null);
       }),
-    remove: (id, { namespace }) => transact<void>((store) => void store.delete(keyOf(namespace, id))),
+    has: (id, { namespace }) =>
+      transact<boolean>(META, "readonly", (tx, settle) => {
+        const request: IDBRequest<number> = tx.objectStore(META).count(keyOf(namespace, id));
+        request.onsuccess = () => settle(request.result > 0);
+      }),
+    remove: (id, { namespace }) =>
+      transact<void>(BOTH, "readwrite", (tx) => {
+        const key = keyOf(namespace, id);
+        tx.objectStore(META).delete(key);
+        tx.objectStore(BLOBS).delete(key);
+      }),
     clear: (namespace) =>
-      transact<void>((store) =>
-        withAll(store, (all) => {
-          for (const kept of all) if (namespace === null || kept.namespace === namespace) store.delete(kept.key);
-        }),
-      ),
+      transact<void>(BOTH, "readwrite", (tx) => {
+        const meta = tx.objectStore(META);
+        const blobs = tx.objectStore(BLOBS);
+        if (namespace === null) {
+          meta.clear();
+          blobs.clear();
+          return;
+        }
+        withMeta(meta, (all) => {
+          for (const kept of all) {
+            if (kept.namespace !== namespace) continue;
+            meta.delete(kept.key);
+            blobs.delete(kept.key);
+          }
+        });
+      }),
   };
 }

@@ -9,17 +9,44 @@ import { type Entry, isSettled, settle } from "./entry.ts";
 import { withFile } from "./failures.ts";
 import type { Job } from "./job-run.ts";
 import { launch } from "./launch.ts";
+import { onAbort } from "./post.ts";
+
+type Gate = <T>(run: () => Promise<T>) => Promise<T>;
+
+/** At most `limit` calls run at once; the others start in FIFO order as each finishes. */
+function createGate(limit: number): Gate {
+  let free = limit;
+  const waiting: (() => void)[] = [];
+  return async (run) => {
+    if (free > 0) free--;
+    else await new Promise<void>((go) => waiting.push(go));
+    try {
+      return await run();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free++;
+    }
+  };
+}
+
+/** Per-job gates created lazily only for jobs that actually use a pre-upload pipeline. */
+const jobGates = new WeakMap<Job, { prepare: Gate; chunk: Gate }>();
+
+function gatesOf(job: Job, pipeline: Pipeline) {
+  let gates = jobGates.get(job);
+  if (!gates) {
+    gates = { prepare: createGate(pipeline.prepareConcurrency), chunk: createGate(pipeline.chunkConcurrency) };
+    jobGates.set(job, gates);
+  }
+  return gates;
+}
 
 /**
  * The chunk each file was last put in. A retry puts a failed file in a new chunk while the one it failed in may still
  * prepare its other files: that one then leaves the file to the retry, which alone asks for it (M14-C4).
  */
 const owners = new WeakMap<Entry, readonly Entry[]>();
-
-/** The refusal that ends the chunks one startFiles() has not asked for yet, once a chunk's /upload got one (M14-C5). */
-interface Halt {
-  refusal: CloudropError | null;
-}
 
 /**
  * Whether an /upload's refusal as a whole holds for every later chunk of the job: it is final, and not about the size
@@ -33,16 +60,14 @@ const holdsForJob = ({ retryable, code }: CloudropError): boolean =>
  * files nor the ones waiting behind it, and what it answers later is dropped (M14-C4).
  */
 async function unlessFired<T>(signal: AbortSignal, step: () => T | Promise<T>): Promise<T | undefined> {
-  let stop = () => {};
+  let unhear = () => {};
   const fired = new Promise<undefined>((resolve) => {
-    stop = () => resolve(undefined);
-    signal.addEventListener("abort", stop, { once: true });
-    if (signal.aborted) stop();
+    unhear = onAbort(signal, () => resolve(undefined));
   });
   try {
     return await Promise.race([step(), fired]);
   } finally {
-    signal.removeEventListener("abort", stop);
+    unhear();
   }
 }
 
@@ -50,35 +75,48 @@ async function unlessFired<T>(signal: AbortSignal, step: () => T | Promise<T>): 
 const stepFailed = (step: string, cause: unknown): CloudropError =>
   cause instanceof CloudropError
     ? cause
-    : new CloudropError(
-        "INVALID_INPUT",
-        `${step} failed for this file, so it was not uploaded. Check the function passed as ${step}, then retry the file.`,
-        { cause },
-      );
+    : new CloudropError("INVALID_INPUT", `${step} failed for this file. Fix ${step} and retry.`, { cause });
 
 /** A skipped file's error, for code that reads every file that did not end done (M14-C6). */
 const skipped = (): CloudropError =>
-  new CloudropError("ABORTED", "This file was skipped before it was uploaded. Pass it to a new upload to send it.", {
-    details: { reason: "skipped" },
-  });
+  new CloudropError("ABORTED", "This file was skipped before upload.", { details: { reason: "skipped" } });
 
-/** Takes what `step` answered for `entry`: another file, its metadata, or a skip. Throws for any other shape. */
-function apply(entry: Entry, prepared: unknown): void {
-  // Cancelled meanwhile, the file ended then; nothing leaves it as it is.
-  if (isSettled(entry) || prepared == null) return;
-  const answer: Record<string, unknown> = isPlainObject(prepared) ? prepared : { file: null };
-  const { file = entry.file, metadata = entry.metadata, skip } = answer;
-  if (!(file instanceof File) || !encodesAsJson(metadata) || (skip !== undefined && !isPlainObject(skip))) {
-    throw new TypeError("Answer { file, metadata, skip } or nothing: a File, JSON data and { reason, data }.");
-  }
-  entry.file = file;
-  entry.metadata = metadata;
-  if (!skip) return;
-  entry.skip = { reason: String(skip.reason), data: skip.data };
-  settle(entry, "skipped", withFile(skipped(), entry));
+interface ParsedStep {
+  file: File;
+  metadata: unknown;
+  skip?: { reason: string; data?: unknown };
 }
 
-const fail = (entry: Entry, step: string, cause: unknown): void => {
+/** Validates what `step` answered for `entry` without mutating `entry`, so a bad sibling never leaves partial state. */
+function parseStep(entry: Entry, prepared: unknown): ParsedStep | null {
+  if (isSettled(entry) || prepared == null) return null;
+  if (!isPlainObject(prepared)) throw new TypeError("Answer { file, metadata, skip } or nothing.");
+  const { file = entry.file, metadata = entry.metadata, skip } = prepared;
+  const badSkip = skip !== undefined && (!isPlainObject(skip) || typeof skip.reason !== "string" || skip.reason === "");
+  if (!(file instanceof File) || !encodesAsJson(metadata) || badSkip) {
+    throw new TypeError("Answer { file, metadata, skip } with a File, JSON metadata, and { reason: string }.");
+  }
+  return {
+    file,
+    metadata,
+    ...(skip ? { skip: { reason: (skip as { reason: string }).reason, data: skip.data } } : {}),
+  };
+}
+
+function applyStep(entry: Entry, parsed: ParsedStep | null): void {
+  if (!parsed || isSettled(entry)) return;
+  const replaced = entry.file !== parsed.file;
+  entry.file = parsed.file;
+  entry.metadata = parsed.metadata;
+  if (parsed.skip) {
+    entry.skip = parsed.skip;
+    settle(entry, "skipped", withFile(skipped(), entry));
+  } else if (replaced) {
+    entry.changed(true);
+  }
+}
+
+const failEntry = (entry: Entry, step: string, cause: unknown): void => {
   if (!isSettled(entry)) settle(entry, "failed", withFile(stepFailed(step, cause), entry));
 };
 
@@ -90,72 +128,38 @@ async function prepare({ prepareFile }: Pipeline, entry: Entry): Promise<void> {
   try {
     const context = { index: peers.indexOf(entry), total: peers.length, signal };
     const answer = await unlessFired(signal, () => prepareFile(entry.file, context));
-    // Cancelled meanwhile, the file ended then.
     if (signal.aborted) return;
-    apply(entry, answer);
+    applyStep(entry, parseStep(entry, answer));
     entry.prepared = true;
   } catch (cause) {
-    fail(entry, "prepareFile", cause);
+    failEntry(entry, "prepareFile", cause);
   }
 }
 
-/** beforeStart for the files of one chunk that are still to be asked for: its throw fails each of them. */
+/** beforeStart for the files of one chunk still to be asked for: validates every answer before mutating any file. */
 async function review({ beforeStart }: Pipeline, entries: readonly Entry[], signal: AbortSignal): Promise<void> {
   if (!beforeStart || entries.length === 0) return;
   try {
     const files = entries.map(({ file, metadata }) => ({ file, metadata }));
-    // A job aborted meanwhile ended its files then.
     const answers = await unlessFired(signal, () => beforeStart({ files, signal }));
     if (answers == null) return;
     if (!Array.isArray(answers) || answers.length !== files.length) {
-      throw new TypeError("Answer one entry per file, in the order given, or nothing.");
+      throw new TypeError("Answer one entry per file, in order, or nothing.");
     }
-    for (const [index, entry] of entries.entries()) apply(entry, answers[index]);
+    const parsed = entries.map((entry, index) => parseStep(entry, answers[index]));
+    for (const [index, entry] of entries.entries()) applyStep(entry, parsed[index] ?? null);
   } catch (cause) {
-    for (const entry of entries) fail(entry, "beforeStart", cause);
+    for (const entry of entries) failEntry(entry, "beforeStart", cause);
   }
 }
 
-/**
- * One chunk: its files prepared, reviewed and asked for. Resolves once its /upload has answered, with the refusal of
- * an /upload for the whole job and with a promise that settles when the chunk's files have. After a refusal that holds
- * for the job (`halt`), a chunk not yet asked fails its files with it, preparing and asking nothing more (M14-C5).
- */
-async function startChunk(
-  job: Job,
-  chunk: readonly Entry[],
-  options: Parameters<typeof launch>[2],
-  halt: Halt,
-): Promise<{ refused: CloudropError | null; settled: Promise<unknown> }> {
-  const pipeline = job.args.pipeline as Pipeline;
-  // Still this chunk's to ask for: not ended, and not retried since, which put it in another chunk.
-  const mine = (entry: Entry) => owners.get(entry) === chunk && !isSettled(entry);
-  // A retry brings files that passed these steps before: they go straight to /upload (M14-C4).
-  const fresh = chunk.filter((entry) => !entry.ready);
-  const prepared = fresh.map((entry) =>
-    pipeline.prepareGate(async () => {
-      if (!halt.refusal) await prepare(pipeline, entry);
-    }),
-  );
-  await Promise.all(prepared);
-  if (!halt.refusal) await review(pipeline, fresh.filter(mine), job.signal);
-  const ready = chunk.filter(mine);
-  if (halt.refusal) {
-    for (const entry of ready) settle(entry, "failed", withFile(halt.refusal, entry));
-    return { refused: null, settled: Promise.resolve(null) };
-  }
-  for (const entry of ready) {
+/** Marks entries ready to ask `/upload` (keeping paused entries paused) and notifies listeners once. */
+function markReady(entries: readonly Entry[]): void {
+  for (const entry of entries) {
     entry.ready = true;
-    // A file paused meanwhile stays paused: its ticket waits for resume().
     if (entry.status === "preparing") entry.status = "queued";
   }
-  ready[0]?.changed(true);
-  if (ready.length === 0) return { refused: null, settled: Promise.resolve(null) };
-  const asked = launch(job, ready, options);
-  const settled = Promise.all(ready.map((entry) => entry.run));
-  const { refusal, whole } = await asked;
-  if (refusal && holdsForJob(refusal)) halt.refusal ??= refusal;
-  return { refused: whole ? refusal : null, settled };
+  entries[0]?.changed(true);
 }
 
 /**
@@ -170,18 +174,37 @@ export function startFiles(
 ): Promise<CloudropError | null> {
   const { pipeline } = job.args;
   if (!pipeline) return launch(job, entries, options).then(({ refusal, whole }) => (whole ? refusal : null));
+  const gates = gatesOf(job, pipeline);
   const size = pipeline.chunkSize ?? entries.length;
-  const halt: Halt = { refusal: null };
+  let halted: CloudropError | null = null;
+
+  async function startChunk(chunk: readonly Entry[]) {
+    const mine = (entry: Entry) => owners.get(entry) === chunk && !isSettled(entry);
+    const fresh = chunk.filter((entry) => !entry.ready);
+    await Promise.all(
+      fresh.map((entry) => gates.prepare(() => (halted ? Promise.resolve() : prepare(pipeline as Pipeline, entry)))),
+    );
+    if (!halted) await review(pipeline as Pipeline, fresh.filter(mine), job.signal);
+    const ready = chunk.filter(mine);
+    if (halted) {
+      for (const entry of ready) settle(entry, "failed", withFile(halted, entry));
+      return { refused: null, settled: Promise.resolve(null) };
+    }
+    markReady(ready);
+    if (ready.length === 0) return { refused: null, settled: Promise.resolve(null) };
+    const asked = launch(job, ready, options);
+    const settled = Promise.all(ready.map((entry) => entry.run));
+    const { refusal, whole } = await asked;
+    if (refusal && holdsForJob(refusal)) halted ??= refusal;
+    return { refused: whole ? refusal : null, settled };
+  }
+
   const chunks: Promise<{ refused: CloudropError | null }>[] = [];
   for (let at = 0; at < entries.length; at += size) {
     const chunk = entries.slice(at, at + size);
-    // Before the chunk waits for its turn: the chunk a retried file failed in may go on first.
     for (const entry of chunk) owners.set(entry, chunk);
-    // At most `chunkConcurrency` chunks are between their first prepareFile and their /upload's answer; the PUTs that
-    // follow are the pool's to pace.
-    const started = pipeline.chunkGate(() => startChunk(job, chunk, options, halt));
+    const started = gates.chunk(() => startChunk(chunk));
     const run = started.then(({ settled }) => settled).then(job.idle);
-    // Until the chunk's /upload gives each file its own run.
     for (const entry of chunk) entry.run = run;
     chunks.push(started);
   }

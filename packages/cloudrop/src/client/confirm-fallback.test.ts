@@ -189,6 +189,29 @@ describe("a server on another origin without /complete-batch", () => {
       alone: count("POST /complete"),
     }).toEqual({ error: null, answered: [2], batched: 2, alone: 2 });
   });
+  it("keeps batching when headers() throws before sending the first cross-origin batch", async () => {
+    let asks = 0;
+    const fixture = clientFixture({ notes });
+    const client = createCloudropClient({
+      basePath: fixture.basePath,
+      fetch: fixture.fetch,
+      persist: false,
+      batchComplete: { maxBatchSize: 4, flushDelayMs: NEVER_MS },
+      headers: () => {
+        if (++asks === 2) throw new Error("token refresh blip");
+        return {};
+      },
+    });
+    const first = await client.upload("notes", notesOf(2));
+    const second = await client.upload("notes", notesOf(2));
+    const count = (label: string) => fixture.requests.filter((r) => r === label).length;
+
+    expect({
+      errors: [first.error, second.error],
+      batched: count("POST /complete-batch"),
+      alone: count("POST /complete"),
+    }).toEqual({ errors: [null, null], batched: 2, alone: 0 });
+  });
 });
 
 describe("a call the server refuses as a whole", () => {
@@ -224,6 +247,30 @@ describe("a call the server refuses as a whole", () => {
       refusedLater: rest.filter((batch) => batch.status !== 200 || batch.tokens.length > 2).length,
       tokens: rest.reduce((count, batch) => count + batch.tokens.length, 0),
     }).toEqual({ errors: [null, null], first: [400, 3], refusedLater: 0, tokens: 4 });
+  });
+  it("does not shrink and retry /complete-batch on QUOTA_EXCEEDED carrying unit: files", async () => {
+    const quota: Fault = (call) =>
+      call.label === "POST /complete-batch"
+        ? Response.json(
+            {
+              error: {
+                code: "QUOTA_EXCEEDED",
+                message: "File quota reached.",
+                retryable: false,
+                details: { unit: "files", limit: 1 },
+              },
+            },
+            { status: 403 },
+          )
+        : undefined;
+    const { client, count } = setup({ maxBatchSize: 4, flushDelayMs: NEVER_MS }, quota);
+    const { error } = await client.upload("notes", notesOf(2));
+
+    expect({
+      code: error?.code,
+      batched: count("POST /complete-batch"),
+      alone: count("POST /complete"),
+    }).toEqual({ code: "QUOTA_EXCEEDED", batched: 1, alone: 0 });
   });
 });
 
