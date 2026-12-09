@@ -3,7 +3,7 @@ import { displayHost } from "./host";
 
 /** What the log keeps of one request: never its URL, headers or body, which hold a signature or a token. */
 export interface RequestRecord {
-  /** "/upload", "/sign", "/complete", "/abort", "PUT single" or "PUT part n". */
+  /** "/upload", "/sign", "/complete", "/complete-batch", "/abort", "PUT single" or "PUT part n". */
   kind: string;
   isBucketPut: boolean;
   /** The bucket's host for a PUT, the page's own host for an endpoint call. */
@@ -52,14 +52,21 @@ function readTarget(url: string, method: string, body: unknown): Target {
     const kind = part ? `PUT part ${part}` : "PUT single";
     return { kind, isBucketPut: true, host: displayHost(parsed.host), signedFor: null, secret: parsed.pathname };
   }
-  // /sign, /complete and /abort send { token }; a /sign adds the parts it asks for, and /upload has no token.
-  const { token = "", parts } = (typeof body === "string" ? JSON.parse(body) : {}) as {
+  // /sign, /complete and /abort send { token }; a /sign adds the parts it asks for, a /complete-batch sends
+  // { tokens }, and /upload has no token.
+  const {
+    token = "",
+    tokens,
+    parts,
+  } = (typeof body === "string" ? JSON.parse(body) : {}) as {
     token?: string;
+    tokens?: string[];
     parts?: number[];
   };
   const kind = `/${parsed.pathname.split("/").at(-1)}`;
   const signedFor = kind === "/sign" ? (parts ? `part ${parts.join(", ")}` : "the PUT") : null;
-  return { kind, isBucketPut: false, host: parsed.host, signedFor, secret: token };
+  // A batch is its tokens together: the same files confirmed again are the same request, other files another.
+  return { kind, isBucketPut: false, host: parsed.host, signedFor, secret: tokens?.join(" ") ?? token };
 }
 
 /** A log that calls `changed` whenever a record starts or ends. */

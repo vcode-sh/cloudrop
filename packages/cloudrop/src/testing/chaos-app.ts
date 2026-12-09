@@ -4,7 +4,7 @@
 
 import type { ClientFetch } from "../client/endpoints.ts";
 
-export type AppCall = "upload" | "sign" | "complete" | "abort";
+export type AppCall = "upload" | "sign" | "complete" | "complete-batch" | "abort";
 
 /**
  * - reset: the server answers in full and the connection drops before the client reads a byte.

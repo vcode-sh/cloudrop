@@ -83,6 +83,7 @@ export function FaultPanel({ faults, onChange }: Props) {
         <div key={fault} className={styles.fault}>
           <label>
             <input
+              autoComplete="off"
               type="checkbox"
               checked={faults[fault]}
               onChange={(event) => onChange({ ...faults, [fault]: event.target.checked })}
@@ -96,6 +97,7 @@ export function FaultPanel({ faults, onChange }: Props) {
         <label>
           Delay every bucket PUT by{" "}
           <input
+            autoComplete="off"
             type="number"
             min={0}
             step={100}

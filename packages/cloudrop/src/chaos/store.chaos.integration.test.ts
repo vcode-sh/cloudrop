@@ -5,6 +5,8 @@
 // next call; the sweep after closed tabs leaves no orphan object and no open upload.
 // Run with `bun run test:chaos`.
 import { expect, test, vi } from "vitest";
+import { MiB } from "../rules.ts";
+import { SLOW_DOWN } from "../testing/chaos-bodies.ts";
 import { chaosFile, MULTIPART_FILE_SIZE, SINGLE_FILE_SIZE, useChaosFixture } from "../testing/chaos-fixture.ts";
 import { CHAOS_OWNER } from "../testing/chaos-server.ts";
 
@@ -180,4 +182,90 @@ test("the sweep after closed tabs removes the orphan object and the open upload,
   expect(await chaos.store.raw.usage()).toMatchObject([
     { owner: CHAOS_OWNER, reservedBytes: 0, activeBytes: kept.size, files: 1 },
   ]);
+});
+
+/** Three single PUTs through the batching client on the "photos" route, whose onCompleteBatch counts its runs. */
+async function uploadBatch() {
+  const files = [1, 2, 3].map((seed) => chaosFile(SINGLE_FILE_SIZE, seed));
+  const { data, error } = await chaos.client({ batchComplete: true }).start("photos", files).done;
+  expect(error).toBeNull();
+  return (data?.files ?? []).map((file) => (file.status === "done" ? file.result.file.id : file.status)).toSorted();
+}
+
+/** Every file of the batch is completed and counted once in the owner's usage. */
+async function expectBatchRecorded(ids: readonly string[]) {
+  expect((await chaos.store.raw.files()).map(({ id, status }) => `${id} ${status}`).toSorted()).toEqual(
+    ids.map((id) => `${id} completed`),
+  );
+  expect(await chaos.store.raw.usage()).toMatchObject([
+    { owner: CHAOS_OWNER, reservedBytes: 0, activeBytes: ids.length * SINGLE_FILE_SIZE, files: ids.length },
+  ]);
+}
+
+test("a /complete-batch answer lost to a reset after the commit: the retry replays every file, and onCompleteBatch ran once", async () => {
+  chaos.faultApp([{ call: "complete-batch", fault: { kind: "reset" } }]);
+
+  const ids = await uploadBatch();
+
+  expect(chaos.appRequests()).toEqual([
+    "POST /upload 200",
+    "POST /complete-batch 200 reset",
+    "POST /complete-batch 200",
+  ]);
+  expect(chaos.store.batches().map((batch) => batch.toSorted())).toEqual([ids]);
+  expect(chaos.store.afterBatches().map((batch) => batch.toSorted())).toEqual([ids]);
+  await expectBatchRecorded(ids);
+  // One HEAD per file: the replay answers from the rows.
+  expect(chaos.bucketRequests().filter((request) => !request.startsWith("PUT "))).toEqual([
+    "HeadObject 200",
+    "HeadObject 200",
+    "HeadObject 200",
+  ]);
+});
+
+test("a HEAD the storage answers 503 fails its file alone in the batch: the other two complete once, and the retry completes the third", async () => {
+  chaos.proxy.set([
+    {
+      match: { kind: "server", operation: "HeadObject", nth: 2 },
+      fault: { kind: "answer", status: 503, body: SLOW_DOWN },
+    },
+  ]);
+
+  const ids = await uploadBatch();
+
+  // The 503 is one file's answer inside the batch's 200; only that file is sent again.
+  expect(chaos.appRequests()).toEqual(["POST /upload 200", "POST /complete-batch 200", "POST /complete-batch 200"]);
+  const batches = chaos.store.batches();
+  expect(batches.map((batch) => batch.length)).toEqual([2, 1]);
+  expect(batches.flat().toSorted()).toEqual(ids);
+  await expectBatchRecorded(ids);
+  const heads = chaos.bucketRequests().filter((request) => !request.startsWith("PUT "));
+  expect(heads.toSorted()).toEqual(["HeadObject 200", "HeadObject 200", "HeadObject 200", "HeadObject 503"]);
+});
+
+test("a deferred upload whose first /sign answer is lost and whose part 2 is reset: the retries reuse the one upload, and the file completes", async () => {
+  chaos.faultApp([{ call: "sign", fault: { kind: "reset" } }]);
+  chaos.proxy.set([{ match: { operation: "UploadPart", part: 2 }, fault: { kind: "reset", afterBytes: MiB } }]);
+  const file = chaosFile(MULTIPART_FILE_SIZE);
+
+  const { data, error } = await chaos.client().upload("deferred", file);
+
+  expect(error).toBeNull();
+  await chaos.expectStored(data?.file.key ?? "", file);
+  await chaos.expectNoUploadsLeft();
+  // The second /sign is the lost one asked again; the third renews part 2's URL after its reset.
+  expect(chaos.appRequests()).toEqual([
+    "POST /upload 200",
+    "POST /sign 200 reset",
+    "POST /sign 200",
+    "POST /sign 200",
+    "POST /complete 200",
+  ]);
+  // /upload asked the bucket for nothing; the lost /sign created the upload, and no later /sign created another.
+  expect(chaos.bucketRequests().filter((request) => !request.startsWith("PUT "))).toEqual([
+    "CreateMultipartUpload 200",
+    "ListParts 200",
+    "CompleteMultipartUpload 200",
+  ]);
+  expect((await chaos.store.raw.files()).map(({ status }) => status)).toEqual(["completed"]);
 });

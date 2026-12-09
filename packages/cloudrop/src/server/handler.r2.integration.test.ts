@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { putObject } from "../client/bucket.ts";
 import type {
   CompleteResponse,
+  DeferredMultipartTicket,
   ErrorResponse,
   MultipartTicket,
   SignedPart,
@@ -13,10 +14,11 @@ import type {
   UploadResponse,
 } from "../protocol/types.ts";
 import { MiB, R2_RULES } from "../rules.ts";
-import type { StorageDriver } from "../storage/driver.ts";
+import type { FetchLike, StorageDriver } from "../storage/driver.ts";
 import { r2 } from "../storage/presets.ts";
 import { createS3Driver } from "../storage/s3-driver.ts";
 import { toHex } from "../storage/sigv4.ts";
+import { memoryStore } from "../testing/memory-store.ts";
 import { tokenPayload } from "../testing/server-fixture.ts";
 import { offsetBytes, randomPrefix, tearDownRun } from "../testing/storage-contract.ts";
 import { type Cloudrop, createCloudrop } from "./cloudrop.ts";
@@ -61,8 +63,9 @@ describe("upload protocol on live R2", () => {
   async function call<T>(
     endpoint: string,
     body: unknown,
+    server: Pick<Cloudrop, "handler"> = cloudrop,
   ): Promise<{ status: number; body: T & Partial<ErrorResponse> }> {
-    const response = await cloudrop.handler(
+    const response = await server.handler(
       new Request(`${ORIGIN}/api/cloudrop/${endpoint}`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: ORIGIN },
@@ -172,6 +175,54 @@ describe("upload protocol on live R2", () => {
     const [last] = ticket.parts.slice(-1) as [SignedPart];
     const sent = await putObject(fetch, last, new Blob([offsetBytes(MiB)]), new AbortController().signal);
     expect(sent).toMatchObject({ kind: "rejected", error: { code: "NO_SUCH_UPLOAD", retryable: false } });
+  });
+
+  // M14-S12: /upload asks R2 for nothing, the first /sign creates the upload and a later /sign reuses it. The driver's
+  // requests are counted through its fetch option, by method and the names of their query parameters, never their URL.
+  it("creates a deferred multipart upload at the first /sign, reuses it at the next, and leaves none open", async () => {
+    const calls: string[] = [];
+    const recording: FetchLike = (input, init) => {
+      const names = [...new URL(String(input)).searchParams.keys()].filter((name) => !name.startsWith("X-Amz-"));
+      calls.push(`${init?.method ?? "GET"} ?${names.join("&")}`);
+      return fetch(input, init);
+    };
+    const store = memoryStore();
+    const deferring = createCloudrop({
+      storage: r2({ bucket: process.env.CLOUDROP_R2_BUCKET as string, fetch: recording }),
+      secret: toHex(crypto.getRandomValues(new Uint8Array(32))),
+      store,
+      multipartThreshold: "8MB",
+      routes: {
+        live: route(
+          { accept: "*/*", maxSize: "100MB", deferMultipart: true, authorize: allowAnyone },
+          { prefix: () => prefix },
+        ),
+      },
+    });
+    const size = 8 * MiB + 5;
+    const bytes = offsetBytes(size);
+    const upload = await call<UploadResponse>(
+      "upload",
+      { route: "live", files: [{ name: "later.bin", size, type: "application/octet-stream" }] },
+      deferring,
+    );
+    const ticket = upload.body.files[0] as DeferredMultipartTicket;
+    expect([ticket.kind, ticket.partCount, calls]).toEqual(["multipart-deferred", 2, []]);
+
+    const first = await call<{ parts: SignedPart[] }>("sign", { token: ticket.token, parts: [1] }, deferring);
+    const uploadId = (await store.get(ticket.id))?.uploadId ?? "";
+    // Registered for teardown before anything else can fail.
+    openUploads.push({ key: ticket.key, uploadId });
+    const second = await call<{ parts: SignedPart[] }>("sign", { token: ticket.token, parts: [2] }, deferring);
+    expect([first.status, second.status, calls]).toEqual([200, 200, ["POST ?uploads"]]);
+
+    expect(await put(first.body.parts[0] as SignedPart, bytes.slice(0, 8 * MiB))).toBe(200);
+    expect(await put(second.body.parts[0] as SignedPart, bytes.slice(8 * MiB))).toBe(200);
+    const done = await call<CompleteResponse>("complete", { token: ticket.token }, deferring);
+    expect([done.status, calls.filter((call) => call === "POST ?uploads")]).toEqual([200, ["POST ?uploads"]]);
+    expect((await cloudrop.api.headObject(ticket.key)).data?.size).toBe(size);
+    // The one upload R2 was asked to create is completed, so nothing of this file stays open.
+    expect((await storage?.listParts(ticket.key, uploadId))?.error?.code).toBe("NO_SUCH_UPLOAD");
   });
 
   it("stores a type with parameters as its essence, which completion verifies (M9-H1)", async () => {

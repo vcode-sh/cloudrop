@@ -15,19 +15,21 @@ export default defineConfig({
   testIgnore: [...(onR2 ? ["**/*.chaos.browser.test.ts"] : []), ...(withStore ? [] : ["**/*.store.browser.test.ts"])],
   // One at a time: the chaos proxy's rules are global to the run.
   workers: 1,
-  // Firefox and WebKit run the rows whose outcome depends on the engine's upload progress events: BUCKET_BLOCKED's rule
-  // reads them, and Firefox reports none for a fast body whose answer is an error (M12-R60, M12-R61). The store pass
+  // Firefox and WebKit run the rows whose outcome depends on the engine: BUCKET_BLOCKED's rule reads its upload progress
+  // events, and Firefox reports none for a fast body whose answer is an error (M12-R60, M12-R61); a file kept for a
+  // resume is a File the engine's IndexedDB must store and hand back after a reload (M14-C13, M14-C17). The store pass
   // has no such row.
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // Not the row about WebKit's private window, which only that engine's IndexedDB behaves as.
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@private-webkit/ },
     ...(withStore
       ? []
       : (["firefox", "webkit"] as const).map((name) => ({
           name,
           use: { ...devices[name === "firefox" ? "Desktop Firefox" : "Desktop Safari"] },
-          testMatch: ["**/bucket-faults.chaos.browser.test.ts"],
+          testMatch: ["**/bucket-faults.chaos.browser.test.ts", "**/lab-pipeline.browser.test.ts"],
           // Rows that drive Chromium through the DevTools Protocol, which the other engines lack.
-          grepInvert: /@cdp/,
+          grepInvert: name === "webkit" ? /@cdp/ : /@cdp|@private-webkit/,
         }))),
   ],
   use: {

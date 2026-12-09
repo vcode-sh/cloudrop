@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS "cloudrop_files" (
   completed_at INTEGER,
   ended_at INTEGER,
   cleaned_at INTEGER,
-  request_key TEXT
+  request_key TEXT,
+  file_metadata TEXT,
+  confirm_retry_until INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS "cloudrop_files_status_expires_at_idx" ON "cloudrop_files" (status, expires_at);
@@ -36,6 +38,8 @@ CREATE INDEX IF NOT EXISTS "cloudrop_files_created_at_idx" ON "cloudrop_files" (
 CREATE INDEX IF NOT EXISTS "cloudrop_files_key_idx" ON "cloudrop_files" (key);
 
 CREATE INDEX IF NOT EXISTS "cloudrop_files_route_request_key_idx" ON "cloudrop_files" (route, request_key);
+
+CREATE INDEX IF NOT EXISTS "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS "cloudrop_usage" (
   owner TEXT NOT NULL PRIMARY KEY,

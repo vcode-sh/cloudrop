@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  type CloudropClient,
-  createCloudropClient,
-  type ResumableUpload,
-  type RouteResult,
-  type UploadJob,
-} from "cloudrop/client";
+import { type CloudropClient, createCloudropClient, type RouteResult, type UploadJob } from "cloudrop/client";
 import { useRef, useState } from "react";
 // A type import: the server module, and the secret it reads, stay out of the browser bundle.
 import type { cloudrop } from "../../lib/cloudrop";
@@ -14,6 +8,7 @@ import { FaultPanel, type Faults, NO_FAULTS } from "./fault-panel";
 import { FileRows, type Retry } from "./file-rows";
 import { FileSource } from "./file-source";
 import { createJournal, type Journal, type RequestRecord } from "./journal";
+import { keptFiles, LAB_NAMESPACE, withSha256 } from "./kept-files";
 import styles from "./lab.module.css";
 import { createLabFetch, type FaultSwitch, installLabFetch } from "./lab-fetch";
 import { installLabXhr } from "./lab-xhr";
@@ -22,7 +17,7 @@ import { annotate, type JobResult, type Run, withOutcome } from "./run-report";
 import { DEFAULT_SETTINGS, RunSettings, type Settings } from "./run-settings";
 import { RunSummary } from "./run-summary";
 import { SetupStrip } from "./setup-strip";
-import { UnfinishedUploads, useUnfinished } from "./unfinished-uploads";
+import { type Listed, UnfinishedUploads, useUnfinished } from "./unfinished-uploads";
 import { Usage } from "./usage";
 
 type FileResult = RouteResult<typeof cloudrop, "files">;
@@ -35,7 +30,10 @@ export default function LabPage() {
   const [job, setJob] = useState<UploadJob<FileResult> | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [faults, setFaults] = useState<Faults>(NO_FAULTS);
-  const { unfinished, refresh: refreshUnfinished, forget } = useUnfinished();
+  // The files the run's source store has written, and why the browser refused one: a reload resumes only those
+  // written without the file being picked again.
+  const [kept, setKept] = useState({ written: 0, refused: "" });
+  const { unfinished, refresh: refreshUnfinished, forget } = useUnfinished(settings.album);
   // The wrappers read the faults while an upload runs, between renders: the ref always holds the latest.
   const faultsNow = useRef<Faults>(NO_FAULTS);
   const cancel = useRef<AbortController | null>(null);
@@ -101,10 +99,24 @@ export default function LabPage() {
   ) {
     const log: RequestRecord[] = [];
     const journal = createJournal(log, () => setRecords([...log]));
-    const { putsWithFetch, concurrency, order } = settings;
+    const { putsWithFetch, concurrency, order, batchComplete, keepFiles } = settings;
     const fetch = putsWithFetch ? createLabFetch(journal, faultSwitch, window.fetch.bind(window)) : undefined;
+    setKept({ written: 0, refused: "" });
+    const onPut = (refused: unknown) =>
+      setKept(({ written }) =>
+        refused === null ? { written: written + 1, refused: "" } : { written, refused: String(refused) },
+      );
+    // Every run's client reads the kept files, so a resume needs none picked; only a run that keeps them writes any.
+    const persist = { includeSingle: keepFiles, sources: keptFiles(keepFiles, onPut) };
     // A client per run, so each run's file ids and log start afresh; creating one costs nothing.
-    const client = createCloudropClient<typeof cloudrop>({ concurrency, order, fetch });
+    const client = createCloudropClient<typeof cloudrop>({
+      namespace: LAB_NAMESPACE,
+      concurrency,
+      order,
+      fetch,
+      batchComplete,
+      persist,
+    });
     recorder.current = { journal, wrap: !putsWithFetch, client };
     const controller = new AbortController();
     cancel.current = controller;
@@ -119,11 +131,20 @@ export default function LabPage() {
 
   function upload(chosen: readonly File[]) {
     const size = chosen.reduce((sum, file) => sum + file.size, 0);
-    return startRun(chosen.length, size, (client, signal) => client.start("files", chosen, { signal }));
+    const { album, hashFiles } = settings;
+    return startRun(chosen.length, size, (client, signal) =>
+      client.start("files", chosen, {
+        signal,
+        // The run's metadata and each file's own: the route's schemas take both as optional (lib/cloudrop.ts).
+        metadata: album === "" ? undefined : { album },
+        prepareFile: hashFiles ? withSha256 : undefined,
+      }),
+    );
   }
 
-  const resume = (upload: ResumableUpload<"files">, file: File) =>
-    startRun(1, file.size, (client, signal) => client.resume(upload, file, { signal }));
+  // Without a file, the client sends the one its source store kept.
+  const resume = (upload: Listed, file?: File) =>
+    startRun(1, upload.size, (client, signal) => client.resume(upload, file, { signal }));
 
   // Retry adds its requests to the job's log and its outcome to the run; it waits for a run or retry to end.
   const last = running ? null : run;
@@ -178,6 +199,10 @@ export default function LabPage() {
             <dl className={styles.summary}>
               <dt>PUTs in flight</dt>
               <dd>{putsInFlight}</dd>
+              <dt>Files kept for a resume</dt>
+              <dd>
+                {kept.refused === "" ? kept.written : `${kept.written}; the browser refused one (${kept.refused})`}
+              </dd>
             </dl>
             <FileRows job={job} retry={retry} asked={asked} />
           </>

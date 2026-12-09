@@ -48,8 +48,12 @@ function repeatLabel(record: RequestRecord, before: RequestRecord | undefined): 
   return record.kind === "/upload" && !requestFailed(before) ? "new ticket" : "retry";
 }
 
-/** Only a resumed upload starts with /complete: it asks the server which parts the bucket already has. */
-const isResume = (records: readonly RequestRecord[]): boolean => records[0]?.kind === "/complete";
+/** A file's confirmation: its own /complete, or the /complete-batch of a client that confirms in batches. */
+export const isComplete = (record: RequestRecord): boolean =>
+  record.kind === "/complete" || record.kind === "/complete-batch";
+
+/** Only a resumed upload starts with its confirmation: it asks the server which parts the bucket already has. */
+const isResume = (records: readonly RequestRecord[]): boolean => records[0] !== undefined && isComplete(records[0]);
 
 /**
  * A request its file already sent is a retry (after a stall too), or, when the earlier one was cancelled by a pause,
@@ -72,7 +76,11 @@ export function annotate(records: readonly RequestRecord[]): LogRow[] {
     if (record === probe) label = "resume: asks which parts are stored";
     else if (missing && record.kind === "/sign") {
       missing = false;
-      label = `URLs for the missing ${record.signedFor}`;
+      // A single PUT kept for a resume (persist.includeSingle) has one URL to ask for, when its bytes never landed.
+      label =
+        record.signedFor === "the PUT"
+          ? "a URL for the PUT that never landed"
+          : `URLs for the missing ${record.signedFor}`;
     } else label = probe !== undefined && before === probe ? null : repeatLabel(record, before);
     const notes = [label, alreadyStored(record) ? "already stored" : null, ...record.injected];
     return { record, note: notes.filter((note) => note !== null).join("; ") };

@@ -1,5 +1,14 @@
 // The sentence under the lab's summary that tells a run, built from the request log.
-import { type LogRow, type Run, requestFailed, type Summary, seconds, summarize, throughputText } from "./run-report";
+import {
+  isComplete,
+  type LogRow,
+  type Run,
+  requestFailed,
+  type Summary,
+  seconds,
+  summarize,
+  throughputText,
+} from "./run-report";
 
 const REASONS: Record<string, string> = { "network error": "a network error", stalled: "a stall" };
 
@@ -56,7 +65,7 @@ function endingClause(rows: readonly LogRow[], run: Run & { endMs: number }, sum
   const ended = `${some}${error.code === "ABORTED" ? "cancelled" : `failed with ${error.code}`} ${after}`;
   if (rows.some((row) => row.record.kind === "/abort")) return `${ended}; the client told the server with /abort`;
   const completeUnanswered = rows.some(
-    ({ record }) => record.kind === "/complete" && (record.status === "network error" || Number(record.status) >= 500),
+    ({ record }) => isComplete(record) && (record.status === "network error" || Number(record.status) >= 500),
   );
   return completeUnanswered ? `${ended}; a /complete may have finished the file, so the client kept it` : ended;
 }

@@ -119,7 +119,10 @@ CLOUDROP_EXAMPLE_STORE=/path/to/uploads.db bun run dev
 `lib/store.ts` opens the file, creates cloudrop's tables from `lib/cloudrop-tables.sql` and the app's own
 `example_uploads` table, and passes `sqlStore(sqliteExecutor(database))` to `createCloudrop`. A database file made
 before the `request_key` column existed stops the start with "no such column: request_key": delete `.data/cloudrop.db`
-(or your own file) after upgrading. With it:
+(or your own file) after upgrading. One made before cloudrop 1.1 lacks the `file_metadata` and `confirm_retry_until`
+columns, which `CREATE TABLE IF NOT EXISTS` does not add: everything works but the lab's "Hash each file" switch, whose
+uploads fail with `SERVER_ERROR` until you delete the file or run the statements of the store guide's
+[Upgrading from 1.0](../../docs/guide/store.md#upgrading-from-10). With it:
 
 - each user's uploads count toward a quota, 500 MB unless `CLOUDROP_EXAMPLE_QUOTA_MB` says otherwise; a file that does
   not fit is refused with `QUOTA_EXCEEDED` before a byte is sent;
@@ -170,10 +173,22 @@ The home page is what an app's upload UI looks like when it is built on the head
   one `/upload`, then each file through the client's pool of connections.
 - **Connections and order:** each run creates its client with the chosen `concurrency` and `order`. **Connections** is
   `auto` (the default: starts at 4, adds one every 2 s while the bytes sent per second rise by 10 % or more and PUTs
-  wait, up to 8, and halves after a network error, a stalled PUT or a busy bucket) or a fixed 1, 2, 4, 8 or 16; a file
+  wait, up to 12, past 8 only on a fast link, and halves after a network error, a stalled PUT or a busy bucket) or a
+  fixed 1, 2, 4, 8 or 16; a file
   never has more than 4 parts in flight. **Order** is `added` or `smallest-first`, which sends the smallest file's
   waiting PUTs first. The client does not publish its pool size, so **PUTs in flight** counts the bucket PUTs the lab's
   wrappers have started and not yet seen end, the injected delay included.
+- **Album and the 1.1 switches:** the route in `lib/cloudrop.ts` takes an optional `metadata`, `{ album }`, and an
+  optional `fileMetadata`, `{ sha256 }`, each a Standard Schema written by hand so the example needs no validation
+  library. **Album** sends the run's metadata and filters the unfinished uploads by it. **Hash each file before
+  /upload** passes `prepareFile`, which sends each file's SHA-256 as that file's own metadata; `onComplete` answers it
+  back in the file's result. **Confirm files in batches** creates the client with `batchComplete`, so the files that
+  finish together are confirmed by one `/complete-batch`. **Keep the files for a resume** creates it with
+  `persist: { includeSingle: true, sources }`, the source store being `indexedDbBlobStore()` of `cloudrop/persistence`
+  (`app/lab/kept-files.ts`): uploads sent in one PUT are recorded too, and each recorded upload's file is kept in
+  IndexedDB. **Files kept for a resume** counts the files written in the run, and names the browser's error when it
+  refuses one, as a private window of Safari does. Every control has `autoComplete="off"`, because Firefox otherwise
+  restores a control's tick after a reload while the page's settings are back at their defaults.
 - **Transport:** for the length of a run or a retry the lab wraps `window.fetch`, recording the calls to
   `/api/cloudrop/` and passing anything else through, and `window.XMLHttpRequest`, recording the bucket PUTs, which the
   client sends with XMLHttpRequest in a browser so that the bars move while bytes leave. When it ends both are put back.
@@ -191,17 +206,20 @@ The home page is what an app's upload UI looks like when it is built on the head
   `INVALID_TOKEN`, `VERIFICATION_FAILED`, `NO_SUCH_UPLOAD`) or once the ticket expired, it asks `/upload` for a new ticket and a new key,
   and the file's bytes start again from 0. The retry's requests join the same table and the summary shows the files'
   latest outcomes, with the time counted from Upload.
-- **Unfinished uploads:** the multipart uploads this browser saved and has not finished, from
-  `client.resumable("files")`, read when the page loads and after each run and retry: name, size and when the ticket
-  expires, never its token, key or metadata. Each has a file input, **Resume** with the file's name, that takes the same
+- **Unfinished uploads:** the uploads this browser saved and has not finished, from `client.resumable("files")`, or
+  `client.resumable("files", { where })` for the album named under **Run**, read when the page loads, when the album
+  changes and after each run and retry: name, size, when the ticket expires and the album from its metadata, never its
+  token or key. An upload whose file was kept has a button, **Resume** with the file's name **from the kept file**,
+  that calls `client.resume(upload)` with no file. Each has a file input, **Resume** with the file's name, that takes the same
   file from disk and calls `client.resume(upload, file, { signal })` as a run of its own, into the Files and Requests
   tables and the summary: its first request is `/complete`, which says which parts the bucket lacks, then one `/sign`
   for their URLs, those parts alone and `/complete` again. A resume refused before any request shows the client's
   message in the status line: another file than the one the upload started with, an upload that finished or expired, or
   one still being sent by this page or another tab of the browser. The list leaves out an upload this page still holds:
   a file being sent, or a failed one kept for **Retry** (M4-F22). **Forget unfinished uploads** calls
-  `client.forget()`, what an app calls at sign-out; it deletes the records, not the uploads. The lab's clients use the
-  default namespace: the demo has one user, and its sign-in cookie is `HttpOnly`, so the page cannot read who it is.
+  `client.forget()`, what an app calls at sign-out; it deletes the records and the kept files, not the uploads. The lab's clients share
+  the namespace `"demo"`, which a client with a source store must name: the demo has one user, and its sign-in cookie
+  is `HttpOnly`, so the page cannot read who it is. A real app passes the signed-in user's id.
 - **Faults:** fail the next bucket PUT with a network error (the client waits, renews the URL once and sends it again),
   drop the answer of the next bucket PUT (the bucket stores the bytes, the client sends the PUT again, and a single PUT
   then gets `412`, which the client counts as stored), answer the next `/upload` or `/sign` with 503 (the client backs
@@ -220,7 +238,7 @@ The home page is what an app's upload UI looks like when it is built on the head
   unticked; a reload before then drops the answer unheard and leaves the file stored, for a resume to find. Each line on
   the page names the decision behind the behaviour.
 - **Requests:** one row per request in the order they started (`/upload`, `/sign`, `PUT single`, `PUT part n`,
-  `/complete`, `/abort`), with its status, time, body size, a note for retries, renewals, PUTs resumed after a pause, an
+  `/complete`, `/complete-batch`, `/abort`), with its status, time, body size, a note for retries, renewals, PUTs resumed after a pause, an
   `/upload` for a new ticket, a `412` PUT whose object was already stored, a resume's first `/complete` and the `/sign`
   for its missing parts, and injected faults, and a bar on a shared timeline. A request the client stopped shows
   `cancelled` when you paused or cancelled, or the browser went offline, and `stalled` when the client gave up on it
@@ -278,15 +296,28 @@ upload listed, **Forget unfinished uploads** empties the list, which stays empty
 aborts that multipart upload through the example's storage, so the bucket keeps nothing. The helpers
 the lab's tests share are in `app/lab-page.ts`.
 
+`app/lab-pipeline.browser.test.ts` drives the lab's 1.1 switches on Chromium, Firefox and WebKit. Three files hashed
+by `prepareFile` and confirmed in batches show one `/complete-batch` and no `/complete`, and each file's result carries
+the SHA-256 that Node computes of the file on disk. With **Keep the files for a resume**, in a browser with a profile
+on disk, a 1 MiB file of album `alpha` whose PUT never left and a 20 MiB file of album `beta` with only part 1 stored
+are each cut off by a reload: the list shows both with their albums, only one of them when its album is named, and
+each resumes from its kept file with nothing picked, the single PUT through `/complete` (`409`), `/sign`, its PUT and
+`/complete`, the multipart upload with parts 2 and 3 alone, and both objects read back equal. Playwright's default
+context is a private window, in which WebKit's IndexedDB refuses a File: a last row, on WebKit alone (tagged
+`@private-webkit`), shows the upload recorded without its file and resumed with the file picked again.
+
 `app/lab.store.browser.test.ts` runs in a second pass, with the database store on and a quota of 50 MB. A 20 MiB file
 whose `/complete` answer was held is resumed after a reload: the resume's `/complete` is answered from the row, the
 user's usage grows by the file's size once, and `onComplete` recorded it once. A 51 MiB file is refused with
-`QUOTA_EXCEEDED` after `/upload` alone, and the usage does not change. `app/upload.store.browser.test.ts`, in the same
+`QUOTA_EXCEEDED` after `/upload` alone, and the usage does not change. Three files hashed by `prepareFile` and
+confirmed through one `/complete-batch` are each counted and recorded once, which needs the `file_metadata` column
+of `lib/cloudrop-tables.sql`. `app/upload.store.browser.test.ts`, in the same
 pass, leaves a 20 MiB upload unfinished on the home page, whose reserved bytes then show in the usage, and **Discard**
 frees them: the usage equals what it was before, and focus is on the drop zone. The first pass runs every other file on
-the stateless example. The same pass runs `app/bucket-faults.chaos.browser.test.ts` and
-`app/lab-blocked.browser.test.ts` on Firefox and WebKit too, since how an engine reports upload progress decides between
-`BUCKET_BLOCKED` and `NETWORK_ERROR` (`M12-R60`, `M12-R61`); the row that throttles through Chromium's DevTools protocol
+the stateless example. The same pass runs `app/bucket-faults.chaos.browser.test.ts`,
+`app/lab-blocked.browser.test.ts` and `app/lab-pipeline.browser.test.ts` on Firefox and WebKit too, since how an engine
+reports upload progress decides between `BUCKET_BLOCKED` and `NETWORK_ERROR` (`M12-R60`, `M12-R61`), and each engine's
+IndexedDB keeps the files for a resume; the row that throttles through Chromium's DevTools protocol
 (tagged `@cdp`) runs on Chromium alone. Run them from the repository root; install the browsers once from this directory
 with `bunx playwright install --only-shell chromium` and `bunx playwright install firefox webkit`.
 

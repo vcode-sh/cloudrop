@@ -1,8 +1,11 @@
 // The example with its database store (CLOUDROP_EXAMPLE_STORE), in a real browser against a real S3 API: the lanes'
 // second pass, after every stateless row. A file stored while its /complete answer was held, then resumed after a
 // reload, completes once: the user's usage counts it once and onComplete wrote its record once. A file over the quota
-// is refused at /upload with QUOTA_EXCEEDED, before a byte is sent. The oracle is /api/usage, which reads
+// is refused at /upload with QUOTA_EXCEEDED, before a byte is sent. Three files hashed by prepareFile and confirmed
+// through one /complete-batch are each counted and recorded once. The oracle is /api/usage, which reads
 // cloudrop.api.usage and the app's own table, and the object read back through the example's storage.
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 import type { UsageInfo } from "./api/usage/route";
 import {
@@ -78,4 +81,43 @@ test("a file larger than the room left in the quota is refused with QUOTA_EXCEED
   await expect.poll(() => fileRows(page)).toEqual([[file.name, "failed: QUOTA_EXCEEDED"]]);
   expect((await requestRows(page)).map(([kind, status]) => [kind, status])).toEqual([["/upload", "200"]]);
   expect(await usage(page)).toEqual(before);
+});
+
+// With a store each file's own metadata is written to its row before a URL is signed, in the `file_metadata` column
+// of lib/cloudrop-tables.sql, and a batch completes each file on its row, as /complete would.
+test("three files hashed by prepareFile and confirmed through one /complete-batch are each counted and recorded once", async ({
+  page,
+}, testInfo) => {
+  const files = await Promise.all([1, 2, 3].map((mib) => onDiskFile(testInfo, mib)));
+  await signIn(page);
+  const before = await usage(page);
+  await page.getByLabel("Hash each file before /upload (prepareFile)").check();
+  await page.getByLabel("Confirm files in batches (batchComplete)").check();
+  await page.getByLabel("Files to upload").setInputFiles(files.map((file) => file.path));
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+
+  await expect(page.getByRole("status")).toContainText("completed", { timeout: 20_000 });
+  const sent = (await requestRows(page)).map(([kind, status]) => `${kind} ${status}`);
+  expect(sent.filter((request) => request.startsWith("/complete"))).toEqual(["/complete-batch 200"]);
+  const shown = JSON.parse((await page.getByRole("figure", { name: "Result" }).locator("pre").textContent()) ?? "");
+  const stored = shown.data.files as { key: string; result: { sha256?: string } }[];
+  expect(stored.map(({ result }) => result.sha256)).toEqual(
+    await Promise.all(
+      files.map(async ({ path }) =>
+        createHash("sha256")
+          .update(await readFile(path))
+          .digest("hex"),
+      ),
+    ),
+  );
+  const after = await usage(page);
+  expect([after.files, after.activeBytes, after.reservedBytes]).toEqual([
+    before.files + 3,
+    before.activeBytes + 6 * 1024 * 1024,
+    before.reservedBytes,
+  ]);
+  const keys = stored.map(({ key }) => key);
+  expect(after.uploads.filter((upload) => keys.includes(upload.key)).map(({ completions }) => completions)).toEqual([
+    1, 1, 1,
+  ]);
 });

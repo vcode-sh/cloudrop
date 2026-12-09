@@ -39,10 +39,13 @@ export const MULTIPART_FILE_SIZE: number = 20 * MiB;
 
 const BASE_PATH = `${APP_ORIGIN}/api/cloudrop`;
 
-/** The calls the rows make, on the "files" route, which takes no metadata and returns no result of its own. */
+/** The server's routes (chaos-server.ts): one policy, no metadata and no result of their own. */
+export type ChaosRoute = "files" | "photos" | "deferred";
+
+/** The calls the rows make. */
 export interface ChaosClient {
-  start(route: "files", files: File | File[]): UploadJob<null>;
-  upload(route: "files", file: File): Promise<Result<CompleteResponse<null>>>;
+  start(route: ChaosRoute, files: File | File[]): UploadJob<null>;
+  upload(route: ChaosRoute, file: File): Promise<Result<CompleteResponse<null>>>;
 }
 
 export interface ChaosFixture {
@@ -52,7 +55,7 @@ export interface ChaosFixture {
   /** "chaos/<uuid>/": every key of this fixture starts with it. */
   prefix: string;
   /**
-   * A client of the "files" route on the fetch transport, persisting nothing unless `options` says so. Its calls end
+   * A client of the server's routes on the fetch transport, persisting nothing unless `options` says so. Its calls end
    * with the test: reset() cancels them, and the client's requests from then on fail before they leave it.
    */
   client(options?: Omit<ClientOptions, "fetch" | "basePath">): ChaosClient;
