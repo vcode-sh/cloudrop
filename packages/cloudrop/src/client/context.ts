@@ -47,6 +47,8 @@ export interface UploadContext {
    * refusal or its upload's unlock. resumable() leaves out every upload with a claim (M4-F22).
    */
   claims: Set<{ id: string }>;
+  /** Whether multi-file cancels batch through `/abort-batch` (enabled automatically with `batchComplete`). */
+  readonly batchAbort: boolean;
   /** Whether close() ran and the jobs it would stop (M8-L1): one object for every copy of the context. */
   readonly lifetime: Lifetime;
 }

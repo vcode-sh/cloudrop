@@ -6,14 +6,14 @@ import { fail } from "../errors.ts";
 import type { Arguments } from "./arguments.ts";
 import type { UploadContext } from "./context.ts";
 import { type Entry, isSettled, outcomeOf, pauseFile, resumeFile } from "./entry.ts";
-import { abortFile, drop, runFile } from "./file-run.ts";
+import { abortFile, drop, dropMany, runFile } from "./file-run.ts";
 import { launch } from "./launch.ts";
 import { watchConnectivity } from "./lifecycle.ts";
 import { letGo } from "./persist.ts";
 import { startFiles } from "./prepare.ts";
 import { createProgress } from "./progress.ts";
 import type { FileOutcome, UploadResult } from "./types.ts";
-import type { Upload } from "./upload.ts";
+import { resumesLater, type Upload } from "./upload.ts";
 
 /** What a job's runs and retries share. */
 export interface Job {
@@ -57,6 +57,14 @@ export function createJob(context: UploadContext, args: Arguments, entries: read
     if (ended(entries, context.keepFailed)) context.lifetime.jobs.delete(job);
   };
   signal.addEventListener("abort", () => {
+    if (context.batchAbort || args.pipeline?.chunkSize !== undefined) {
+      const keepResumable = context.lifetime.closed?.abort === false;
+      const droppable = entries
+        .filter((entry) => entry.status !== "done" && entry.status !== "completing")
+        .map((entry) => entry.upload)
+        .filter((u): u is Upload => !!u && !u.dropped && !u.mayBeComplete && !(keepResumable && resumesLater(u)));
+      if (droppable.length >= 2) dropMany(context, droppable);
+    }
     for (const entry of entries) abortFile(context, entry);
     idle();
   });

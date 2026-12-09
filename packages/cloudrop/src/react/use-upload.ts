@@ -16,8 +16,8 @@ import { EMPTY_VIEW, type UploadStore } from "./upload-store.ts";
 
 /** What createUploadHooks shares with its hooks: the client and the jobs they started. */
 export interface HookSource extends JobTracker {
-  /** The jobs started on `route` through any hook of the factory: they outlive the component that started them. */
-  storeOf(route: string): UploadStore<unknown>;
+  /** The jobs started on `(route, scope)` through any hook of the factory: they outlive the component that started them. */
+  storeOf(route: string, scope?: string): UploadStore<unknown>;
   /**
    * The client, created on the first call: in a handler or an effect, so never during a server render. A wrong option
    * gives its INVALID_CONFIG error, which upload(), resumeUpload() and refresh() resolve with.
@@ -37,7 +37,7 @@ type Hook = UseUploadResult<unknown, string, unknown>;
 function createController(initial: Latest, setDragOver: (isOver: boolean) => void) {
   // Event handlers read the committed render's factory, route and options, so the functions below never change.
   const controller = { latest: initial };
-  const store = () => controller.latest.source.storeOf(controller.latest.route);
+  const store = () => controller.latest.source.storeOf(controller.latest.route, controller.latest.options.scope);
   const jobs = () => store().jobs();
 
   function start(begin: (client: CloudropClient) => UploadJob<unknown>): Promise<UploadResult<unknown>> {
@@ -67,12 +67,10 @@ function createController(initial: Latest, setDragOver: (isOver: boolean) => voi
     const { route, options } = controller.latest;
     // Options that are not an object, such as null from plain JavaScript, go to the client as they are, which refuses
     // them with INVALID_INPUT (M12-R51).
-    // The steps before /upload are the hook's (prepareFile, beforeStart, the chunk options); the call's metadata wins.
-    const { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency } = options;
-    const steps = { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency };
-    const sent = isPlainObject(call)
-      ? { ...steps, metadata: "metadata" in call ? call.metadata : options.metadata }
-      : call;
+    // The steps before /upload are the hook's, overridable per call (including passing `{ beforeStart: undefined }`).
+    const { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency, metadata } = options;
+    const defaults = { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency, metadata };
+    const sent = isPlainObject(call) ? { ...defaults, ...call } : call;
     return start((client) => client.start(route, files, sent));
   };
   /**
@@ -136,21 +134,21 @@ export function useUploadWith(source: HookSource, route: string, options: UseUpl
   useInsertionEffect(() => {
     controller.latest = { source, route, options };
   });
-  const store = source.storeOf(route);
+  const { scope } = options;
+  const store = source.storeOf(route, scope);
   const view = useSyncExternalStore(store.subscribe, store.getSnapshot, serverView);
   // In an effect, so StrictMode's second effect still leaves one listener per mounted hook, which reads the callbacks
-  // of the latest committed render (M12-H1), and hiding under <Activity> unregisters it. It keeps its own route and
-  // factory: a publish hands its events to the listeners registered then, so when the end itself moves the hook to
-  // another route or factory, the next one's callbacks must not hear this route's end.
+  // of the latest committed render (M12-H1), and hiding under <Activity> unregisters it. It keeps its own route, scope
+  // and factory so moving the hook never forwards an old store's end to the new callbacks.
   useCommitEffect(
     () =>
       store.onEnd((event) => {
         const { latest } = controller;
-        if (latest.source !== source || latest.route !== route) return;
+        if (latest.source !== source || latest.route !== route || latest.options.scope !== scope) return;
         if (event.kind === "done") latest.options.onUploaded?.(event.file);
         else latest.options.onError?.(event.error);
       }),
-    [store, controller, source, route],
+    [store, controller, source, route, scope],
   );
   const { multiple = false, accept } = options;
   // Built from this render's options, so a changed `accept` reaches the input in the same render.

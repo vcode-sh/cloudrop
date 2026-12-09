@@ -231,7 +231,7 @@ export function createFileApi(config: ServerConfig): StoreFileApi {
     checkBucket: async (given) => {
       const options = optionsOf(given);
       // The origins are echoed in the report, so only exact origins may reach it.
-      const read = readOrigins(options ? (options.origins ?? [...config.trustedOrigins]) : null);
+      const read = readOrigins(options ? (options.origins ?? [...config.trustedOrigins.list]) : null);
       if ("problem" in read) return fail(invalidInput(`checkBucket: ${read.problem}`));
       return whenReady(() => checkBucket(config, read.origins));
     },

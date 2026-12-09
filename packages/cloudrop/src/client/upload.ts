@@ -53,6 +53,8 @@ export interface Upload {
    * ticket, and no /abort follows (M3-U33).
    */
   dropped: boolean;
+  /** Shared abort promise when a batch cancel already sent `/abort-batch` for this ticket. */
+  aborting?: Promise<void>;
   /** Lets go of the upload's Web Lock, held while the page keeps the ticket (M3-U73); a no-op when none was taken. */
   unlock(): void;
   /** The page keeps a record of the upload, so a reload can resume it: a multipart one, or a single PUT kept (M14-C14). */

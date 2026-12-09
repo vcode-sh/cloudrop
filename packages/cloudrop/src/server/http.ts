@@ -5,8 +5,10 @@ import { type ClientErrorCode, CloudropError, type CloudropErrorCode, fail, ok, 
 import { invalidInput } from "../input.ts";
 import { retryAfterOf, retryAfterSeconds, waitAtLeast } from "../retry-after.ts";
 import { formatBytes } from "../storage/validate.ts";
+import type { TrustedOrigins } from "./config-readers.ts";
 import { errorBody } from "./error-body.ts";
 import { noted } from "./events.ts";
+import { isExactOrigin } from "./origins.ts";
 import type { Logger } from "./plugins.ts";
 
 type ServerErrorCode = Exclude<CloudropErrorCode, ClientErrorCode>;
@@ -67,6 +69,9 @@ export const serverError = (): CloudropError =>
 export const hasKnownCode = (error: CloudropError): error is CloudropError & { code: ServerErrorCode } =>
   Object.hasOwn(STATUS, error.code);
 
+/** The HTTP status `errorResponse` sends for `error`. */
+export const statusOf = (error: CloudropError): number => (hasKnownCode(error) ? STATUS[error.code] : 500);
+
 /**
  * Another `/complete` is running this file's onComplete. Retryable SERVER_ERROR, the one retryable server answer
  * after which the client never sends /abort for a file that may be complete (M3-H16), with `Retry-After: 2`.
@@ -126,25 +131,40 @@ export function storageFailure(error: CloudropError, logger: Logger): CloudropEr
       );
 }
 
-export type OriginCheck = { allowed: false } | { allowed: true; cors: ResponseHeaders };
+export type OriginCheck =
+  | { allowed: false; error?: CloudropError }
+  | { allowed: true; cors: ResponseHeaders; browserOrigin: string | null };
 
 /**
  * Same-origin requests and trustedOrigins pass. A request without Origin passes too: every browser sends Origin on a
  * POST, so its absence means a server or a native app, where cross-site request forgery does not apply. "null" (a
- * sandboxed frame or a file: page) never matches.
+ * sandboxed frame or a file: page) never matches and never reaches a dynamic `trustedOrigins` predicate.
  */
-export function checkOrigin(request: Request, trustedOrigins: ReadonlySet<string>): OriginCheck {
+export async function checkOrigin(
+  request: Request,
+  trustedOrigins: TrustedOrigins,
+  logger: Logger,
+): Promise<OriginCheck> {
   const origin = request.headers.get("origin");
   if (origin === null) {
     // A browser that strips Origin still sends Sec-Fetch-Site; servers and native apps send neither.
-    return request.headers.get("sec-fetch-site") === "cross-site" ? { allowed: false } : { allowed: true, cors: {} };
+    return request.headers.get("sec-fetch-site") === "cross-site"
+      ? { allowed: false }
+      : { allowed: true, cors: {}, browserOrigin: null };
   }
-  if (origin === new URL(request.url).origin) return { allowed: true, cors: {} };
-  if (!trustedOrigins.has(origin)) return { allowed: false };
+  if (origin === new URL(request.url).origin) return { allowed: true, cors: {}, browserOrigin: origin };
+  if (!isExactOrigin(origin)) return { allowed: false };
+  try {
+    if ((await trustedOrigins.allows(origin, request)) !== true) return { allowed: false };
+  } catch (error) {
+    logger.error("cloudrop: trustedOrigins check failed.", error);
+    return { allowed: false, error: serverError() };
+  }
   // The exact origin, never "*": the browser refuses "*" with credentials, and "*" would open the handler to every site.
   return {
     allowed: true,
     cors: { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" },
+    browserOrigin: origin,
   };
 }
 
@@ -157,24 +177,13 @@ export const originNotAllowed = (): CloudropError =>
 /** Header names, each an RFC 9110 token (section 5.6.2), separated by commas with optional spaces and tabs. */
 const HEADER_LIST = /^[\w!#$%&'*+.^`|~-]+([ \t]*,[ \t]*[\w!#$%&'*+.^`|~-]+)*$/;
 
-/** Answers a CORS preflight. A trusted origin may send the headers it asks for (an app's own auth header, say). */
-export function preflight(request: Request, trustedOrigins: ReadonlySet<string>): Response {
-  const verdict = checkOrigin(request, trustedOrigins);
-  if (!verdict.allowed) return errorResponse(originNotAllowed());
-  if (request.headers.get("access-control-request-method") !== "POST") {
-    return errorResponse(
-      new CloudropError(
-        "METHOD_NOT_ALLOWED",
-        "This OPTIONS request is not a CORS preflight for POST. Send the request as POST.",
-      ),
-      { allow: "POST, OPTIONS" },
-    );
-  }
+/** Answers a CORS preflight for an already-allowed origin. */
+export function preflight(request: Request, cors: ResponseHeaders): Response {
   const requested = request.headers.get("access-control-request-headers") ?? "";
   return new Response(null, {
     status: 204,
     headers: {
-      ...verdict.cors,
+      ...cors,
       "access-control-allow-methods": "POST",
       "access-control-allow-headers": HEADER_LIST.test(requested) ? requested : "content-type",
       "access-control-max-age": "600",

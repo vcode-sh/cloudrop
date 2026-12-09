@@ -30,7 +30,9 @@ async function startFile(config: EndpointConfig, route: RouteConfig, base: Token
   const { signing } = config.tokenKeys;
   const ticket = { id: base.id, key: base.key, expiresAt: new Date(base.exp * 1000).toISOString() };
   const storageRejected = (error: CloudropError): FileTicket => rejected(storageFailure(error, logger));
-  const plan = planUpload(base.size, storage.rules, { multipartThreshold: config.multipartThreshold });
+  const plan = planUpload(base.size, storage.rules, {
+    multipartThreshold: route.multipartThreshold ?? config.multipartThreshold,
+  });
   if (plan.kind === "single") {
     const [put, token] = await Promise.all([presignSingle(storage, base, route), signToken(base, signing)]);
     return put.error ? storageRejected(put.error) : { kind: "single", ...ticket, token, put: put.data };

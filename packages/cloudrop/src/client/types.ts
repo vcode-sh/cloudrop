@@ -26,7 +26,7 @@ export interface FileSkip {
 }
 
 /** One file as a page renders it. */
-export interface FileSnapshot<R> {
+export interface FileSnapshot<R, TFileMetadata = unknown> {
   /** The same id as the file's handle. */
   id: string;
   name: string;
@@ -48,6 +48,8 @@ export interface FileSnapshot<R> {
   result: CompleteResponse<R> | null;
   /** Only on a skipped file, beside its ABORTED `error`: what `prepareFile` or `beforeStart` gave as the reason. */
   skip?: FileSkip;
+  /** This file's own metadata (from `{ file, metadata }`, `prepareFile` or `beforeStart`); absent when none was set. */
+  fileMetadata?: TFileMetadata;
 }
 
 /** The whole job as a page renders it. A new object only when something changed. */

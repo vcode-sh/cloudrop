@@ -6,6 +6,7 @@ import { invalidInput } from "../input.ts";
 import { countParts } from "../plan.ts";
 import { PARTS_PER_SIGN, type SignResponse } from "../protocol/types.ts";
 import type { EndpointConfig, EndpointInput } from "./config.ts";
+import { emit } from "./events.ts";
 import { storageFailure } from "./http.ts";
 import { presignParts, presignSingle, signingTimeOver } from "./presign.ts";
 import type { FileRecord } from "./store.ts";
@@ -44,6 +45,7 @@ async function uploadIdOf(
 }
 
 export async function handleSign({ body, config }: EndpointInput): Promise<Result<SignResponse>> {
+  const startedAt = Date.now();
   // An expiry reached while signing is the client's to handle; anything else is a storage failure.
   const failure = (error: CloudropError) =>
     fail(error.code === "UPLOAD_EXPIRED" ? error : storageFailure(error, config.logger));
@@ -59,7 +61,17 @@ export async function handleSign({ body, config }: EndpointInput): Promise<Resul
   if (partSize === undefined) {
     if (parts !== undefined) return fail(invalidInput("This upload is a single PUT: send { token } without parts."));
     const put = await presignSingle(config.storage, token, route);
-    return put.error ? failure(put.error) : ok({ put: put.data });
+    if (put.error) return failure(put.error);
+    emit(config, {
+      type: "sign.completed",
+      route: token.route,
+      fileId: token.id,
+      kind: "single",
+      partCount: 1,
+      deferredCreated: false,
+      durationMs: Date.now() - startedAt,
+    });
+    return ok({ put: put.data });
   }
   const count = countParts(token.size, partSize);
   if (!isPartList(parts, count)) {
@@ -68,8 +80,19 @@ export async function handleSign({ body, config }: EndpointInput): Promise<Resul
   // Before the upload id, which a deferred token's first /sign creates: nothing is opened for a token that can no
   // longer be signed for.
   if (signingTimeOver(token, route)) return fail(uploadExpired());
+  const deferredCreated = Boolean(token.deferred && row.data && row.data.uploadId === null);
   const uploadId = await uploadIdOf(config, token, row.data);
   if (uploadId.error) return uploadId;
   const signed = await presignParts(config.storage, { ...token, uploadId: uploadId.data, partSize }, parts, route);
-  return signed.error ? failure(signed.error) : ok({ parts: signed.data });
+  if (signed.error) return failure(signed.error);
+  emit(config, {
+    type: "sign.completed",
+    route: token.route,
+    fileId: token.id,
+    kind: "parts",
+    partCount: parts.length,
+    deferredCreated,
+    durationMs: Date.now() - startedAt,
+  });
+  return ok({ parts: signed.data });
 }

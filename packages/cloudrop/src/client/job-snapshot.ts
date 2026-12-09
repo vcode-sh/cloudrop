@@ -10,13 +10,13 @@ const fraction = (part: number, whole: number, finished: boolean) => (whole > 0 
 const etaOf = (left: number, speed: number) => (speed > 0 ? left / speed : null);
 
 function fileSnapshot(entry: Entry, now: number): FileSnapshot<unknown> {
-  const { id, file, status, result, error, skip } = entry;
+  const { id, file, status, result, error, skip, metadata } = entry;
   const { name, size, type } = file;
   // A file is done only once every part was stored, and a stored part counts its whole size: done means bytes = size.
   const bytes = entry.progress.bytes;
   const speed = status === "uploading" ? entry.meter.speed(now) : 0;
   const progress = fraction(bytes, size, status === "done");
-  const snapshot = {
+  return {
     id,
     name,
     size,
@@ -28,8 +28,9 @@ function fileSnapshot(entry: Entry, now: number): FileSnapshot<unknown> {
     eta: etaOf(size - bytes, speed),
     error,
     result,
+    ...(skip ? { skip } : {}),
+    ...(metadata !== undefined ? { fileMetadata: metadata } : {}),
   };
-  return skip ? { ...snapshot, skip } : snapshot;
 }
 
 const UNCOUNTED: ReadonlySet<FileStatus> = new Set(["failed", "aborted", "skipped"]);

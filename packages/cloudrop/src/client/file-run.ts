@@ -19,13 +19,41 @@ import { resumesLater, sendAndComplete, type Upload } from "./upload.ts";
  * ended asks to keep an object that landed (`keepStored`, M11-R201).
  */
 export function drop(context: UploadContext, upload: Upload): Promise<void> {
+  if (upload.aborting) return upload.aborting;
   upload.dropped = true;
   const answered = counted(
     context,
     context.endpoints.abort(upload.ticket.token, { keep: upload.keepStored }).then(() => undefined),
   );
+  upload.aborting = answered;
   letGo(context, upload, answered);
   return answered;
+}
+
+/**
+ * Drops several uploads in one `/abort-batch` per `keepStored` group, sharing the abort promise so each file's run
+ * still awaits server confirmation without sending duplicate `/abort` calls.
+ */
+export function dropMany(context: UploadContext, uploads: readonly Upload[]): void {
+  const groups = [uploads.filter((u) => !u.keepStored), uploads.filter((u) => u.keepStored)];
+  for (const group of groups) {
+    if (group.length === 0) continue;
+    const keep = group[0]?.keepStored === true;
+    const answered = counted(
+      context,
+      context.endpoints
+        .abortBatch(
+          group.map((u) => u.ticket.token),
+          { keep },
+        )
+        .then(() => undefined),
+    );
+    for (const upload of group) {
+      upload.dropped = true;
+      upload.aborting = answered;
+      letGo(context, upload, answered);
+    }
+  }
 }
 
 /**
@@ -89,6 +117,10 @@ async function end(context: UploadContext, upload: Upload, error: CloudropError)
   }
   // A cancel ends the upload, unless close() keeps it for a resume. Its /abort is waited for, and `done` with it, so the
   // caller knows the server was told.
+  if (upload.aborting) {
+    await upload.aborting;
+    return;
+  }
   if (keptForResume(context, upload)) return;
   if (mayBeComplete) letGo(context, upload);
   else await drop(context, upload);

@@ -107,6 +107,11 @@ function readLimits(where: string, definition: RouteDefinition) {
   }
   const tokenTtlSeconds = readWhole(where, "tokenTtlSeconds", definition.tokenTtlSeconds, TOKEN_TTL);
   const window = definition.confirmationRetryWindowMs;
+  const multipartThreshold =
+    definition.multipartThreshold === undefined ? undefined : parseSize(definition.multipartThreshold);
+  if (multipartThreshold === null) {
+    throw configError(`${where}: multipartThreshold must be a whole number of bytes or a size such as "20MB".`);
+  }
   return {
     fileMetadataBytes: readWhole(where, "maxFileMetadataBytes", definition.maxFileMetadataBytes, FILE_METADATA_BYTES),
     tokenTtlSeconds,
@@ -115,6 +120,7 @@ function readLimits(where: string, definition: RouteDefinition) {
       window === undefined
         ? null
         : readWhole(where, "confirmationRetryWindowMs", window, { min: 1000, max: tokenTtlSeconds * 1000, default: 0 }),
+    multipartThreshold,
     deferMultipart: definition.deferMultipart === true,
   };
 }

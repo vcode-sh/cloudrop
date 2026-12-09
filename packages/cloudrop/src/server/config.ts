@@ -17,7 +17,12 @@ import {
   readThreshold,
   readTrustedOrigins,
   readVerifyConcurrency,
+  type TrustedOriginCheck,
+  type TrustedOrigins,
 } from "./config-readers.ts";
+
+export type { TrustedOriginCheck } from "./config-readers.ts";
+
 import { environmentReader } from "./environment.ts";
 import type { OnEvent } from "./events.ts";
 import type { CloudropPlugin, Logger } from "./plugins.ts";
@@ -46,12 +51,12 @@ export interface CloudropOptions<TRoutes extends Record<string, Route>> extends 
   /** Where the handler is mounted. Default "/api/cloudrop". */
   basePath?: string;
   /**
-   * Exact origins, such as "https://app.example.com", allowed to call the handler cross-origin with credentials: the
-   * text a browser sends as `Origin`, so never a pattern, and for a webview or an extension page its own scheme, such
-   * as "capacitor://localhost". Behind a proxy that terminates TLS or rewrites Host, list the app's own public origin
-   * too: no forwarded header is trusted.
+   * Exact origins, such as `"https://app.example.com"`, or a predicate `(origin, request) => boolean | Promise<boolean>`
+   * allowed to call the handler cross-origin with credentials. Wildcard strings are refused; use a predicate for
+   * multi-tenant subdomains or dev LAN origins. Behind a proxy that terminates TLS or rewrites Host, allow the app's
+   * public origin here too: no forwarded header is trusted.
    */
-  trustedOrigins?: readonly string[];
+  trustedOrigins?: readonly string[] | TrustedOriginCheck;
   /** Files larger than this use multipart. Default 64 MiB. */
   multipartThreshold?: Size;
   /** Each plugin's `auth` type must fit every route's authorize result; its hooks get the token's JSON form. */
@@ -94,6 +99,7 @@ export interface RouteConfig {
   urlTtlSeconds: number;
   /** Null: a failed completion may be retried for as long as its token lives. */
   confirmationRetryWindowMs: number | null;
+  multipartThreshold: number | undefined;
   deferMultipart: boolean;
 }
 
@@ -111,7 +117,7 @@ export interface ServerConfig extends StoreConfig {
    */
   ready: () => Promise<Result<TokenKeys>>;
   basePath: string;
-  trustedOrigins: ReadonlySet<string>;
+  trustedOrigins: TrustedOrigins;
   multipartThreshold: number | undefined;
   plugins: readonly CloudropPlugin[];
   /** Largest `firstBytes` requested by any plugin, or 0 when none asks for initial bytes. */

@@ -3,6 +3,7 @@ import type { MultipartTicket, SingleTicket } from "../protocol/types.ts";
 import { MiB } from "../rules.ts";
 import { serverFixture, tokenPayload } from "../testing/server-fixture.ts";
 import { avatar, files, NOW, png, upload } from "../testing/upload-fixture.ts";
+import { allowAnyone, route } from "./route.ts";
 
 const NOW_SECONDS = 1_794_744_000;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -123,5 +124,20 @@ describe("POST /upload: multipart tickets", () => {
       partCount: 25,
       signed: Array.from({ length: 20 }, (_, index) => index + 1),
     });
+  });
+
+  it("lets a route override the server's multipartThreshold", async () => {
+    const low = route({ accept: "*/*", maxSize: "1GB", multipartThreshold: "5MB", authorize: allowAnyone });
+    const high = route({ accept: "*/*", maxSize: "1GB", authorize: allowAnyone });
+    const fixture = serverFixture({ low, high }, { multipartThreshold: "64MB" });
+    const file = { name: "photo.bin", size: 10 * MiB, type: "application/octet-stream" };
+    const [lowRes, highRes] = await Promise.all([
+      upload(fixture, { route: "low", files: [file] }),
+      upload(fixture, { route: "high", files: [file] }),
+    ]);
+    expect([lowRes.body.files[0]?.kind, highRes.body.files[0]?.kind]).toEqual(["multipart", "single"]);
+    expect(() =>
+      serverFixture({ bad: route({ accept: "*/*", maxSize: "1GB", multipartThreshold: -1, authorize: allowAnyone }) }),
+    ).toThrow(/multipartThreshold/);
   });
 });

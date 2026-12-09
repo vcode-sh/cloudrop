@@ -1,15 +1,15 @@
 // cloudrop.handler: Request in, Response out, never a throw. Routing, method, origin, content type and body cap are
 // checked here once, before any endpoint runs.
 
-import { fromEnv } from "../env.ts";
 import { CloudropError, type Result } from "../errors.ts";
+import { isPlainObject } from "../input.ts";
 import type { Endpoint } from "../protocol/types.ts";
-import { handleAbort } from "./abort.ts";
-import { type BucketCheck, type BucketReport, checkBucket, checkBucketCors } from "./bucket-check.ts";
+import { handleAbort, handleAbortBatch } from "./abort.ts";
+import { developmentBucketCheck } from "./bucket-check.ts";
 import { handleComplete } from "./complete.ts";
 import { handleCompleteBatch } from "./complete-batch.ts";
 import type { EndpointInput, ServerConfig } from "./config.ts";
-import { contain } from "./events.ts";
+import { contain, emit } from "./events.ts";
 import {
   checkOrigin,
   errorResponse,
@@ -18,9 +18,11 @@ import {
   jsonResponse,
   originNotAllowed,
   preflight,
+  type ResponseHeaders,
   readJson,
   retryAfterHeaders,
   serverError,
+  statusOf,
 } from "./http.ts";
 import { isExactOrigin } from "./origins.ts";
 import type { Logger } from "./plugins.ts";
@@ -35,6 +37,7 @@ const ENDPOINTS = {
   complete: handleComplete,
   "complete-batch": handleCompleteBatch,
   abort: handleAbort,
+  "abort-batch": handleAbortBatch,
 } satisfies Record<Endpoint, EndpointHandler>;
 
 function endpointOf(request: Request, basePath: string): keyof typeof ENDPOINTS | null {
@@ -62,36 +65,47 @@ interface Reporters {
   origin(request: Request): void;
   /** Settings still missing from the environment. */
   notReady(error: CloudropError): void;
+  /** Development-only bucket check for the resolved browser origin (null when untrusted or originless). */
+  devBucket(origin: string | null): void;
 }
 
-async function answer(request: Request, config: ServerConfig, report: Reporters): Promise<Response> {
-  const endpoint = endpointOf(request, config.basePath);
-  if (endpoint === null) {
-    return errorResponse(new CloudropError("NOT_FOUND", "There is no cloudrop endpoint at this path. Check basePath."));
-  }
-  if (request.method === "OPTIONS") {
-    // A refused preflight is all a page on another origin ever sends: its POST never follows (M11-R139).
-    if (!checkOrigin(request, config.trustedOrigins).allowed) report.origin(request);
-    return preflight(request, config.trustedOrigins);
-  }
-  if (request.method !== "POST") {
-    return errorResponse(new CloudropError("METHOD_NOT_ALLOWED", "Send this request as POST."), {
-      allow: "POST, OPTIONS",
-    });
-  }
-  const origin = checkOrigin(request, config.trustedOrigins);
-  if (!origin.allowed) {
-    report.origin(request);
-    return errorResponse(originNotAllowed());
-  }
-  if (!isJsonRequest(request)) {
-    return errorResponse(
-      new CloudropError("UNSUPPORTED_MEDIA_TYPE", "Send the request body as JSON with Content-Type: application/json."),
-      origin.cors,
-    );
-  }
-  const body = await readJson(request, config.bodyLimits[endpoint]);
-  if (body.error) return errorResponse(body.error, origin.cors);
+/** Known route name from an `/upload` body for `request.refused`; never echoes unknown client text. */
+function routeOf(endpoint: Endpoint | null, body: unknown, config: ServerConfig): string | null {
+  if (endpoint !== "upload" || !isPlainObject(body) || typeof body.route !== "string") return null;
+  return config.routes.has(body.route) ? body.route : null;
+}
+
+function refused(
+  config: ServerConfig,
+  startedAt: number,
+  endpoint: Endpoint | null,
+  route: string | null,
+  error: CloudropError,
+  headers?: ResponseHeaders,
+): Response {
+  const sent = hasKnownCode(error) ? error : serverError();
+  emit(config, {
+    type: "request.refused",
+    endpoint,
+    route,
+    code: sent.code,
+    status: statusOf(sent),
+    retryable: sent.retryable,
+    durationMs: Date.now() - startedAt,
+  });
+  return errorResponse(sent, headers);
+}
+
+async function runEndpoint(
+  endpoint: Endpoint,
+  request: Request,
+  body: unknown,
+  cors: ResponseHeaders,
+  config: ServerConfig,
+  report: Reporters,
+  startedAt: number,
+): Promise<Response> {
+  const route = routeOf(endpoint, body, config);
   try {
     const ready = await config.ready();
     if (ready.error) {
@@ -100,16 +114,16 @@ async function answer(request: Request, config: ServerConfig, report: Reporters)
       const notReady = new CloudropError("SERVER_ERROR", "The upload server is not ready. Try again in a moment.", {
         retryable: true,
       });
-      return errorResponse(notReady, origin.cors);
+      return refused(config, startedAt, endpoint, route, notReady, cors);
     }
     const result = await ENDPOINTS[endpoint]({
       request,
-      body: body.data,
+      body,
       config: { ...config, tokenKeys: ready.data },
     });
     // An /upload that refused files storage could not start answers the wait the storage asked for (M12-E5).
     if (!result.error) {
-      return jsonResponse(result.data, 200, { ...origin.cors, ...retryAfterHeaders(result.data, origin.cors) });
+      return jsonResponse(result.data, 200, { ...cors, ...retryAfterHeaders(result.data, cors) });
     }
     if (!hasKnownCode(result.error)) {
       config.logger.error(
@@ -117,63 +131,57 @@ async function answer(request: Request, config: ServerConfig, report: Reporters)
         result.error,
       );
     }
-    return errorResponse(result.error, origin.cors);
+    // /complete already emits upload.complete_failed for every endpoint failure; every other endpoint emits request.refused.
+    return endpoint === "complete"
+      ? errorResponse(result.error, cors)
+      : refused(config, startedAt, endpoint, route, result.error, cors);
   } catch (error) {
     // A throw here is a bug in the application's callbacks, a plugin, or cloudrop: the details go to the log only.
     config.logger.error(`cloudrop: /${endpoint} failed on the server.`, error);
-    return errorResponse(serverError(), origin.cors);
+    return refused(config, startedAt, endpoint, route, serverError(), cors);
   }
 }
 
-/** In development only: logs bucket problems from either a full report or a per-origin CORS check (M13-P1). */
-function logBucketProblems(logger: Logger, result: Result<BucketCheck | BucketReport>): void {
-  if (result.error) {
-    logger.warn(`cloudrop: could not check the bucket settings: ${result.error.message}`);
-    return;
+async function answer(request: Request, config: ServerConfig, report: Reporters): Promise<Response> {
+  const startedAt = Date.now();
+  const endpoint = endpointOf(request, config.basePath);
+  const deny = (error: CloudropError, headers?: ResponseHeaders) =>
+    refused(config, startedAt, endpoint, null, error, headers);
+  if (endpoint === null) {
+    report.devBucket(null);
+    return deny(new CloudropError("NOT_FOUND", "There is no cloudrop endpoint at this path. Check basePath."));
   }
-  const checks = "status" in result.data ? [result.data] : Object.values(result.data);
-  for (const check of checks) {
-    if (check.status === "problem") logger.warn(`cloudrop: ${check.message}`);
+  if (request.method !== "POST" && request.method !== "OPTIONS") {
+    report.devBucket(null);
+    return deny(new CloudropError("METHOD_NOT_ALLOWED", "Send this request as POST."), { allow: "POST, OPTIONS" });
   }
-}
-
-/** Allowed browser origin on this request, or null for an untrusted or originless (native/server) request. */
-function allowedOriginOf(request: Request, config: ServerConfig): string | null {
-  const origin = request.headers.get("origin");
-  if (origin === null) return null;
-  return origin === new URL(request.url).origin || config.trustedOrigins.has(origin) ? origin : null;
-}
-
-/**
- * In development only: checks lifecycle and public access once on the first request, and CORS once per allowed
- * request origin (up to MAX_HINTED_ORIGINS). Never checks the server's internal URL when pages arrive from another
- * origin or through a TLS-terminating proxy, and never checks configured origins that no browser has uploaded from.
- */
-function developmentBucketCheck(config: ServerConfig): (request: Request) => void {
-  let bucketChecked = false;
-  const checkedOrigins = new Set<string>();
-  const run = (work: Promise<Result<BucketCheck | BucketReport>>) => {
-    work
-      .then((result) => logBucketProblems(config.logger, result))
-      .catch((error: unknown) => {
-        config.logger.error("cloudrop: the development bucket check failed.", error);
-      });
-  };
-  return (request) => {
-    if (fromEnv("NODE_ENV") !== "development") return;
-    const origin = allowedOriginOf(request, config);
-    const freshOrigin =
-      origin !== null && !checkedOrigins.has(origin) && checkedOrigins.size < MAX_HINTED_ORIGINS ? origin : null;
-    if (!bucketChecked) {
-      bucketChecked = true;
-      if (freshOrigin !== null) checkedOrigins.add(freshOrigin);
-      run(checkBucket(config, freshOrigin !== null ? [freshOrigin] : []));
-      return;
+  const origin = await checkOrigin(request, config.trustedOrigins, config.logger);
+  report.devBucket(origin.allowed ? origin.browserOrigin : null);
+  if (!origin.allowed) {
+    if (!origin.error) report.origin(request);
+    return deny(origin.error ?? originNotAllowed());
+  }
+  if (request.method === "OPTIONS") {
+    if (request.headers.get("access-control-request-method") !== "POST") {
+      return deny(
+        new CloudropError(
+          "METHOD_NOT_ALLOWED",
+          "This OPTIONS request is not a CORS preflight for POST. Send the request as POST.",
+        ),
+        { allow: "POST, OPTIONS" },
+      );
     }
-    if (freshOrigin === null) return;
-    checkedOrigins.add(freshOrigin);
-    run(checkBucketCors(config, [freshOrigin]));
-  };
+    return preflight(request, origin.cors);
+  }
+  if (!isJsonRequest(request)) {
+    return deny(
+      new CloudropError("UNSUPPORTED_MEDIA_TYPE", "Send the request body as JSON with Content-Type: application/json."),
+      origin.cors,
+    );
+  }
+  const body = await readJson(request, config.bodyLimits[endpoint]);
+  if (body.error) return deny(body.error, origin.cors);
+  return runEndpoint(endpoint, request, body.data, origin.cors, config, report, startedAt);
 }
 
 /** Enough for the few origins an operator needs to see, too few for a flood of cross-site requests to matter. */
@@ -212,11 +220,13 @@ function notReadyReport(logger: Logger): (error: CloudropError) => void {
 
 export function createHandler(given: ServerConfig): (request: Request) => Promise<Response> {
   const config = { ...given, logger: contained(given.logger) };
-  const report: Reporters = { origin: originHint(config.logger), notReady: notReadyReport(config.logger) };
-  const checkDevBucket = developmentBucketCheck(config);
+  const report: Reporters = {
+    origin: originHint(config.logger),
+    notReady: notReadyReport(config.logger),
+    devBucket: developmentBucketCheck(config),
+  };
   return async (request) => {
     try {
-      checkDevBucket(request);
       return await answer(request, config, report);
     } catch (error) {
       // The endpoints catch their own failures: what lands here is an input that is not a Request.

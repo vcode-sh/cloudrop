@@ -159,3 +159,93 @@ describe("cloudrop.handler origins and CORS", () => {
     });
   });
 });
+
+describe("dynamic trustedOrigins predicate", () => {
+  it("allows matching subdomains once per preflight and POST, echoes the exact origin, and passes request", async () => {
+    const seen: [string, string | null][] = [];
+    const { cloudrop } = serverFixture(
+      { avatar },
+      {
+        trustedOrigins: async (origin, req) => {
+          seen.push([origin, req.headers.get("x-lab-slug")]);
+          return /^https:\/\/[a-z0-9-]+\.spreadu\.com$/.test(origin);
+        },
+      },
+    );
+    const lab = "https://wooden-banana.spreadu.com";
+    const preflightRes = await cloudrop.handler(
+      request("/api/cloudrop/upload", {
+        method: "OPTIONS",
+        body: null,
+        headers: {
+          origin: lab,
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "content-type, x-lab-slug",
+        },
+      }),
+    );
+    const postRes = await cloudrop.handler(
+      request("/api/cloudrop/upload", { headers: { origin: lab, "x-lab-slug": "wooden-banana" } }),
+    );
+    const denied = await cloudrop.handler(
+      request("/api/cloudrop/upload", { headers: { origin: "https://evil.example" } }),
+    );
+    expect({
+      seen,
+      preflight: [preflightRes.status, preflightRes.headers.get("access-control-allow-origin")],
+      post: [postRes.status, postRes.headers.get("access-control-allow-origin")],
+      denied: [denied.status, denied.headers.get("access-control-allow-origin")],
+    }).toEqual({
+      seen: [
+        [lab, null],
+        [lab, "wooden-banana"],
+        ["https://evil.example", null],
+      ],
+      preflight: [204, lab],
+      post: [200, lab],
+      denied: [403, null],
+    });
+  });
+
+  it("never calls the predicate for non-origins, requires strict true, and fails closed on throw", async () => {
+    const called: string[] = [];
+    const truthy = serverFixture(
+      { avatar },
+      {
+        trustedOrigins: (origin) => {
+          called.push(origin);
+          return "yes" as unknown as boolean;
+        },
+      },
+    );
+    const nullRes = await truthy.cloudrop.handler(request("/api/cloudrop/upload", { headers: { origin: "null" } }));
+    const truthyRes = await truthy.cloudrop.handler(
+      request("/api/cloudrop/upload", { headers: { origin: "https://a.example" } }),
+    );
+    const failing = serverFixture(
+      { avatar },
+      {
+        trustedOrigins: () => Promise.reject(new Error("db down")),
+      },
+    );
+    const errRes = await failing.cloudrop.handler(
+      request("/api/cloudrop/upload", { headers: { origin: "https://a.example" } }),
+    );
+    const report = await failing.cloudrop.api.checkBucket();
+    expect({
+      called,
+      nullStatus: nullRes.status,
+      truthyStatus: truthyRes.status,
+      err: [errRes.status, errRes.headers.get("access-control-allow-origin")],
+      logged: failing.logger.errors.length,
+      bucketCors: report.data?.cors.status,
+    }).toEqual({
+      called: ["https://a.example"],
+      nullStatus: 403,
+      truthyStatus: 403,
+      err: [500, null],
+      logged: 1,
+      bucketCors: "unknown",
+    });
+  });
+});

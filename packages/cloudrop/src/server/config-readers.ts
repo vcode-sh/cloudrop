@@ -8,7 +8,7 @@ import type { RouteConfig } from "./config.ts";
 import type { OnEvent } from "./events.ts";
 import { readOrigins } from "./origins.ts";
 import type { CloudropPlugin, Logger } from "./plugins.ts";
-import type { Route } from "./route.ts";
+import type { Awaitable, Route } from "./route.ts";
 import { isFunction } from "./route-config.ts";
 import { parseSize, type Size } from "./size.ts";
 
@@ -22,10 +22,23 @@ const PLUGIN_HOOKS = ["beforeUpload", "afterVerify", "onAbort", "extendRoute"] a
 const MAX_VERIFY_CONCURRENCY = 32;
 const DEFAULT_VERIFY_CONCURRENCY = 8;
 
-export function readTrustedOrigins(given: unknown): Set<string> {
+/** Dynamic check for cross-origin requests; `origin` is already validated as an exact browser origin. */
+export type TrustedOriginCheck = (origin: string, request: Request) => Awaitable<boolean>;
+
+/** Configured trusted origins: either a static set (also used by `api.checkBucket`) or a dynamic predicate. */
+export interface TrustedOrigins {
+  readonly list: readonly string[];
+  allows(origin: string, request: Request): Awaitable<boolean>;
+}
+
+export function readTrustedOrigins(given: unknown): TrustedOrigins {
+  if (typeof given === "function") {
+    return { list: [], allows: given as TrustedOriginCheck };
+  }
   const read = readOrigins(given ?? []);
   if ("problem" in read) throw configError(`trustedOrigins: ${read.problem}`);
-  return new Set(read.origins);
+  const allowed = new Set(read.origins);
+  return { list: read.origins, allows: (origin) => allowed.has(origin) };
 }
 
 export function readStorage(given: StorageDriver | undefined): StorageDriver {
@@ -153,5 +166,6 @@ export function bodyLimits(
     sign: MAX_BODY_BYTES,
     complete: MAX_BODY_BYTES,
     abort: MAX_BODY_BYTES,
+    "abort-batch": maxBodyBytes ?? LARGE_BODY_BYTES,
   };
 }

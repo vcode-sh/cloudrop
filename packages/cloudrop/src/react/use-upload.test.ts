@@ -199,4 +199,52 @@ describe("useUpload", () => {
       afterClear: [],
     });
   });
+
+  it("isolates state and abort() per scope, passes per-call overrides and signal, and exposes fileMetadata", async () => {
+    const anyMeta = { "~standard": { version: 1 as const, vendor: "test", validate: (value: unknown) => ({ value }) } };
+    const tagged = route({ accept: "text/plain", maxSize: 100, fileMetadata: anyMeta, authorize: allowAnyone });
+    const { useUpload } = hooksFixture({ tagged });
+    const uploadedA: string[] = [];
+    const uploadedB: string[] = [];
+    const hookA = renderHook(() =>
+      useUpload("tagged", {
+        scope: "album-a",
+        beforeStart: ({ files }) => files.map(() => ({ skip: { reason: "duplicate" } })),
+        onUploaded: (file) => uploadedA.push(file.name),
+      }),
+    );
+    const hookB = renderHook(() =>
+      useUpload("tagged", {
+        scope: "album-b",
+        onUploaded: (file) => uploadedB.push(file.name),
+      }),
+    );
+    // Default upload on scope A uses hook's beforeStart (skipped); per-call override bypasses it.
+    await act(() => hookA.result.current.upload([note("alpha", "a.txt")]));
+    await act(() =>
+      hookA.result.current.upload([{ file: note("bravo", "b.txt"), metadata: { tag: "cover" } }], {
+        beforeStart: undefined,
+      }),
+    );
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const abortedCall = await act(() =>
+      hookB.result.current.upload([note("charlie", "c.txt")], { signal: cancelled.signal }),
+    );
+    expect({
+      filesA: statuses(hookA.result.current.files),
+      metaA: hookA.result.current.files.map((file) => file.fileMetadata),
+      filesB: statuses(hookB.result.current.files),
+      uploadedA,
+      uploadedB,
+      abortedCode: abortedCall?.error?.code,
+    }).toEqual({
+      filesA: ["a.txt skipped", "b.txt done"],
+      metaA: [undefined, { tag: "cover" }],
+      filesB: ["c.txt aborted"],
+      uploadedA: ["b.txt"],
+      uploadedB: [],
+      abortedCode: "ABORTED",
+    });
+  });
 });

@@ -133,4 +133,28 @@ describe("POST /abort", () => {
     const response = await fixture.post("abort", { token: forgeToken(ticket.token, { key: "victim.txt" }) });
     expect([response.status, (await fixture.storage.head("victim.txt")).data?.size]).toEqual([400, 7]);
   });
+
+  describe("POST /abort-batch", () => {
+    it("aborts multiple uploads in one request, skips invalid tokens, and rejects empty or oversized lists", async () => {
+      const fixture = serverFixture({ files }, { multipartThreshold: 0 });
+      const first = await fixture.multipart("files", { name: "a.bin", size: 9 * MiB, type: "" });
+      const second = await fixture.multipart("files", { name: "b.bin", size: 9 * MiB, type: "" });
+      const batch = await fixture.post("abort-batch", {
+        tokens: [first.token, "not-a-token", second.token, first.token],
+      });
+      const empty = await fixture.post("abort-batch", { tokens: [] });
+      const tooMany = await fixture.post("abort-batch", { tokens: Array.from({ length: 101 }, () => first.token) });
+      expect({
+        status: batch.status,
+        ids: ((await batch.json()) as { ids: string[] }).ids.toSorted(),
+        pending: fixture.fake.pendingUploads(),
+        rejected: [empty.status, tooMany.status],
+      }).toEqual({
+        status: 200,
+        ids: [first.id, second.id].toSorted(),
+        pending: 0,
+        rejected: [400, 400],
+      });
+    });
+  });
 });

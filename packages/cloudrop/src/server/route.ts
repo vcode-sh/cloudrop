@@ -63,6 +63,7 @@ export interface RouteDefinition {
   tokenTtlSeconds?: number;
   urlTtlSeconds?: number;
   confirmationRetryWindowMs?: number;
+  multipartThreshold?: Size;
   deferMultipart?: boolean;
   authorize(context: AuthorizeContext<unknown>): Awaitable<unknown>;
   prefix?(context: ErasedKeyContext): string;
@@ -132,6 +133,7 @@ const POLICY = [
   "tokenTtlSeconds",
   "urlTtlSeconds",
   "confirmationRetryWindowMs",
+  "multipartThreshold",
   "deferMultipart",
   "authorize",
 ] as const;

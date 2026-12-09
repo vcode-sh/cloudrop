@@ -3,8 +3,8 @@
 
 import type { CloudropErrorCode, ContentRefusal, ErrorDetails, RefusedKind } from "../errors.ts";
 
-/** The JSON endpoints, each at `<basePath>/<endpoint>`, all `POST`. A server older than 1.1 has no `complete-batch`. */
-export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort";
+/** The JSON endpoints, each at `<basePath>/<endpoint>`, all `POST`. Older than 1.1 lacks `*-batch`. */
+export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort" | "abort-batch";
 
 /** The largest request body an endpoint reads unless the server raises it, in bytes (spec §7.3, M14-F4). */
 export const MAX_BODY_BYTES: number = 65_536;
@@ -164,6 +164,16 @@ export interface AbortRequest {
 
 export interface AbortResponse {
   id: string;
+}
+
+/** 1 to MAX_BATCH_TOKENS tokens to abort in one call; `keep` applies as on `/abort`. */
+export interface AbortBatchRequest {
+  tokens: string[];
+  keep?: boolean;
+}
+
+export interface AbortBatchResponse {
+  ids: string[];
 }
 
 export interface ErrorBody {

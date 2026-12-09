@@ -82,15 +82,21 @@ async function runEntry(
  * waited for behind the cancelled files, at most the request's 30 seconds and with no further attempt, and each ticket
  * it brings gets its /abort. close() waits for all of it, as for any /abort a cancel sent (M11-R261).
  */
-function unlessCancelled(context: UploadContext, signal: AbortSignal, answered: Promise<Answer>): Promise<Answer> {
+function unlessCancelled(
+  context: UploadContext,
+  signal: AbortSignal,
+  answered: Promise<Answer>,
+  batchAbort: boolean,
+): Promise<Answer> {
   return new Promise((resolve) => {
     const cancel = () => {
       resolve(fail(aborted()));
-      const told = answered.then(({ data }) =>
-        Promise.all(
-          (data ?? []).map((given) => (given instanceof CloudropError ? null : context.endpoints.abort(given.token))),
-        ),
-      );
+      const told = answered.then(async ({ data }) => {
+        const tokens = (data ?? []).flatMap((given) => (given instanceof CloudropError ? [] : [given.token]));
+        if (tokens.length === 0) return;
+        if (batchAbort && tokens.length >= 2) await context.endpoints.abortBatch(tokens);
+        else await Promise.all(tokens.map((token) => context.endpoints.abort(token)));
+      });
       void counted(context, told);
     };
     signal.addEventListener("abort", cancel, { once: true });
@@ -194,6 +200,7 @@ export async function launch(
         context,
         requestSignal,
         context.endpoints.start(args.route, entries, args.metadata, key, requestSignal),
+        context.batchAbort || args.pipeline?.chunkSize !== undefined,
       );
     // Without `after` the request leaves in this step, as before.
     return after ? after.then(start) : start();

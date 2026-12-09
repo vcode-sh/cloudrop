@@ -147,4 +147,112 @@ describe("onEvent", () => {
       expect.stringMatching(/onEvent.*upload\.completed/),
     ]);
   });
+
+  it("emits request.refused for handler and endpoint refusals, and sign.completed for /sign", async () => {
+    const events: CloudropServerEvent[] = [];
+    const deferred = route(
+      {
+        accept: "application/octet-stream",
+        maxSize: "20MB",
+        deferMultipart: true,
+        authorize: () => ({ userId: "u1" }),
+      },
+      { owner },
+    );
+    const fixture = storeFixture(
+      { files: route(policy, { owner }), deferred },
+      { store: leaseStore(), multipartThreshold: 5 * 1024 * 1024, onEvent: (event) => void events.push(event) },
+    );
+    const told = () => events.splice(0);
+    // Handler-level refusal (disallowed origin) and /upload refusals (known vs unknown route).
+    await fixture.cloudrop.handler(
+      new Request("https://app.example.com/api/cloudrop/upload", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://evil.example" },
+        body: "{}",
+      }),
+    );
+    await fixture.post("upload", { route: "files", files: Array.from({ length: 11 }, () => TEXT) });
+    await fixture.post("upload", { route: "missing", files: [TEXT] });
+    await fixture.post("complete-batch", { tokens: [] });
+    expect(told()).toEqual([
+      {
+        type: "request.refused",
+        endpoint: "upload",
+        route: null,
+        code: "ORIGIN_NOT_ALLOWED",
+        status: 403,
+        retryable: false,
+        durationMs: 0,
+      },
+      {
+        type: "request.refused",
+        endpoint: "upload",
+        route: "files",
+        code: "TOO_MANY_FILES",
+        status: 400,
+        retryable: false,
+        durationMs: 0,
+      },
+      {
+        type: "request.refused",
+        endpoint: "upload",
+        route: null,
+        code: "UNKNOWN_ROUTE",
+        status: 404,
+        retryable: false,
+        durationMs: 0,
+      },
+      {
+        type: "request.refused",
+        endpoint: "complete-batch",
+        route: null,
+        code: "INVALID_INPUT",
+        status: 400,
+        retryable: false,
+        durationMs: 0,
+      },
+    ]);
+    // /sign events: single renewal + deferred multipart first open vs subsequent part sign.
+    const single = await fixture.single("files", TEXT);
+    const bigRes = await fixture.post("upload", {
+      route: "deferred",
+      files: [{ name: "a.bin", size: 9 * 1024 * 1024, type: "application/octet-stream" }],
+    });
+    const [big] = ((await bigRes.json()) as { files: { id: string; token: string }[] }).files;
+    if (!big) throw new Error("expected deferred ticket");
+    told();
+    await fixture.post("sign", { token: single.token });
+    await fixture.post("sign", { token: big.token, parts: [1] });
+    await fixture.post("sign", { token: big.token, parts: [2] });
+    expect(told()).toEqual([
+      {
+        type: "sign.completed",
+        route: "files",
+        fileId: single.id,
+        kind: "single",
+        partCount: 1,
+        deferredCreated: false,
+        durationMs: 0,
+      },
+      {
+        type: "sign.completed",
+        route: "deferred",
+        fileId: big.id,
+        kind: "parts",
+        partCount: 1,
+        deferredCreated: true,
+        durationMs: 0,
+      },
+      {
+        type: "sign.completed",
+        route: "deferred",
+        fileId: big.id,
+        kind: "parts",
+        partCount: 1,
+        deferredCreated: false,
+        durationMs: 0,
+      },
+    ]);
+  });
 });

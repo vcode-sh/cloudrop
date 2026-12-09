@@ -2,13 +2,14 @@
 // is checked before it is used (decision S16). post.ts sends the requests.
 
 import { type CloudropError, fail, ok, type Result } from "../errors.ts";
-import type {
-  CompleteResponse,
-  MultipartTicket,
-  SignedPart,
-  SignedRequest,
-  SingleTicket,
-  UploadRequest,
+import {
+  type CompleteResponse,
+  MAX_BATCH_TOKENS,
+  type MultipartTicket,
+  type SignedPart,
+  type SignedRequest,
+  type SingleTicket,
+  type UploadRequest,
 } from "../protocol/types.ts";
 import { waitAtLeast } from "../retry-after.ts";
 import { readBatch, readCompleted, readSignedParts, readSignedRequest, readTickets } from "./answers.ts";
@@ -61,10 +62,56 @@ export interface Endpoints {
    * a live page waits for and whose result it reads (M3-U93, M3-U95). The answer's id is ignored.
    */
   abort(token: string, options?: { keep?: boolean; awaited?: boolean }): Promise<Result<true>>;
+  /**
+   * POST /abort-batch { tokens }, chunked to MAX_BATCH_TOKENS, with automatic fallback to `/abort` on 1.0 servers.
+   * For a single token, calls `/abort` directly. Never rejects.
+   */
+  abortBatch(tokens: readonly string[], options?: { keep?: boolean; awaited?: boolean }): Promise<Result<true>>;
 }
 
-export function createEndpoints(basePath: string, fetch: ClientFetch, connection?: Connection): Endpoints {
+export function createEndpoints(
+  basePath: string,
+  fetch: ClientFetch,
+  connection?: Connection,
+  crossOrigin = false,
+): Endpoints {
   const post = createPost(basePath, fetch, connection);
+  let noAbortBatch = false;
+  let abortBatchReached = false;
+  const abortOne: Endpoints["abort"] = (token, { keep, awaited } = {}) =>
+    // A `keep` that is not set stays out of the body, as JSON leaves out undefined.
+    post("abort", { token, keep: keep || undefined }, { keepalive: !awaited, timeoutMs: ABORT_TIMEOUT_MS }, () => true);
+  async function sendAbortChunk(
+    tokens: readonly string[],
+    options: { keep?: boolean; awaited?: boolean },
+  ): Promise<Result<true>> {
+    if (tokens.length === 1 || noAbortBatch) {
+      await Promise.all(tokens.map((token) => abortOne(token, options)));
+      return ok(true);
+    }
+    const { keep, awaited } = options;
+    const answer = await post(
+      "abort-batch",
+      { tokens, keep: keep || undefined },
+      { keepalive: !awaited, timeoutMs: ABORT_TIMEOUT_MS },
+      () => true,
+    );
+    if (answer.error?.code !== "NETWORK_ERROR") abortBatchReached = true;
+    if (!answer.error) return ok(true);
+    const missing =
+      answer.error.code === "NOT_FOUND" || (answer.error.code === "NETWORK_ERROR" && crossOrigin && !abortBatchReached);
+    if (missing) {
+      noAbortBatch = true;
+      await Promise.all(tokens.map((token) => abortOne(token, options)));
+      return ok(true);
+    }
+    if (answer.error.code === "BODY_TOO_LARGE" && tokens.length > 1) {
+      const mid = Math.ceil(tokens.length / 2);
+      await Promise.all([sendAbortChunk(tokens.slice(0, mid), options), sendAbortChunk(tokens.slice(mid), options)]);
+      return ok(true);
+    }
+    return answer;
+  }
   return {
     start(route, files, metadata, idempotencyKey, signal) {
       // JSON.stringify leaves out a metadata of undefined, as UploadRequest's optional fields allow.
@@ -108,13 +155,15 @@ export function createEndpoints(basePath: string, fetch: ClientFetch, connection
       ),
     // A failed /abort changes nothing for a cancelled upload; the lifecycle rule cleans up. discard(), which a live page
     // awaits and may run for many uploads at once, sends without keepalive (M3-U95) and so leaves the budget to cancels.
-    abort: (token, { keep, awaited } = {}) =>
-      // A `keep` that is not set stays out of the body, as JSON leaves out undefined.
-      post(
-        "abort",
-        { token, keep: keep || undefined },
-        { keepalive: !awaited, timeoutMs: ABORT_TIMEOUT_MS },
-        () => true,
-      ),
+    abort: abortOne,
+    abortBatch: async (tokens, options = {}) => {
+      if (tokens.length === 0) return ok(true);
+      const chunks: Promise<Result<true>>[] = [];
+      for (let at = 0; at < tokens.length; at += MAX_BATCH_TOKENS) {
+        chunks.push(sendAbortChunk(tokens.slice(at, at + MAX_BATCH_TOKENS), options));
+      }
+      await Promise.all(chunks);
+      return ok(true);
+    },
   };
 }

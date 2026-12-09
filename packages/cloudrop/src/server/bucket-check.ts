@@ -1,11 +1,13 @@
 // api.checkBucket and the development start-up warnings (spec §4, §9, §12): bucket settings are verified by code,
 // never assumed from the docs.
 
+import { fromEnv } from "../env.ts";
 import { fail, ok, type Result } from "../errors.ts";
 import { R2_RULES } from "../rules.ts";
 import type { BucketCorsRule, BucketLifecycleRule } from "../storage/driver.ts";
 import { answers, hidesRetryAfter, RETRY_AFTER, ruleLabel, UPLOAD_HEADERS, uploadAnswer } from "./bucket-cors.ts";
 import type { ServerConfig } from "./config.ts";
+import type { Logger } from "./plugins.ts";
 
 export interface BucketCheck {
   /**
@@ -169,4 +171,46 @@ export async function checkBucket(
         }
       : { status: "ok", message: "No private route stores files on a public bucket." };
   return ok({ cors: cors.data, lifecycle: lifecycle.data, publicAccess });
+}
+
+/** Enough for the few origins an operator needs to see, too few for a flood of cross-site requests to matter. */
+const MAX_CHECKED_ORIGINS = 16;
+
+/** In development only: logs bucket problems from either a full report or a per-origin CORS check (M13-P1). */
+function logBucketProblems(logger: Logger, result: Result<BucketCheck | BucketReport>): void {
+  if (result.error) {
+    logger.warn(`cloudrop: could not check the bucket settings: ${result.error.message}`);
+    return;
+  }
+  const checks = "status" in result.data ? [result.data] : Object.values(result.data);
+  for (const check of checks) {
+    if (check.status === "problem") logger.warn(`cloudrop: ${check.message}`);
+  }
+}
+
+/** In development only: checks lifecycle once on the first request, and CORS once per allowed browser origin. */
+export function developmentBucketCheck(config: ServerConfig): (origin: string | null) => void {
+  let bucketChecked = false;
+  const checkedOrigins = new Set<string>();
+  const run = (work: Promise<Result<BucketCheck | BucketReport>>) => {
+    work
+      .then((result) => logBucketProblems(config.logger, result))
+      .catch((error: unknown) => {
+        config.logger.error("cloudrop: the development bucket check failed.", error);
+      });
+  };
+  return (origin) => {
+    if (fromEnv("NODE_ENV") !== "development") return;
+    const freshOrigin =
+      origin !== null && !checkedOrigins.has(origin) && checkedOrigins.size < MAX_CHECKED_ORIGINS ? origin : null;
+    if (!bucketChecked) {
+      bucketChecked = true;
+      if (freshOrigin !== null) checkedOrigins.add(freshOrigin);
+      run(checkBucket(config, freshOrigin !== null ? [freshOrigin] : []));
+      return;
+    }
+    if (freshOrigin === null) return;
+    checkedOrigins.add(freshOrigin);
+    run(checkBucketCors(config, [freshOrigin]));
+  };
 }

@@ -61,6 +61,8 @@ export {
 // The wire types of the four endpoints, and the route inference types a client user annotates with (InferableCloudrop,
 // RouteMetadata, RouteName, RouteResult; S4, ruling M3-H13), which the root entry exports too.
 export type {
+  AbortBatchRequest,
+  AbortBatchResponse,
   AbortRequest,
   AbortResponse,
   CompleteBatchItemResult,
@@ -172,11 +174,12 @@ export function createCloudropClient<TCloudrop extends InferableCloudrop = Infer
   // invocation" when fetch runs as a method of another object (S18).
   const send: ClientFetch = fetch ?? ((url, init) => globalThis.fetch(url, init));
   let rank = 0;
-  const endpoints = createEndpoints(basePath, send, connection);
+  const crossOrigin = isCrossOrigin(basePath);
+  const endpoints = createEndpoints(basePath, send, connection, crossOrigin);
   const sources = createSources(persist.enabled ? persist.sources : undefined, namespace);
   const context: UploadContext = {
     endpoints,
-    confirm: createConfirm(endpoints, batchComplete, isCrossOrigin(basePath)),
+    confirm: createConfirm(endpoints, batchComplete, crossOrigin),
     // Bucket PUTs go through XMLHttpRequest in a browser unless a fetch option was passed (spec §4.1, ruling M3-U6).
     put: createPut(fetch, send),
     pool: createPool(concurrency),
@@ -191,6 +194,7 @@ export function createCloudropClient<TCloudrop extends InferableCloudrop = Infer
     sources,
     namespace,
     claims: new Set(),
+    batchAbort: batchComplete !== null,
     lifetime: createLifetime(),
   };
   // The server's types reach the client through `import type` only, so the wire answer cannot be checked against them

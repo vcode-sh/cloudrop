@@ -39,6 +39,11 @@ type PipelineOptions<TFileMetadata> = Pick<
 
 export interface UseUploadOptions<TMetadata, R = unknown, TFileMetadata = unknown>
   extends PipelineOptions<TFileMetadata> {
+  /**
+   * Optional container scope (such as a gallery, album, or draft id). Hooks with the same `route` and `scope` share
+   * state; hooks with different scopes stay isolated so navigating between containers never mixes lists or cancels.
+   */
+  scope?: string;
   /** Sent with every upload of the hook, validated by the route's schema; the latest render's value is used. */
   metadata?: TMetadata;
   /** The input's `multiple`; without it a drop uploads only its first file. Default false. */
@@ -64,7 +69,7 @@ export type UseUploadArguments<TMetadata, R = unknown, TFileMetadata = unknown> 
   : [options: UseUploadOptions<TMetadata, R, TFileMetadata> & { metadata: TMetadata }];
 
 /** One file of useUpload's `files`: the client's snapshot of it, with that file's controls (FileHandle). */
-export interface UploadItem<R> extends FileSnapshot<R> {
+export interface UploadItem<R, TFileMetadata = unknown> extends FileSnapshot<R, TFileMetadata> {
   pause(): void;
   resume(): void;
   abort(): void;
@@ -93,7 +98,7 @@ export interface UseUploadResult<R, TName extends string, TMetadata, TFileMetada
    * Every file of the uploads started on this route through any hook of the factory, in start order, kept across
    * unmounts. A file's object changes only when that file does.
    */
-  files: readonly UploadItem<R>[];
+  files: readonly UploadItem<R, TFileMetadata>[];
   /** As JobSnapshot's totals, across the uploads in `files`: failed and aborted files are left out of the bytes. */
   totals: JobSnapshot<R>["totals"];
   /** True while a file is preparing, queued, uploading or completing; a paused file is not uploading. */
@@ -108,11 +113,12 @@ export interface UseUploadResult<R, TName extends string, TMetadata, TFileMetada
   /**
    * Starts one upload of the files and resolves with its result once every file has first settled. A FileList, an
    * array or one File, or a list of `{ file, metadata }` for a route with per-file metadata; null or an empty list
-   * resolves null and starts nothing. The call's metadata replaces the hook's.
+   * resolves null and starts nothing. Any option passed here (`metadata`, `signal`, or a pipeline step) overrides the
+   * hook's for this call.
    */
   upload(
     files: File | ArrayLike<File | FileInput<TFileMetadata>> | null,
-    options?: { metadata?: TMetadata },
+    options?: Partial<PipelineOptions<TFileMetadata>> & { metadata?: TMetadata; signal?: AbortSignal },
   ): Promise<UploadResult<R> | null>;
   getInputProps(): InputProps;
   getDropProps(): DropProps;

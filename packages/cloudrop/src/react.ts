@@ -63,9 +63,10 @@ export function createUploadHooks<TCloudrop extends InferableCloudrop = Inferabl
       created ??= createClient();
       return created;
     },
-    storeOf(route) {
-      const store = stores.get(route) ?? createUploadStore();
-      stores.set(route, store);
+    storeOf(route, scope) {
+      const key = scope === undefined ? route : `${route}\0${scope}`;
+      const store = stores.get(key) ?? createUploadStore();
+      stores.set(key, store);
       return store;
     },
   };

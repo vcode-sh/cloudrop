@@ -2,7 +2,7 @@
 // completions. An event names files, routes, owners and codes; never a token, a signed URL or a credential.
 
 import type { CloudropError, CloudropErrorCode, Result } from "../errors.ts";
-import type { CompleteResponse } from "../protocol/types.ts";
+import type { CompleteResponse, Endpoint } from "../protocol/types.ts";
 import type { Logger } from "./plugins.ts";
 import type { Awaitable } from "./route.ts";
 
@@ -60,6 +60,30 @@ export type CloudropServerEvent =
       completedCount: number;
       replayedCount: number;
       failedCount: number;
+      durationMs: number;
+    }
+  /** One `/sign` succeeded: a single-PUT renewal or signed multipart parts (with `deferredCreated` on first lazy open). */
+  | {
+      type: "sign.completed";
+      route: string;
+      fileId: string;
+      kind: "single" | "parts";
+      partCount: number;
+      deferredCreated: boolean;
+      durationMs: number;
+    }
+  /**
+   * One request answered with a non-2xx error not already reported by `upload.complete_failed`: origin refusal,
+   * body cap, auth/rate-limit/admission refusal on `/upload`, or a whole-request refusal on `/sign`, `/complete-batch`,
+   * `/abort` or `/abort-batch`. Never carries tokens, headers or raw bodies.
+   */
+  | {
+      type: "request.refused";
+      endpoint: Endpoint | null;
+      route: string | null;
+      code: CloudropErrorCode;
+      status: number;
+      retryable: boolean;
       durationMs: number;
     };
 

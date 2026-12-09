@@ -58,6 +58,8 @@ export interface RoutePolicy<
    * and removes its object, without waiting for the token. 1000 to the token's life. Default: none, the token decides.
    */
   confirmationRetryWindowMs?: number;
+  /** Files larger than this use multipart on this route; overrides `createCloudrop`'s `multipartThreshold`. */
+  multipartThreshold?: Size;
   /**
    * With a store: a multipart upload is created in the storage only when the client first asks `/sign` for its parts,
    * not at `/upload`, which answers a `"multipart-deferred"` ticket. For queues of many large files, most of which

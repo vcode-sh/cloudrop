@@ -45,7 +45,7 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
    */
   prepareFile?: (
     file: File,
-    context: { index: number; total: number; signal: AbortSignal },
+    context: { id: string; index: number; total: number; signal: AbortSignal },
   ) => Answer<PreparedFile<TFileMetadata>>;
   /** How many `prepareFile` calls of this job run at once: 1 to 32. Default 4. */
   prepareConcurrency?: number;
@@ -56,7 +56,7 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
    * `signal` fires when the job is cancelled, which then ends without waiting for the call.
    */
   beforeStart?: (context: {
-    files: readonly FileInput<TFileMetadata>[];
+    files: readonly (FileInput<TFileMetadata> & { id: string })[];
     signal: AbortSignal;
   }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
   /**
@@ -67,7 +67,10 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
    * with that error, neither prepared nor asked for.
    */
   chunkSize?: number;
-  /** How many chunks are prepared and asked for at once: 1 to 6. Default 2. A chunk's bucket PUTs do not count. */
+  /**
+   * How many chunks may be prepared and open at once: 1 to 6. Default 2. With `chunkSize`, later chunks wait once
+   * `chunkSize * chunkConcurrency` files are open, keeping the connection pool busy without opening the whole queue.
+   */
   chunkConcurrency?: number;
 }
 
