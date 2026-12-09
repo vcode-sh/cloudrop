@@ -5,6 +5,7 @@ import { type ClientErrorCode, CloudropError, type CloudropErrorCode, fail, ok, 
 import { invalidInput } from "../input.ts";
 import { retryAfterOf, retryAfterSeconds, waitAtLeast } from "../retry-after.ts";
 import { errorBody } from "./error-body.ts";
+import { noted } from "./events.ts";
 import type { Logger } from "./plugins.ts";
 
 type ServerErrorCode = Exclude<CloudropErrorCode, ClientErrorCode>;
@@ -71,9 +72,12 @@ export const hasKnownCode = (error: CloudropError): error is CloudropError & { c
  */
 export const busy = (): CloudropError =>
   waitAtLeast(
-    new CloudropError("SERVER_ERROR", "Another request is completing this upload. Try again in a moment.", {
-      retryable: true,
-    }),
+    noted(
+      new CloudropError("SERVER_ERROR", "Another request is completing this upload. Try again in a moment.", {
+        retryable: true,
+      }),
+      { busy: true },
+    ),
     2000,
   );
 

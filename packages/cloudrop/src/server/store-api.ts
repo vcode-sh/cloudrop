@@ -13,6 +13,7 @@ import { badOwner, type FilesOptions, type FilesPage, isOwnerOrId, listFiles } f
 import type { CloudropStore, CompletedRecord, FileRecord, FileRecordStatus, OwnerUsage, RecordOf } from "./store.ts";
 import { storeCall } from "./store-calls.ts";
 import { deleteCompleted } from "./store-delete.ts";
+import { expirePending } from "./store-expire.ts";
 import { type SweepOptions, type SweepReport, sweep } from "./sweep.ts";
 
 /**
@@ -37,6 +38,13 @@ export interface StoreFileApi<R extends string = string, TDeleted = unknown, TEr
   usage(owner: string): Promise<Result<OwnerUsage>>;
   /** Ends an owner's unfinished uploads, such as at sign-out: their next /sign or /complete is refused. */
   revokeUploads(owner: string): Promise<Result<{ revoked: number }>>;
+  /**
+   * Ends one unfinished upload now, without waiting for its token: its row becomes `expired`, its reserved bytes are
+   * released, its object and its open multipart upload are removed, and the plugins' `onAbort` and `onEvent` are told
+   * "expired". Only a `pending` row is ended: `expired` is false for a file that is completing, completed or already
+   * ended, and for an id without a row.
+   */
+  expireUpload(id: string): Promise<Result<{ id: string; expired: boolean }>>;
   /**
    * Deletes a completed file: its route's `onDelete` runs, with `context` if you pass one (such as who asked and why),
    * its row becomes `deleted`, its bytes are released and its object removed. Idempotent: `deleted` says whether this
@@ -176,6 +184,13 @@ export function storeApi(
           store.revoke(owner, new Date()),
         );
         return revoked.error ? revoked : ok({ revoked: revoked.data });
+      }),
+    expireUpload: (id) =>
+      whenReady(async () => {
+        if (!isOwnerOrId(id)) return badId();
+        // No token here, so no authorize snapshot for the plugins: the row keeps none.
+        const ended = await expirePending(config, store, id, null);
+        return ended.error ? ended : ok({ id, expired: ended.data.changed });
       }),
     deleteFile: (id, options) =>
       whenReady(async () => (isOwnerOrId(id) ? deleteFile(config, store, id, options) : badId())),

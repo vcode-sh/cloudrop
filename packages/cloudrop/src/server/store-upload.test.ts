@@ -45,6 +45,7 @@ function pendingRow(ticket: FileTicket & { id: string; key: string }, file: { na
     size: file.size,
     uploadId: null,
     metadata: null,
+    fileMetadata: null,
     result: null,
     claim: null,
     claimedAt: null,
@@ -54,6 +55,7 @@ function pendingRow(ticket: FileTicket & { id: string; key: string }, file: { na
     completedAt: null,
     endedAt: null,
     cleanedAt: null,
+    confirmRetryUntil: null,
     requestKey: null,
   };
 }

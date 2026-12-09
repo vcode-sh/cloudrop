@@ -126,6 +126,13 @@ describe("cloudrop.handler body cap (64 KiB)", () => {
     // 64 KiB and room for the route's 10 files of 2 KiB of metadata each.
     { name: "for a route with fileMetadata", fileMetadata: true, path: "/api/cloudrop/upload", limit: 86_016 },
     { name: "with maxBodyBytes", maxBodyBytes: 131_072, path: "/api/cloudrop/upload", limit: 131_072 },
+    { name: "at /complete-batch", path: "/api/cloudrop/complete-batch", limit: 262_144 },
+    {
+      name: "at /complete-batch with maxBodyBytes",
+      maxBodyBytes: 1_048_576,
+      path: "/api/cloudrop/complete-batch",
+      limit: 1_048_576,
+    },
     {
       name: "at /complete, whatever maxBodyBytes",
       maxBodyBytes: 131_072,

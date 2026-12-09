@@ -3,10 +3,12 @@
 
 import { CloudropError, fail, ok, quotaExceeded, type Result } from "../errors.ts";
 import type { RouteConfig, ServerConfig } from "./config.ts";
+import { storageFailure } from "./http.ts";
 import { isOwnerOrId, MAX_OWNER_LENGTH } from "./owner-files.ts";
 import type { PluginFile } from "./plugins.ts";
+import { objectOptions } from "./presign.ts";
 import type { OwnerContext } from "./route-context.ts";
-import type { CloudropStore } from "./store.ts";
+import type { CloudropStore, FileRecord } from "./store.ts";
 import { cancelled, storeCall } from "./store-calls.ts";
 import type { UploadTokenPayload } from "./token.ts";
 
@@ -61,6 +63,8 @@ export async function reserveFiles(
     owner: string | null;
     files: readonly PluginFile[];
     metadataJson: string | undefined;
+    /** Each file's own metadata as JSON, by file id; nothing for a file without any. */
+    fileMetadataJson: ReadonlyMap<string, string | undefined>;
     exp: number;
     /** The request's idempotency key: a retry supersedes the owner's rows of an attempt whose answer was lost. */
     requestKey: string | null;
@@ -73,15 +77,11 @@ export async function reserveFiles(
   const limit = await readLimit(config, route, owner);
   if (limit.error) return everyFile(limit.error);
   const metadata = input.metadataJson ?? null;
-  const rows = files.map(({ id, key, name, type, size }) => ({
-    id,
-    route: route.name,
-    key,
-    name,
-    type,
-    size,
-    metadata,
-  }));
+  const rows = files.map(({ id, key, name, type, size }) => {
+    const own = input.fileMetadataJson.get(id);
+    // Only a file that has some: a row of a 1.0 route is written with the fields it always had (M14-F8).
+    return { id, route: route.name, key, name, type, size, metadata, ...(own !== undefined && { fileMetadata: own }) };
+  });
   const expiresAt = new Date(input.exp * 1000);
   // Only owned rows are superseded (M5-T105): owner-less rows hold no quota, and on a route without owner a reused key
   // would otherwise end other users' uploads.
@@ -113,6 +113,37 @@ export async function attachUpload(
   if (attached.error) return attached.error;
   // Only a row that is no longer pending refuses: a sign-out revoked it after the reserve.
   return attached.data ? null : cancelled();
+}
+
+/**
+ * The upload id of a deferred multipart upload (M14-S12): the row's, or that of an upload created now and recorded on
+ * the row. `attach` takes an id only for a pending row that has none, so of two first `/sign`s at once one is refused:
+ * it aborts the upload it created and signs for the row's, and the storage keeps one upload per file.
+ */
+export async function deferredUpload(
+  config: ServerConfig,
+  store: CloudropStore<unknown>,
+  token: UploadTokenPayload,
+  row: FileRecord,
+): Promise<Result<string>> {
+  if (row.uploadId) return ok(row.uploadId);
+  const { storage, logger } = config;
+  const what = `file ${token.id} on route "${token.route}"`;
+  const created = await storage.createMultipart(token.key, objectOptions(token));
+  if (created.error) return fail(storageFailure(created.error, logger));
+  const { uploadId } = created.data;
+  const attached = await storeCall(logger, `attach the upload of ${what}`, () =>
+    store.attach(token.id, uploadId, new Date()),
+  );
+  if (attached.data) return ok(uploadId);
+  // Not recorded on the row, so nothing could ever abort it: it must not stay open in the bucket.
+  const aborted = await storage.abortMultipart(token.key, uploadId);
+  if (aborted.error) logger.error(`cloudrop: could not abort the unrecorded upload of ${what}.`, aborted.error);
+  if (attached.error) return attached;
+  const current = await storeCall(logger, `get ${what}`, () => store.get(token.id));
+  if (current.error) return current;
+  // A row that is no longer pending was cancelled or revoked meanwhile.
+  return current.data?.status === "pending" && current.data.uploadId ? ok(current.data.uploadId) : fail(cancelled());
 }
 
 /** Ends the rows of reserved files whose uploads could not start, as failed, best effort. */

@@ -46,7 +46,7 @@ async function deleteOne({ config, store, context, report }: Eraser, record: Fil
  * once its check became final. Otherwise its key is checked now, and the check is final once the grace has passed.
  */
 async function checkEnded({ config, store, graceMs, report }: Eraser, record: FileRecord): Promise<void> {
-  const settled = settledAt(record, graceMs);
+  const settled = settledAt(config, record, graceMs);
   if (record.status !== "failed" && record.cleanedAt !== null && record.cleanedAt.getTime() >= settled) return;
   const checked = await removeLeftovers(config, record);
   if (checked.error) {

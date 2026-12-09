@@ -1,7 +1,8 @@
 // The server's lifecycle events (M14-F11): what `onEvent` is told, for metrics, traces and a record of failed
 // completions. An event names files, routes, owners and codes; never a token, a signed URL or a credential.
 
-import type { CloudropErrorCode } from "../errors.ts";
+import type { CloudropError, CloudropErrorCode, Result } from "../errors.ts";
+import type { CompleteResponse } from "../protocol/types.ts";
 import type { Logger } from "./plugins.ts";
 import type { Awaitable } from "./route.ts";
 
@@ -89,4 +90,79 @@ export function emit(config: { onEvent: OnEvent | undefined; logger: Logger }, e
     // The logger may be the application's own, not yet contained: a failing logger must not escape either.
     (error) => contain(() => logger.error(`cloudrop: onEvent failed for a ${event.type} event.`, error)),
   );
+}
+
+/** What `onEvent` is told of a failed completion beside the error's code. */
+interface FailureFacts {
+  stage?: CompleteStage;
+  /** Another request is completing the file: no failure of the file. */
+  busy?: boolean;
+  /** What a callback or the store threw. */
+  cause?: unknown;
+}
+
+// A registered symbol, as the wait of retry-after.ts is: the store's code may come from a second copy of cloudrop.
+const FACTS: unique symbol = Symbol.for("cloudrop.failure");
+
+/** The facts noted on `error`; none for an error nothing was noted on. */
+export const factsOf = (error: object): FailureFacts => (error as { [FACTS]?: FailureFacts })[FACTS] ?? {};
+
+/**
+ * Notes on a completion's error where it failed and what was thrown, for the event its endpoint emits. The error
+ * carries them as it carries its wait, hidden from JSON, logs and the client. What was noted first stays: the step
+ * that failed knows more than the steps around it.
+ */
+export function noted<T extends CloudropError>(error: T, facts: FailureFacts): T {
+  Object.defineProperty(error, FACTS, { value: { ...facts, ...factsOf(error) }, configurable: true });
+  return error;
+}
+
+/** One file's completion as its endpoint answers it, with what `onEvent` is told beside the answer. */
+export interface Completed {
+  answer: Result<CompleteResponse>;
+  /** The owner on the file's row; null without a store, without a row, and for a route without `owner`. */
+  owner: string | null;
+  /** The answer comes from a completion recorded before this request. */
+  replayed: boolean;
+}
+
+/** A completion that failed at `stage`, for a file whose row was not read. */
+export const failedAt = (stage: CompleteStage, error: CloudropError): Completed => ({
+  answer: { data: null, error: noted(error, { stage }) },
+  owner: null,
+  replayed: false,
+});
+
+/**
+ * Tells `onEvent` how one file's completion ended. `route` is "" and `fileId` null for a token that did not verify:
+ * nothing of it can be trusted, its route included.
+ */
+export function reportCompletion(
+  config: { onEvent: OnEvent | undefined; logger: Logger },
+  startedAt: number,
+  file: { route: string; id: string } | null,
+  { answer, owner, replayed }: Completed,
+): void {
+  const route = file?.route ?? "";
+  const durationMs = Date.now() - startedAt;
+  if (!answer.error) {
+    const { id: fileId, key, size } = answer.data.file;
+    emit(config, { type: "upload.completed", route, fileId, key, size, owner, replayed, durationMs });
+    return;
+  }
+  const { code, retryable } = answer.error;
+  const { stage = "store", busy = false, cause } = factsOf(answer.error);
+  emit(config, {
+    type: "upload.complete_failed",
+    route,
+    fileId: file?.id ?? null,
+    owner,
+    stage,
+    code,
+    retryable,
+    busy,
+    // Only when something was thrown: an event without a cause has no such key.
+    ...(cause !== undefined && { cause }),
+    durationMs,
+  });
 }

@@ -15,6 +15,7 @@ Every public call returns `{ data, error }` instead of throwing for an expected 
 | `message` | One or two sentences for a person: what happened and what to do next. Show this; never parse it. |
 | `retryable` | `true` when the same request may succeed later. |
 | `parts` | `PARTS_MISSING` only: the part numbers to send again. |
+| `details` | What the error is about, as data, for an app that words it itself: `{ reason?, limit?, actual?, unit?, scope? }` ([Details](#details)). |
 | `content` | `FILE_TYPE_NOT_ALLOWED` from [`contentChecks()`](plugins.md#what-a-refusal-carries), or from a plugin of your own that sets it: `{ declared, detected?, reason, kind? }`, the type the file was sent as, the type its bytes show, why it was refused and, for a refused type, what it is (`"web-page"`, `"program"`, `"script"`…). Word the refusal from it in your own language. |
 | `file` | In a job, the file the error belongs to: `{ id, name }`. |
 | `retryAfter` | How long to wait before trying again, in whole seconds (at most 86,400), when the answer named a wait: the `Retry-After` of `rateLimited(seconds)`, of a proxy's `429` or of a busy bucket. `undefined` when no wait is known, and on the client for a final refusal, such as `FILE_TOO_LARGE`, that shared an answer with a throttled file. |
@@ -29,10 +30,47 @@ if (error) {
 ```
 
 Messages never contain credentials, presigned URLs or raw storage responses. The handler sends a client only an error's
-`code`, `message`, `retryable`, `parts` and `content`; everything else goes to your server's `logger`. The wait is not
-in the body: it travels as the `Retry-After` header, and the client reads it from there into `retryAfter`.
-`retryAfter` is a getter, not an own property, so a spread (`{ ...error }`) or a JSON copy drops it: read it from the
-error cloudrop gives you, or copy it explicitly.
+`code`, `message`, `retryable`, `parts`, `content` and `details`; everything else goes to your server's `logger`. The
+wait is not in the body: it travels as the `Retry-After` header, and the client reads it from there into `retryAfter`.
+`retryAfter` is a getter, not an own property, so a spread (`{ ...error }`) drops it. To keep an error in state or
+send it somewhere, use `error.toJSON()`, which `JSON.stringify(error)` calls: it answers `name`, `code`, `message`,
+`retryable`, `parts`, `content`, `details`, `file` and `retryAfter`, and never the storage's status or code.
+
+### Details
+
+`error.message` is English and may be reworded in any release. `error.details` says the same as data, so an app can
+word an error in its users' language or branch on why it was refused:
+
+| Field | What it holds |
+| --- | --- |
+| `reason` | The sub-reason, cloudrop's or your own: 1 to 64 letters, digits, `:`, `_` or `-`, such as `"quota_exceeded"` or `"album_locked:exported"`. |
+| `limit` | The limit that was passed: bytes for a size or a quota, a count for files. A whole number of 0 or more. |
+| `actual` | What was measured against it: the file's size, the number of files. |
+| `unit` | What `limit` and `actual` count: `"bytes"`, `"files"` or `"seconds"`. |
+| `scope` | Where the limit applies, such as `"file"`, `"account"` or `"container"`: 1 to 32 letters, digits, `_` or `-`. |
+
+The server fills it on its own refusals:
+
+| Error | `details` |
+| --- | --- |
+| `FILE_TOO_LARGE` | `{ limit, actual, unit: "bytes", scope: "file" }`: the route's `maxSize` and the file's size. |
+| `TOO_MANY_FILES` | `{ limit, actual, unit: "files" }`: the route's `maxFiles` and the number sent. |
+| `QUOTA_EXCEEDED` from the store's `quota` | `{ reason: "quota_exceeded", limit, actual, unit: "bytes", scope: "account" }`: the owner's quota and the file's size. |
+| `FORBIDDEN` for an owner being erased | `{ reason: "account_erasing" }` |
+| `BODY_TOO_LARGE` | `{ limit, unit: "bytes" }`: what the endpoint reads. |
+| `INVALID_INPUT` for a `/complete-batch` with too many tokens | `{ limit, actual, unit: "files" }`: the route's `maxFiles` and the number sent. |
+
+A refusal of your own carries what you give it, from `authorize`, `admit`, a plugin, `onComplete` or `onDelete`:
+
+```ts
+return new CloudropError("QUOTA_EXCEEDED", "This album is full.", {
+  details: { reason: "album_quota_exceeded", limit: album.maxBytes, unit: "bytes", scope: "container" },
+});
+```
+
+Each field is sent only when it fits its form, and nothing else of the object is: a `reason` with a space or a dot, a
+negative `limit` or a key of another name is dropped, so `details` cannot carry prose, a file key or a stack to a
+browser. A client older than 1.1 ignores the field.
 
 **The client has already retried.** A retryable error that reaches your code has been through the client's attempts
 (up to 6 per request, with backoff). Offer the user a retry button rather than retrying in a loop: `retry()` on a job or
@@ -58,7 +96,9 @@ The HTTP status in the tables is what the handler answers with that code.
 
 ## Upload endpoint errors
 
-These come from the handler, in answer to `/upload`, `/sign`, `/complete` or `/abort`.
+These come from the handler, in answer to `/upload`, `/sign`, `/complete`, `/complete-batch` or `/abort`.
+`/complete-batch` answers `200` with one result per token: a file's failure is in its result, with the same body
+`/complete` would have sent and no status of its own, and the answer's `Retry-After` is the longest wait of its files.
 
 | Code | HTTP | Retryable | What it means | What to do |
 | --- | --- | --- | --- | --- |
@@ -67,18 +107,18 @@ These come from the handler, in answer to `/upload`, `/sign`, `/complete` or `/a
 | `ORIGIN_NOT_ALLOWED` | 403 | No | The request came from an origin the handler does not accept. | Add the page's origin to `trustedOrigins`. Behind a proxy, add the app's public origin (see [Troubleshooting](troubleshooting.md#every-request-gets-origin_not_allowed)). Once that is fixed, `retry()` goes on where the file stopped: it keeps the file's ticket and what is stored, or asks `/upload` again when the file had no ticket yet. |
 | `METHOD_NOT_ALLOWED` | 405 | No | The request was not `POST`, or was an `OPTIONS` that is not a CORS preflight for `POST`. | Send `POST`. Check that nothing else is mounted at the same path. Once that is fixed, `retry()` goes on where the file stopped, with the same ticket. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | No | The body was not sent as `Content-Type: application/json`. | Send JSON. The cloudrop client always does; check a proxy or custom client. Once that is fixed, `retry()` goes on where the file stopped, with the same ticket. |
-| `BODY_TOO_LARGE` | 413 | No | The request body is over 64 KiB. | Send fewer files in one call, in a new job: `job.retry()` sends the same request again. |
+| `BODY_TOO_LARGE` | 413 | No | The request body is over what the endpoint reads: 64 KiB, more for an `/upload` on a server with [per-file metadata](server.md#metadata-of-each-file), 256 KiB for `/complete-batch`, or the server's `maxBodyBytes`. `details.limit` is that limit in bytes. | Send fewer files in one call, in a new job: `job.retry()` sends the same request again. Or raise `maxBodyBytes`. |
 | `UNKNOWN_ROUTE` | 404 | No | No route has that name, or the token's route was removed or renamed by a deploy. | Check the route name. For an old token, start a new upload: `retry()` gives the ticket up and asks `/upload` for a new one, which is refused the same way while the route is missing. |
-| `INVALID_METADATA` | 400 | No | The metadata failed the route's schema, is over 2 KiB as JSON, is nested more than 32 levels deep, or was sent to a route without a schema. The message names the first problem. | Fix the metadata the page sends, in a new `start()` or `upload()`: `retry()` asks `/upload` again with the same metadata. |
+| `INVALID_METADATA` | 400 | No | The metadata failed the route's schema, is over 2 KiB as JSON, is nested more than 32 levels deep, or was sent to a route without a schema. The message names the first problem. A file's own metadata that fails the route's [`fileMetadata`](server.md#metadata-of-each-file) the same ways refuses that file only. | Fix the metadata the page sends, in a new `start()` or `upload()`: `retry()` asks `/upload` again with the same metadata. |
 | `TOO_MANY_FILES` | 400 | No | More files than the route's `maxFiles` in one `/upload`. Refuses the whole job. | Send fewer files at once, or raise `maxFiles`. `job.retry()` asks for the same files again; `retry()` of one file asks for that file alone. |
 | `FILE_TOO_LARGE` | 400 | No | A file is over the route's `maxSize`. Refuses that file only. | Ask the user for a smaller file. `retry()` asks `/upload` again and is refused again unless `maxSize` was raised. |
-| `FILE_TYPE_NOT_ALLOWED` | 400 | No | At `/upload`: a file's type is not in `accept`, is not a valid MIME type, or its extension does not match its type. Refuses that file only. With [`contentChecks()`](plugins.md#contentchecks), also at `/upload` for a file sent as a web page, a program, a script or an XML type the route does not name (refusing the whole request), and at `/complete` when the file's content contradicts its type or is such a type, or a file sent as `application/octet-stream` turns out to be a type `accept` does not take; the object is deleted. A `contentChecks()` refusal carries [`content`](plugins.md#what-a-refusal-carries); the route's own `accept` refusal carries none. | Show the message, or your own words built from `error.content`. Ask the user for another file, or to rename it so the extension matches. `retry()` asks `/upload` for a new ticket (after a refusal at `/complete`, it gives the old one up first) and sends the same file, which is refused again unless the server's rules changed. |
+| `FILE_TYPE_NOT_ALLOWED` | 400 | No | At `/upload`: a file's type is not in `accept`, is not a valid MIME type, or its extension does not match its type. Refuses that file only. With [`contentChecks()`](plugins.md#contentchecks), also at `/upload` for a file sent as a web page, a program, a script or an XML type the route does not name (refusing that file only), and at `/complete` when the file's content contradicts its type or is such a type, or a file sent as `application/octet-stream` turns out to be a type `accept` does not take; the object is deleted. A `contentChecks()` refusal carries [`content`](plugins.md#what-a-refusal-carries); the route's own `accept` refusal carries none. | Show the message, or your own words built from `error.content`. Ask the user for another file, or to rename it so the extension matches. `retry()` asks `/upload` for a new ticket (after a refusal at `/complete`, it gives the old one up first) and sends the same file, which is refused again unless the server's rules changed. |
 | `ACCOUNT_CHANGED` | 409 | No | With a database store and a route with `owner`: the client's [`account`](client.md#guard-against-a-changed-account) names another user than `owner` returns for the request's session, as after a sign-in as someone else in another tab. Refuses the whole `/upload`, before any plugin or reservation. | Show the message: the person reloads the page, which then shows the account signed in now, and uploads again. `retry()` asks `/upload` again and is refused until the client's `account` names the session's user. |
 | `QUOTA_EXCEEDED` | 403 | No | With a database store and `quota`: the file would take its owner past their storage limit (reserved plus stored bytes). Refuses that file only; the others of the same `/upload` may fit. | Show the message. The user frees space or the app raises their `quota`; then `retry()`, which asks `/upload` again. |
 | `FORBIDDEN` (account being erased) | 403 | No | With a database store and a route with `owner`: the owner was marked by [`api.eraseOwner`](store.md#erasing-an-owner), so each of their files is refused with "This account is being erased, so it can no longer upload files.", also an `/upload` whose `authorize` passed before the mark. | Show the message; the account is going away. `retry()` is refused the same way until the app calls `api.reopenOwner` for that owner. |
 | `INVALID_TOKEN` | 400 | No | The upload token is not valid: not signed by a configured secret, or damaged. | Start the upload again. The client's `retry()` does this: it asks `/upload` for a new ticket. |
-| `UPLOAD_EXPIRED` | 410 | No | The upload's 24-hour token has expired. With a database store also "This upload was cancelled or has expired": the file's row was ended by `/abort`, `api.revokeUploads`, a refusal or the sweep, or the database has no row for it. | Start the upload again. The client's `retry()` does this: it gives the ticket up and asks `/upload` for a new one, through `authorize`, so a signed-out user is refused. |
-| `NOT_UPLOADED` | 409 | No | `/complete` found no object for a single `PUT`. | The client sends the `PUT` before `/complete`, so this means the bucket's answer was not the bucket's (a proxy answered the `PUT`) or the object was deleted since. `retry()` keeps the ticket, sends the file again, then `/complete`. |
+| `UPLOAD_EXPIRED` | 410 | No | The upload's token has expired: after 24 hours, or the route's [`tokenTtlSeconds`](server.md#lifetimes). With a database store also "This upload was cancelled or has expired": the file's row was ended by `/abort`, `api.revokeUploads`, `api.expireUpload`, a refusal, a passed `confirmationRetryWindowMs` or the sweep, or the database has no row for it. | Start the upload again. The client's `retry()` does this: it gives the ticket up and asks `/upload` for a new one, through `authorize`, so a signed-out user is refused. |
+| `NOT_UPLOADED` | 409 | No | `/complete` found no object for a single `PUT`, or was sent for a [deferred](server.md#many-large-files-defermultipart) multipart upload before any `/sign` created it. | The client sends the `PUT` before `/complete`, so this means the bucket's answer was not the bucket's (a proxy answered the `PUT`) or the object was deleted since. `retry()` keeps the ticket, sends the file again, then `/complete`. |
 | `PARTS_MISSING` | 409 | No | `/complete` found parts missing or of the wrong size. `parts` lists them. | Nothing at first: the client sends those parts again and completes, at most twice. When the file still fails, `retry()` keeps the ticket, sends the listed parts again (every part when the answer lists none), then `/complete`. |
 | `VERIFICATION_FAILED` | 422 | No | The stored file's size or type does not match what was declared, so it was deleted; or another file is stored under this upload's key. | Start a new upload. `retry()` gives the ticket up and asks for a new one. |
 | `NO_SUCH_UPLOAD` | 410 | No | The multipart upload no longer exists: it was aborted or expired, and no file of it is stored. The server ends the upload with this answer: plugins hear `onAbort` with `reason: "rejected"`, and with a [database store](store.md) the row becomes `rejected`, so the bytes it reserved are free at once. | Start a new upload. `retry()` and `resume()` give the ticket up and ask for a new one. |
@@ -87,9 +127,10 @@ These come from the handler, in answer to `/upload`, `/sign`, `/complete` or `/a
 | `STORAGE_ERROR` | 502 | Sometimes | The server's call to the storage service failed (retryable), or the storage refused it (not retryable). Your server log has the details. | When retryable, try again. Otherwise check the server log: often credentials, permissions or the bucket name. Either way `retry()` keeps the file's ticket and what is stored, or asks `/upload` again when the file had no ticket yet. |
 | `SERVER_ERROR` | 500 | Sometimes | Something in the server failed: your `authorize`, `owner`, `onComplete` or a plugin threw, or cloudrop hit a bug. Retryable when the file is stored but `onComplete` or a hook did not finish, and while an environment setting is missing. With a database store, also retryable when the store failed ("could not reach its upload records"), when `quota` failed ("could not check your storage limit"), and while another request is completing the same file ("Another request is completing this upload", sent with `Retry-After: 2` and not logged). | Check the server log. When retryable, try again; the client does. Retryable or not, `retry()` keeps the file's ticket and what is stored; after a `/complete` it sends `/complete` alone, since the file may be complete. |
 | `NOT_FOUND` | 404 | No | There is no cloudrop endpoint at the requested path. | Check that `basePath` matches on the server and the client. Once it does, `retry()` goes on where the file stopped, with the same ticket. |
-| `INVALID_INPUT` | 400 | No | The request body is malformed: not a JSON object, no route name, no files, a bad file entry, an `idempotencyKey` that is not 16 to 128 letters, digits, `-` or `_`, wrong part numbers, a `keep` that is not `true` or `false`. The Node adapter also answers it for a request it cannot read. One case refuses a single file and lets the others of the same `/upload` go on: a name with NUL or a lone surrogate, or with a control character the route's own `key` cannot hold ([Server](server.md#the-upload-token-and-what-it-allows)). | Use the cloudrop client, or fix the request your own client sends. From the cloudrop client it means something on the way changed the request: `retry()` keeps the file's ticket and sends the request again. |
+| `INVALID_INPUT` | 400 | No | The request body is malformed: not a JSON object, no route name, no files, a bad file entry, an `idempotencyKey` that is not 16 to 128 letters, digits, `-` or `_`, wrong part numbers, a `keep` that is not `true` or `false`, or a `/complete-batch` that cannot be taken as a whole ([Server](server.md#completing-many-files-at-once)). The Node adapter also answers it for a request it cannot read. One case refuses a single file and lets the others of the same `/upload` go on: a name with NUL or a lone surrogate, or with a control character the route's own `key` cannot hold ([Server](server.md#the-upload-token-and-what-it-allows)). | Use the cloudrop client, or fix the request your own client sends. From the cloudrop client it means something on the way changed the request: `retry()` keeps the file's ticket and sends the request again. |
 
-`authorize` and a plugin's `beforeUpload` may refuse `/upload` with a `CloudropError` of `UNAUTHORIZED`, `FORBIDDEN`,
+`authorize`, a plugin's `beforeUpload` and the route's `admit` may refuse `/upload`, or single files of it, with a
+`CloudropError` of `UNAUTHORIZED`, `FORBIDDEN`,
 `QUOTA_EXCEEDED`, `RATE_LIMITED`, `FILE_TOO_LARGE`, `FILE_TYPE_NOT_ALLOWED`, `TOO_MANY_FILES`, `INVALID_METADATA`,
 `INVALID_INPUT` or `SERVER_ERROR`, answered with the status this table gives its code and with the `retryable` they
 set. Any other code reaches the client as the generic, non-retryable `SERVER_ERROR`, and the server log names it (see
@@ -100,14 +141,16 @@ files' type and size, before the account check (`ACCOUNT_CHANGED`) and before an
 another sign-in that is also over its limit therefore gets `RATE_LIMITED`, not `ACCOUNT_CHANGED`. A plugin's
 `beforeUpload` refusal comes after the account check.
 
-A plugin's `afterVerify`, and with a database store a [`replace: true`](store.md#one-file-per-owner-replace) route's
-`onDelete` that [refuses the replacement](store.md#refuse-a-deletion), may refuse `/complete` with a `CloudropError`
+A plugin's `afterVerify`, the route's [`onComplete`](server.md#oncomplete) and `onCompleteBatch`, and with a database
+store a [`replace: true`](store.md#one-file-per-owner-replace) route's `onDelete` that
+[refuses the replacement](store.md#refuse-a-deletion), may refuse `/complete` with a `CloudropError`
 of `UNAUTHORIZED`, `FORBIDDEN`, `QUOTA_EXCEEDED`, `RATE_LIMITED`, `FILE_TOO_LARGE`, `FILE_TYPE_NOT_ALLOWED`,
 `INVALID_METADATA`, `VERIFICATION_FAILED` or `SERVER_ERROR`, rebuilt as at `/upload`: the status this table gives its
-code, its message, its `retryable` (always `true` for `RATE_LIMITED`) and a type refusal's `content`, never its
-`parts`. Any other code, such as a storage driver's `STORAGE_DENIED`, reaches the client as the generic, non-retryable
+code, its message, its `retryable` (always `true` for `RATE_LIMITED`), its `details` and a type refusal's `content`,
+never its `parts`. Any other code, such as a storage driver's `STORAGE_DENIED`, reaches the client as the generic, non-retryable
 `SERVER_ERROR`, and the server log names it. A retryable `afterVerify` refusal, and one with a code `/complete` cannot
 send, keeps the object, so the client's retry can complete the file; only a refusal that is not retryable deletes it.
+The same holds for a refusal `onComplete` returns.
 
 ## Client errors
 

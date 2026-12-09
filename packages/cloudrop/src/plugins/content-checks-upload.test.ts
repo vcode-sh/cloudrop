@@ -5,7 +5,7 @@ import { allowAnyone, route } from "../server/route.ts";
 import { serverFixture } from "../testing/server-fixture.ts";
 import { type ContentCheckOptions, contentChecks } from "./content-checks.ts";
 
-/** Asks /upload for tickets for `files` on a route that accepts `accept`; reports the answer and the tickets' kinds. */
+/** Asks /upload for tickets for `files` on a route that accepts `accept`: each file's ticket kind, or its refusal. */
 async function ask(accept: string | string[], files: Omit<FileDescriptor, "size">[], options?: ContentCheckOptions) {
   const uploads = route({ accept, maxSize: "1MB", authorize: allowAnyone });
   const fixture = serverFixture({ uploads }, { plugins: [contentChecks(options)] });
@@ -13,26 +13,22 @@ async function ask(accept: string | string[], files: Omit<FileDescriptor, "size"
     route: "uploads",
     files: files.map((file) => ({ ...file, size: 10 })),
   });
-  const body = await response.json();
+  const body = (await response.json()) as { files: { kind: string; error?: unknown }[] };
   return {
     status: response.status,
-    error: body.error ?? null,
-    tickets: body.files?.map(({ kind }: { kind: string }) => kind) ?? [],
+    files: body.files.map(({ kind, error }) => error ?? kind),
+    stored: fixture.fake.keys(),
   };
 }
 
+/** A file refused alone (M14-S3): the request is answered 200, and this file's ticket is its refusal. */
 const refused = (type: string, kind: RefusedKind) => ({
-  status: 400,
-  error: {
-    code: "FILE_TYPE_NOT_ALLOWED",
-    message: `One of the files was sent as ${type}, which this upload does not accept. Pick another file.`,
-    retryable: false,
-    // No bytes exist yet, so the declared type is all a refusal names (M11-K2), with its kind (M12-E6).
-    content: { declared: type, reason: "refused", kind },
-  },
-  tickets: [],
+  code: "FILE_TYPE_NOT_ALLOWED",
+  message: `This file was sent as ${type}, which this upload does not accept. Pick another file.`,
+  retryable: false,
+  // No bytes exist yet, so the declared type is all a refusal names (M11-K2), with its kind (M12-E6).
+  content: { declared: type, reason: "refused", kind },
 });
-const signed = { status: 200, error: null, tickets: ["single"] };
 
 describe("contentChecks at /upload: the declared type, before anything is signed", () => {
   it.for([
@@ -48,30 +44,36 @@ describe("contentChecks at /upload: the declared type, before anything is signed
       type: "image/svg+xml",
       expected: refused("image/svg+xml", "svg"),
     },
-    { name: "an SVG on a route that names its type", accept: "image/svg+xml", type: "image/svg+xml", expected: signed },
+    {
+      name: "an SVG on a route that names its type",
+      accept: "image/svg+xml",
+      type: "image/svg+xml",
+      expected: "single",
+    },
   ])("$name", async ({ accept, type, expected }) => {
-    expect(await ask(accept, [{ name: "file", type }])).toEqual(expected);
+    expect(await ask(accept, [{ name: "file", type }])).toEqual({ status: 200, files: [expected], stored: [] });
   });
 
-  it("refuses the whole request when one of its files is refused", async () => {
+  it("refuses a web page alone among the files of a request, and signs the others", async () => {
     const files = [
       { name: "a.png", type: "image/png" },
       { name: "a.html", type: "text/html" },
+      { name: "b.png", type: "image/png" },
     ];
-    expect(await ask("*/*", files)).toEqual(refused("text/html", "web-page"));
+    expect((await ask("*/*", files)).files).toEqual(["single", refused("text/html", "web-page"), "single"]);
   });
 
   it("deny wins over allow on a route that accepts it", async () => {
     const options = { allow: ["text/html"], deny: ["text/*"] };
-    expect(await ask("text/html", [{ name: "a.html", type: "text/html" }], options)).toEqual(
+    expect((await ask("text/html", [{ name: "a.html", type: "text/html" }], options)).files).toEqual([
       refused("text/html", "web-page"),
-    );
+    ]);
   });
 
   it("deny refuses a type by its declared type alone", async () => {
     const options = { deny: ["application/zip"] };
-    expect(await ask("*/*", [{ name: "a.zip", type: "application/zip" }], options)).toEqual(
+    expect((await ask("*/*", [{ name: "a.zip", type: "application/zip" }], options)).files).toEqual([
       refused("application/zip", "denied"),
-    );
+    ]);
   });
 });

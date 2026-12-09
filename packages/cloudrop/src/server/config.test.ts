@@ -160,6 +160,12 @@ describe("readConfig limits added in 1.1", () => {
       outside: [0, 33, 1.5],
       make: (v) => create({ verifyConcurrency: v }),
     },
+    {
+      option: "firstBytes",
+      inside: [1, 4096],
+      outside: [0, 4097, 1.5],
+      make: (v) => create({ plugins: [{ id: "sniffer", server: { firstBytes: v } }] }),
+    },
   ])("takes $option at $inside and refuses $outside", ({ option, inside, outside, make }) => {
     for (const value of inside) expect(make(value)).not.toThrow();
     expect(

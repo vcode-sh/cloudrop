@@ -40,6 +40,15 @@ export type MultipartToken = UploadTokenPayload & { uploadId: string; partSize: 
 
 export const isMultipart = (token: UploadTokenPayload): token is MultipartToken => token.uploadId !== undefined;
 
+/**
+ * The token with the upload id its file's row holds. Only a deferred token needs it: it was signed before the storage
+ * had the upload, so it carries none, and stays what it is until its row has one (M14-F5).
+ */
+export const withRowUpload = (
+  token: UploadTokenPayload,
+  row: { uploadId: string | null } | null,
+): UploadTokenPayload => (token.deferred && row?.uploadId ? { ...token, uploadId: row.uploadId } : token);
+
 // The longest token /upload issues: 2 KiB of JSON each for owner and metadata, 4 KiB for the file's own metadata, a
 // 1,024-byte key, a 255-character name (up to 6 JSON bytes per character) and the storage's upload ID come to about
 // 15 KiB of base64url. A longer one is refused before any HMAC; the body cap still bounds the request (M14-F5).
@@ -106,7 +115,7 @@ export async function signToken(payload: UploadTokenPayload, key: CryptoKey): Pr
   return `${body}.${await signature(key, body)}`;
 }
 
-const invalidToken = (): CloudropError =>
+export const invalidToken = (): CloudropError =>
   new CloudropError("INVALID_TOKEN", "The upload token is not valid. Start the upload again.");
 
 export const uploadExpired = (): CloudropError =>

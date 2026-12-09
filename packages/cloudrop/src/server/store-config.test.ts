@@ -79,3 +79,44 @@ describe("createCloudrop with a store: branded routes", () => {
     );
   });
 });
+
+// Contract: M14-F12. The options a route can ask for only with a store, and the one that needs a store method a
+// hand-written store may lack.
+describe("createCloudrop: the 1.1 route options that need a store", () => {
+  const withOption = (option: Record<string, unknown>, callbacks: Record<string, unknown> = {}) => ({
+    files: route({ accept: "*/*", maxSize: "1MB", authorize: allowAnyone, ...option }, callbacks),
+  });
+
+  it.for([
+    { option: "confirmationRetryWindowMs", routes: withOption({ confirmationRetryWindowMs: 60_000 }) },
+    { option: "deferMultipart", routes: withOption({ deferMultipart: true }) },
+    { option: "afterCompleteBatch", routes: withOption({}, { afterCompleteBatch: () => {} }) },
+  ])("refuses $option without a store, and takes it with one", ({ option, routes }) => {
+    expect(create({ routes })).toThrow(
+      expect.objectContaining({
+        code: "INVALID_CONFIG",
+        message: expect.stringContaining(`${option} needs a database`),
+      }),
+    );
+    expect(create({ routes, store: memoryStore() })).not.toThrow();
+  });
+
+  it("refuses confirmationRetryWindowMs on a store that cannot record the deadline", () => {
+    const { retryUntil: _retryUntil, ...written } = memoryStore();
+    expect(create({ store: written, routes: withOption({ confirmationRetryWindowMs: 60_000 }) })).toThrow(
+      expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringContaining("retryUntil") }),
+    );
+    // Every other 1.1 option works on a store written for 1.0: the server falls back to its per-file methods.
+    expect(create({ store: written, routes: withOption({ deferMultipart: true }) })).not.toThrow();
+  });
+
+  it("takes a retry window from one second to the token's life, and nothing outside", () => {
+    const store = memoryStore();
+    const make = (confirmationRetryWindowMs: number) =>
+      create({ store, routes: withOption({ confirmationRetryWindowMs, tokenTtlSeconds: 300 }) });
+    for (const inside of [1000, 300_000]) expect(make(inside)).not.toThrow();
+    for (const outside of [999, 300_001]) {
+      expect(make(outside)).toThrow(expect.objectContaining({ code: "INVALID_CONFIG" }));
+    }
+  });
+});

@@ -94,7 +94,7 @@ describe("runAfterVerify", () => {
       auth: {},
       storage: {} as never,
     };
-    expect([await runAfterVerify(plugins, verified), seen]).toEqual([refusal, []]);
+    expect([await runAfterVerify(plugins, verified), seen]).toEqual([{ refused: refusal }, []]);
   });
 });
 

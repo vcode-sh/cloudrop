@@ -9,6 +9,7 @@ import { continueErasure } from "./erase.ts";
 import { removeLeftovers, settledAt } from "./leftovers.ts";
 import type { CloudropStore, FileRecord } from "./store.ts";
 import { storeCall } from "./store-calls.ts";
+import { sweptExpired } from "./store-expire.ts";
 import {
   isPassCursor,
   PASSES,
@@ -43,7 +44,7 @@ interface Sweeper {
 async function removeAndMark({ config, store, run }: Sweeper, record: FileRecord): Promise<boolean> {
   const checked = await removeLeftovers(config, record);
   if (checked.error) throw checked.error;
-  if (checked.data.getTime() < settledAt(record, run.graceMs)) return false;
+  if (checked.data.getTime() < settledAt(config, record, run.graceMs)) return false;
   await store.cleaned(record.id, checked.data);
   return true;
 }
@@ -61,6 +62,7 @@ async function expire(sweeper: Sweeper, record: FileRecord): Promise<void> {
   }
   const ended = await store.end(record.id, "pending", "expired", new Date());
   if (!ended.changed) return;
+  await sweptExpired(sweeper.config, ended.record);
   await removeAndMark(sweeper, ended.record);
   report.expired += 1;
 }

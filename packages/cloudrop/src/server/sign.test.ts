@@ -144,3 +144,39 @@ describe("POST /sign: tokens", () => {
     });
   });
 });
+
+// Contract: M14-S9. A route's `tokenTtlSeconds` is its tokens' life and `urlTtlSeconds` its URLs'; the last URL ends
+// one URL's life before the token, or half the token's life when that is shorter.
+describe("POST /sign: a route's own lifetimes", () => {
+  const at = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);
+
+  it("signs URLs of urlTtlSeconds, cuts the last one to the signing time, then refuses the token", async () => {
+    const quick = route({
+      accept: "*/*",
+      maxSize: "1GB",
+      tokenTtlSeconds: 600,
+      urlTtlSeconds: 120,
+      authorize: allowAnyone,
+    });
+    const fixture = serverFixture({ quick });
+    const ticket = await fixture.single("quick", SMALL);
+    expect([ticket.expiresAt, ticket.put.expiresAt]).toEqual([at(600).toISOString(), at(120).toISOString()]);
+    // The signing time ends 120 seconds before the token: a URL asked for 80 seconds before that lives 80 seconds.
+    vi.setSystemTime(at(400));
+    expect((await sign(fixture, { token: ticket.token })).body.put?.expiresAt).toBe(at(480).toISOString());
+    vi.setSystemTime(at(480));
+    expect((await sign(fixture, { token: ticket.token })).body.error?.code).toBe("UPLOAD_EXPIRED");
+    // The token itself still completes until its own deadline, and not one second longer.
+    await fixture.storage.put(ticket.key, "hello", { type: "text/plain", metadata: { "cloudrop-id": ticket.id } });
+    vi.setSystemTime(at(600));
+    expect((await fixture.post("complete", { token: ticket.token })).status).toBe(410);
+    vi.setSystemTime(at(599));
+    expect((await fixture.post("complete", { token: ticket.token })).status).toBe(200);
+  });
+
+  it("ends the last URL at half the token's life when the token is shorter than two URLs", async () => {
+    const brief = route({ accept: "*/*", maxSize: "1GB", tokenTtlSeconds: 300, authorize: allowAnyone });
+    const ticket = await serverFixture({ brief }).single("brief", SMALL);
+    expect([ticket.expiresAt, ticket.put.expiresAt]).toEqual([at(300).toISOString(), at(150).toISOString()]);
+  });
+});

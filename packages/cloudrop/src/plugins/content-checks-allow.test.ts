@@ -12,13 +12,13 @@ const WINDOWS_PROGRAM_NAMES = [
   "application/x-msdos-program",
 ];
 
-/** The kinds of the tickets /upload gives a request with one file per type, or the refusal's message. */
+/** The kinds of the tickets /upload gives a request with one file per type. */
 async function tickets(types: readonly string[], allow: string[]): Promise<string[]> {
   const uploads = route({ accept: "*/*", maxSize: "1MB", maxFiles: 20, authorize: allowAnyone });
   const fixture = serverFixture({ uploads }, { plugins: [contentChecks({ allow })] });
   const files = types.map((type, index) => ({ name: `file-${index}`, type, size: 10 }));
   const body = await (await fixture.post("upload", { route: "uploads", files })).json();
-  return body.files?.map(({ kind }: { kind: string }) => kind) ?? [body.error.message];
+  return body.files.map(({ kind }: { kind: string }) => kind);
 }
 
 describe("contentChecks: allow at /upload covers a kind by any of its names (M11-R134)", () => {
@@ -28,8 +28,9 @@ describe("contentChecks: allow at /upload covers a kind by any of its names (M11
   });
 
   it("an allowed kind lets no other kind through", async () => {
-    expect(await tickets(["application/x-elf"], ["application/x-msdownload"])).toEqual([
-      "One of the files was sent as application/x-elf, which this upload does not accept. Pick another file.",
+    expect(await tickets(["application/x-elf", "application/x-msdownload"], ["application/x-msdownload"])).toEqual([
+      "rejected",
+      "single",
     ]);
   });
 });

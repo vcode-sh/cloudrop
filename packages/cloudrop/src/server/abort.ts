@@ -8,10 +8,10 @@ import { invalidInput, isPlainObject } from "../input.ts";
 import type { AbortResponse } from "../protocol/types.ts";
 import type { EndpointConfig, EndpointInput } from "./config.ts";
 import { storageFailure } from "./http.ts";
-import { runOnAbort } from "./plugin-hooks.ts";
+import { uploadsEnded } from "./plugin-hooks.ts";
 import { nowSeconds } from "./presign.ts";
 import type { FileRecordStatus } from "./store.ts";
-import { isMultipart, type UploadTokenPayload } from "./token.ts";
+import { isMultipart, type UploadTokenPayload, withRowUpload } from "./token.ts";
 import { readToken, tokenAbortContexts } from "./token-request.ts";
 
 /** Ended rows whose upload may have left something in the bucket: cleaning up again is harmless. */
@@ -38,7 +38,7 @@ async function abortAndDelete(
     const removed = await storage.delete(token.key);
     if (removed.error) return fail(storageFailure(removed.error, logger));
   }
-  await runOnAbort(config.plugins, tokenAbortContexts(token, "aborted"), logger);
+  await uploadsEnded(config, tokenAbortContexts(token, "aborted"));
   return ok({ id: token.id });
 }
 
@@ -66,5 +66,6 @@ export async function handleAbort({ body, config }: EndpointInput): Promise<Resu
   // A completed or completing file is kept, and so is anything the sweep has already settled (cleaned_at): a
   // completion it ended as failed keeps its object, which its onComplete may have recorded.
   const unfinished = changed || (record !== null && UNFINISHED.has(record.status) && record.cleanedAt === null);
-  return unfinished ? abortAndDelete(config, token, false) : ok({ id: token.id });
+  // A deferred token carries no upload id: the row has it once a /sign created the upload (M14-S12).
+  return unfinished ? abortAndDelete(config, withRowUpload(token, record), false) : ok({ id: token.id });
 }

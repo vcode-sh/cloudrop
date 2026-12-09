@@ -5,18 +5,17 @@
 import { fail, ok, type Result } from "../errors.ts";
 import { invalidInput } from "../input.ts";
 import type { ServerConfig } from "./config.ts";
-import { URL_LIFETIME_SECONDS } from "./presign.ts";
+import { URL_TTL } from "./route-config.ts";
 import type { CloudropStore, FileRecord } from "./store.ts";
 import { storeCall } from "./store-calls.ts";
 
 /** The sweep's default grace, and the one deleteFile and replacing routes use. */
 export const DEFAULT_GRACE_MS = 3_600_000;
-const URL_LIFETIME_MS = URL_LIFETIME_SECONDS * 1000;
 /**
- * A signed URL's life: no URL outlives its token's deadline, so with at least this grace no new PUT can start after a
- * row's deadline or end once the sweep may clean it up.
+ * A signed URL's life unless its route sets another: no URL outlives its token's deadline, so with at least this grace
+ * no new PUT can start after a row's deadline or end once the sweep may clean it up.
  */
-export const MIN_GRACE_MS: number = URL_LIFETIME_MS;
+export const MIN_GRACE_MS: number = URL_TTL.default * 1000;
 
 /** 30 days, far beyond any upload: the sweep subtracts the grace from the time, which must stay a date a database stores. */
 const MAX_GRACE_MS = 2_592_000_000;
@@ -56,13 +55,15 @@ export async function removeLeftovers(config: ServerConfig, record: FileRecord):
 /**
  * When a check of the bucket for this row's object becomes final, in milliseconds: `graceMs` after the last moment one
  * of its URLs could start a PUT. URLs are signed while the row is pending (its last claim, or its end, is when it left
- * pending), each works for 15 minutes, and none outlives the token, so that moment is the earlier of the token's
- * deadline and 15 minutes after the row left pending. A URL signed a moment after that, by an /upload or /sign that
+ * pending), each works for 15 minutes unless its route says otherwise, and none outlives the token, so that moment is
+ * the earlier of the token's deadline and one URL's life after the row left pending. A URL signed a moment after that, by an /upload or /sign that
  * read the row just before, starts its PUT within the grace all the same. The grace leaves a PUT under way time to land.
  */
-export function settledAt(record: FileRecord, graceMs: number): number {
+export function settledAt(config: ServerConfig, record: FileRecord, graceMs: number): number {
+  // The route's own URL life (`urlTtlSeconds`), and the longest a route can set for a route the server no longer has.
+  const urlMs = (config.routes.get(record.route)?.urlTtlSeconds ?? URL_TTL.max) * 1000;
   const leftPending = (record.claimedAt ?? record.endedAt ?? record.expiresAt).getTime();
-  return Math.min(record.expiresAt.getTime(), leftPending + URL_LIFETIME_MS) + graceMs;
+  return Math.min(record.expiresAt.getTime(), leftPending + urlMs) + graceMs;
 }
 
 /**
@@ -86,7 +87,7 @@ export async function removeDeleted(
     return false;
   }
   const checkedAt = checked.data;
-  if (checkedAt.getTime() < settledAt(record, DEFAULT_GRACE_MS)) return false;
+  if (checkedAt.getTime() < settledAt(config, record, DEFAULT_GRACE_MS)) return false;
   const marked = await storeCall(config.logger, `mark file ${record.id} cleaned`, () =>
     store.cleaned(record.id, checkedAt),
   );

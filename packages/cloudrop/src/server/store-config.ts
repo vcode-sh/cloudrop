@@ -28,8 +28,8 @@ export interface StoreOptions {
   /**
    * A database store, such as `sqlStore(...)` from `cloudrop/adapters/sql`. With one, `/upload` writes a row per file
    * before anything is signed, `onComplete` runs once per file, `/abort` never deletes a completed file, and `api`
-   * gains `file`, `files`, `allFiles`, `usage`, `revokeUploads`, `deleteFile`, `eraseOwner`, `reopenOwner`, `reconcile`
-   * and `sweep`.
+   * gains `file`, `files`, `allFiles`, `usage`, `revokeUploads`, `expireUpload`, `deleteFile`, `eraseOwner`,
+   * `reopenOwner`, `reconcile` and `sweep`.
    */
   store?: CloudropStore<unknown>;
   /**
@@ -196,7 +196,7 @@ export function readStoreConfig(options: StoreOptions, routes: readonly RouteCon
 export function readStorePaths(store: CloudropStore<unknown> | undefined): Result<StorePaths | undefined> {
   if (!store) return ok(undefined);
   const paths = (store as { [STORE_PATHS]?: Partial<StorePaths> })[STORE_PATHS];
-  if (paths?.version === 1) return ok(paths as StorePaths);
+  if (paths?.version === 2) return ok(paths as StorePaths);
   return fail(
     configError(
       paths === undefined

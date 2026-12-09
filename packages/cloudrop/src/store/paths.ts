@@ -7,4 +7,4 @@ import * as complete from "../server/store-complete.ts";
 import type { StorePaths } from "../server/store-paths.ts";
 import * as upload from "../server/store-upload.ts";
 
-export const storePaths: StorePaths = { version: 1, upload, complete, calls, api };
+export const storePaths: StorePaths = { version: 2, upload, complete, calls, api };

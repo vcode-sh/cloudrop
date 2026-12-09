@@ -10,7 +10,6 @@ import {
   type CloudropPlugin,
   type ContentRefusal,
   type RefusedKind,
-  type StorageDriver,
 } from "../index.ts";
 import { acceptsType, isAcceptEntry } from "../server/accept-entry.ts";
 import { LINUX, MAC, OLE, type Sniffed, sniff, WINDOWS } from "./sniff.ts";
@@ -179,38 +178,48 @@ function checkContent(declared: string, sniffed: Sniffed | null, accept: readonl
   });
 }
 
-/** The first bytes of the stored file. An empty file has none: R2 answers any range of it with 416. */
-async function firstBytes(storage: StorageDriver, { key, size }: AfterVerifyContext["file"]): Promise<Uint8Array> {
-  if (size === 0) return new Uint8Array(0);
-  const read = await storage.getRange(key, 0, Math.min(size, SNIFF_BYTES) - 1);
+/**
+ * The first bytes of the stored file: those the server read while it verified the file, when it did, otherwise read
+ * here. An empty file has none: R2 answers any range of it with 416.
+ */
+async function firstBytes({ storage, file, firstBytes: read }: AfterVerifyContext): Promise<Uint8Array> {
+  if (read) return read.subarray(0, SNIFF_BYTES);
+  if (file.size === 0) return new Uint8Array(0);
+  const range = await storage.getRange(file.key, 0, Math.min(file.size, SNIFF_BYTES) - 1);
   // A throw keeps the verified object and asks the client to retry; the handler logs the cause.
-  if (read.error) throw read.error;
-  return read.data.subarray(0, SNIFF_BYTES);
+  if (range.error) throw range.error;
+  return range.data.subarray(0, SNIFF_BYTES);
 }
 
 /**
- * Refuses, at /upload, a file sent as a web page, program, script, or XML or SVG type the route does not name; and at
- * /complete, a file whose first bytes show such a type, a type other than the one it was sent as, or, for a file the
- * browser could not type, a type the route does not accept. A file whose bytes show no known type passes as sent.
+ * Refuses, at /upload, each file sent as a web page, program, script, or XML or SVG type the route does not name, while
+ * the request's other files go on; and at /complete, a file whose first bytes show such a type, a type other than the
+ * one it was sent as, or, for a file the browser could not type, a type the route does not accept. A file whose bytes
+ * show no known type passes as sent. The route's `onComplete` gets the type the bytes show as
+ * `verifiedAttributes.detectedType`, when they show one.
  */
 export function contentChecks(options?: ContentCheckOptions): CloudropPlugin {
   const lists = { allow: readList(options?.allow), deny: readList(options?.deny) };
   return {
     id: "content-checks",
     server: {
-      // A refusal here refuses the whole request, before anything is signed, so no such file reaches the bucket.
+      firstBytes: SNIFF_BYTES,
+      // Each refused file is refused alone, before anything is signed, so no such file reaches the bucket (M14-S3).
       beforeUpload({ files, accept }) {
-        const refused = files.find(({ type }) => isRefused(type, type, accept, lists));
-        if (!refused) return undefined;
-        const { type } = refused;
-        return notAccepted(`One of the files was sent as ${type}`, {
-          declared: type,
-          reason: "refused",
-          kind: kindOf(type),
-        });
+        const refused = files.filter(({ type }) => isRefused(type, type, accept, lists));
+        return new Map(
+          refused.map(({ id, type }) => [
+            id,
+            notAccepted(`This file was sent as ${type}`, { declared: type, reason: "refused", kind: kindOf(type) }),
+          ]),
+        );
       },
-      async afterVerify({ file, accept, storage }) {
-        return checkContent(file.type, sniff(await firstBytes(storage, file), file.size), accept, lists);
+      async afterVerify(context) {
+        const { file, accept } = context;
+        const sniffed = sniff(await firstBytes(context), file.size);
+        const refused = checkContent(file.type, sniffed, accept, lists);
+        if (refused) return refused;
+        return sniffed ? { attributes: { detectedType: sniffed.type } } : undefined;
       },
     },
   };

@@ -7,6 +7,7 @@ import type { Endpoint } from "../protocol/types.ts";
 import { handleAbort } from "./abort.ts";
 import { type BucketCheck, type BucketReport, checkBucket, checkBucketCors } from "./bucket-check.ts";
 import { handleComplete } from "./complete.ts";
+import { handleCompleteBatch } from "./complete-batch.ts";
 import type { EndpointInput, ServerConfig } from "./config.ts";
 import { contain } from "./events.ts";
 import {
@@ -32,8 +33,9 @@ const ENDPOINTS = {
   upload: handleUpload,
   sign: handleSign,
   complete: handleComplete,
+  "complete-batch": handleCompleteBatch,
   abort: handleAbort,
-} satisfies Record<Exclude<Endpoint, "complete-batch">, EndpointHandler>;
+} satisfies Record<Endpoint, EndpointHandler>;
 
 function endpointOf(request: Request, basePath: string): keyof typeof ENDPOINTS | null {
   const { pathname } = new URL(request.url);

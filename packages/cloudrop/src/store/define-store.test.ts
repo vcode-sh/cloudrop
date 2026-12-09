@@ -29,7 +29,8 @@ describe("defineStore", () => {
   });
 
   it("refuses store code from another copy of cloudrop, whose version differs", async () => {
-    const store = { ...memoryStore(), [STORE_PATHS]: { version: 2 } };
+    // Version 1 is a 1.0.x adapter beside this server: its completion code has no batches or deferred uploads.
+    const store = { ...memoryStore(), [STORE_PATHS]: { version: 1 } };
     const { cloudrop } = serverFixture({ owned }, { store });
     expect(await cloudrop.api.file("f1")).toEqual({
       data: null,

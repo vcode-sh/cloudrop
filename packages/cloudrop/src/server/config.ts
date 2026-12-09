@@ -38,7 +38,8 @@ export interface CloudropOptions<TRoutes extends Record<string, Route>> extends 
   routes: TRoutes;
   /**
    * HMAC secrets for upload tokens, each at least 32 characters. The first signs; every one verifies, so put a new
-   * secret first and keep the old one until its tokens expire (24 hours). Use a different secret for every deployment:
+   * secret first and keep the old one until its tokens expire (24 hours, or the longest `tokenTtlSeconds` of your
+   * routes). Use a different secret for every deployment:
    * a token verifies wherever its secret is configured. Default: env CLOUDROP_SECRET.
    */
   secret?: string | readonly string[];

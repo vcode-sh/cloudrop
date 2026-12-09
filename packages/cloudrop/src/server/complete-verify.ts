@@ -4,11 +4,11 @@
 
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
 import { countParts, sizeOfPart } from "../plan.ts";
+import type { ObjectInfo } from "../storage/driver.ts";
 import type { ServerConfig } from "./config.ts";
 import { storageFailure } from "./http.ts";
-import { runOnAbort } from "./plugin-hooks.ts";
+import type { VerifiedAttributes } from "./route-context.ts";
 import { isMultipart, type MultipartToken, type UploadTokenPayload } from "./token.ts";
-import { tokenAbortContexts } from "./token-request.ts";
 
 const DISCARDED = "The uploaded file does not match what was declared, so it was discarded. Upload it again.";
 
@@ -16,7 +16,11 @@ const DISCARDED = "The uploaded file does not match what was declared, so it was
 export type Cleanup = "delete" | "abort" | "keep";
 
 export type Verdict =
-  | { kind: "verified" }
+  /**
+   * `firstBytes`: the file's first bytes, when verifying read them for the plugins. `attributes`: what the plugins'
+   * afterVerify reported, once it has run.
+   */
+  | { kind: "verified"; firstBytes?: Uint8Array; attributes?: VerifiedAttributes }
   /** Nothing to clean up: the client retries, uploads again, or is told why. */
   | { kind: "failed"; error: CloudropError }
   /** The upload is over: clean up after it, then tell the plugins. */
@@ -32,16 +36,31 @@ const partChanged = (): CloudropError =>
     { retryable: true },
   );
 
+const notUploaded = (): CloudropError =>
+  new CloudropError("NOT_UPLOADED", "The file has not been uploaded yet. Upload it, then complete the upload.");
+
+/**
+ * The object's info, with the first bytes the plugins read when one request can answer both (M14-S4): some plugin
+ * declares `firstBytes` and the storage has `peek`, a ranged GET where a HEAD and the plugin's own read would be two.
+ * A file declared empty has no range to read, so it is verified with HEAD, as without a plugin.
+ */
+async function readObject(
+  config: ServerConfig,
+  token: UploadTokenPayload,
+): Promise<Result<{ info: ObjectInfo; bytes?: Uint8Array } | null>> {
+  const { storage, plugins } = config;
+  const wanted = Math.min(token.size, Math.max(0, ...plugins.map((plugin) => plugin.server?.firstBytes ?? 0)));
+  if (wanted > 0 && storage.peek) return storage.peek(token.key, wanted - 1);
+  const head = await storage.head(token.key);
+  return head.error ? head : ok(head.data && { info: head.data });
+}
+
 /** Single PUT: the object must exist with this upload's id, size and type (spec §7.6). */
 async function verifyObject(config: ServerConfig, token: UploadTokenPayload): Promise<Verdict> {
-  const head = await config.storage.head(token.key);
-  if (head.error) return failed(storageFailure(head.error, config.logger));
-  const object = head.data;
-  if (object === null) {
-    return failed(
-      new CloudropError("NOT_UPLOADED", "The file has not been uploaded yet. Upload it, then complete the upload."),
-    );
-  }
+  const read = await readObject(config, token);
+  if (read.error) return failed(storageFailure(read.error, config.logger));
+  if (read.data === null) return failed(notUploaded());
+  const { info: object, bytes } = read.data;
   // Another writer's object: never delete it.
   if (object.metadata["cloudrop-id"] !== token.id) {
     const error = new CloudropError(
@@ -53,7 +72,7 @@ async function verifyObject(config: ServerConfig, token: UploadTokenPayload): Pr
   if (object.size !== token.size || object.type !== token.type) {
     return { kind: "refused", error: new CloudropError("VERIFICATION_FAILED", DISCARDED), cleanup: "delete" };
   }
-  return VERIFIED;
+  return bytes ? { kind: "verified", firstBytes: bytes } : VERIFIED;
 }
 
 /** A multipart upload that no longer exists counts as complete only when HEAD shows its own object (spec §5.4). */
@@ -131,42 +150,8 @@ async function completeParts(config: ServerConfig, token: MultipartToken): Promi
   return failed(storageFailure(completed.error, logger));
 }
 
-export function verifyUpload(config: ServerConfig, token: UploadTokenPayload): Promise<Verdict> {
-  return isMultipart(token) ? completeParts(config, token) : verifyObject(config, token);
-}
-
-/**
- * Ends a refused upload: cleans up after it, then plugins release what they reserved for it. When the delete fails,
- * the object is kept with its reservation and the client retries: the retry checks the object again and discards it
- * then. With `rowEnded` (a store's row already says `rejected`) no retry can reach the object, so the failure is
- * logged, the refusal stands, and the sweep's cleanup pass deletes the object later.
- */
-export async function cleanUpRefused(
-  config: ServerConfig,
-  token: UploadTokenPayload,
-  { error, cleanup }: { error: CloudropError; cleanup: Cleanup },
-  { rowEnded = false }: { rowEnded?: boolean } = {},
-): Promise<Result<never>> {
-  const { storage, logger } = config;
-  if (cleanup === "delete") {
-    const removed = await storage.delete(token.key);
-    if (removed.error && !rowEnded) return fail(storageFailure(removed.error, logger));
-    if (removed.error) {
-      logger.error(
-        `cloudrop: could not delete the refused file ${token.id} on route "${token.route}". The sweep's cleanup pass will delete it.`,
-        removed.error,
-      );
-    }
-  }
-  if (cleanup === "abort" && isMultipart(token)) {
-    const aborted = await storage.abortMultipart(token.key, token.uploadId);
-    if (aborted.error) {
-      logger.error(
-        `cloudrop: could not abort the collided upload of file ${token.id} on route "${token.route}".`,
-        aborted.error,
-      );
-    }
-  }
-  await runOnAbort(config.plugins, tokenAbortContexts(token, "rejected"), logger);
-  return fail(error);
+export async function verifyUpload(config: ServerConfig, token: UploadTokenPayload): Promise<Verdict> {
+  if (isMultipart(token)) return completeParts(config, token);
+  // A deferred upload no /sign has created yet has nothing in the storage: no request is needed to know (M14-S12).
+  return token.deferred ? failed(notUploaded()) : verifyObject(config, token);
 }

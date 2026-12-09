@@ -24,7 +24,7 @@ const CALLBACKS = [
 
 /** Seconds: 5 minutes to 7 days, the longest a storage signs a URL for; 24 hours by default, as in 1.0. */
 const TOKEN_TTL = { min: 300, max: 604_800, default: 86_400 };
-const URL_TTL = { min: 60, max: 3600, default: 900 };
+export const URL_TTL = { min: 60, max: 3600, default: 900 };
 /** Bytes of JSON per file: the upload token carries it, so the cap bounds the token (M14-F5). */
 const FILE_METADATA_BYTES = { min: 1, max: 4096, default: 2048 };
 

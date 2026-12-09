@@ -2,6 +2,7 @@
 // so every call is wrapped here into a Result whose error is retryable and whose cause goes only to the logger.
 
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
+import { noted } from "./events.ts";
 import type { Logger } from "./plugins.ts";
 import type { ClaimOutcome, CloudropStore, Completion, FileRecord, Transition } from "./store.ts";
 import type { UploadTokenPayload } from "./token.ts";
@@ -21,7 +22,7 @@ export async function storeCall<T>(logger: Logger, what: string, call: () => Pro
     return ok(await call());
   } catch (error) {
     logger.error(`cloudrop: the store failed to ${what}.`, error);
-    return fail(storeUnavailable());
+    return fail(noted(storeUnavailable(), { stage: "store", cause: error }));
   }
 }
 
@@ -31,6 +32,8 @@ export interface FileCalls {
   release(claim: string): Promise<Result<boolean>>;
   complete(claim: string, result: string | null, replace: boolean): Promise<Result<Completion>>;
   end(from: "pending" | "completing", to: "aborted" | "rejected"): Promise<Result<Transition>>;
+  /** Starts the file's retry window, `windowMs` from now, unless an earlier failure started it. */
+  retryUntil(windowMs: number): Promise<Result<boolean>>;
 }
 
 /** The store calls of one token's file, each logged with the file and its route. */
@@ -45,5 +48,11 @@ export function fileCalls(store: CloudropStore<unknown>, logger: Logger, token: 
     complete: (claim: string, result: string | null, replace: boolean) =>
       call("complete", () => store.complete(id, claim, result, new Date(), { replace })),
     end: (from, to) => call("end", () => store.end(id, from, to, new Date())),
+    retryUntil: (windowMs) =>
+      call("set the retry deadline of", async () => {
+        const now = Date.now();
+        // createCloudrop refused the option on a store without the method, so only a store swapped since lacks it.
+        return (await store.retryUntil?.(id, new Date(now + windowMs), new Date(now))) ?? false;
+      }),
   };
 }

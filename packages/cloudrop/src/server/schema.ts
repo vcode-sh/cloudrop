@@ -2,6 +2,7 @@
 // and arktype values all satisfy this interface.
 
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
+import { formatBytes } from "../storage/validate.ts";
 
 export interface StandardSchema<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -57,29 +58,45 @@ function describeIssue(issue: StandardIssue): string {
   return Array.from(text.replace(UNSAFE_IN_LOGS, " ")).slice(0, 200).join("");
 }
 
+/** Which metadata is validated: how its messages name it, and the most bytes its JSON may take. */
+export interface MetadataKind {
+  /** "The metadata", or "This file's metadata" for a file's own. */
+  subject: string;
+  /** The refusal of metadata sent where the route takes none. */
+  none: string;
+  maxBytes: number;
+}
+
+const ROUTE_METADATA: MetadataKind = {
+  subject: "The metadata",
+  none: "This upload takes no metadata. Remove it.",
+  maxBytes: MAX_METADATA_JSON_BYTES,
+};
+
 /**
  * The schema's output for `value` (what the route's callbacks see) and its JSON (what the token carries), checked to
  * fit in a token. The JSON is measured once and returned, because a `toJSON` may answer differently the next time it
  * runs. A route without a schema takes no metadata. A schema that throws, or whose output has no JSON form, is a server
- * bug: the error escapes to the handler, which answers SERVER_ERROR.
+ * bug: the error escapes to the handler, which answers SERVER_ERROR. `kind` is the request's metadata unless a file's
+ * own is validated.
  */
 export async function validateMetadata(
   schema: StandardSchema | undefined,
   value: unknown,
+  kind: MetadataKind = ROUTE_METADATA,
 ): Promise<Result<{ value: unknown; json: string | undefined }>> {
+  const { subject, maxBytes } = kind;
   if (schema === undefined) {
-    return value === undefined
-      ? ok({ value: undefined, json: undefined })
-      : fail(invalidMetadata("This upload takes no metadata. Remove it."));
+    return value === undefined ? ok({ value: undefined, json: undefined }) : fail(invalidMetadata(kind.none));
   }
   if (nestsDeeperThan(value, MAX_METADATA_DEPTH)) {
-    return fail(invalidMetadata("The metadata is nested more than 32 levels deep. Send a flatter value."));
+    return fail(invalidMetadata(`${subject} is nested more than 32 levels deep. Send a flatter value.`));
   }
   const result = await schema["~standard"].validate(value);
   if (result.issues) {
     const first = result.issues[0];
     const detail = first ? `: ${describeIssue(first)}` : "";
-    return fail(invalidMetadata(`The metadata is not valid${detail}. Correct it and try again.`));
+    return fail(invalidMetadata(`${subject} is not valid${detail}. Correct it and try again.`));
   }
   const json = JSON.stringify(result.value);
   // A function or symbol would vanish from the token while the server treats the metadata as validated.
@@ -88,10 +105,26 @@ export async function validateMetadata(
       "The metadata schema returned a value with no JSON form, such as a function. Return plain data from the schema.",
     );
   }
-  if (json !== undefined && new TextEncoder().encode(json).length > MAX_METADATA_JSON_BYTES) {
+  if (json !== undefined && new TextEncoder().encode(json).length > maxBytes) {
     return fail(
-      invalidMetadata("The metadata is larger than 2 KiB. Send less, and keep large values in your database."),
+      invalidMetadata(
+        `${subject} is larger than ${formatBytes(maxBytes)}. Send less, and keep large values in your database.`,
+      ),
     );
   }
   return ok({ value: result.value, json });
 }
+
+/**
+ * A file's own metadata against the route's `fileMetadata` schema, under the route's byte cap. A failure refuses that
+ * file alone (M14-S1).
+ */
+export const validateFileMetadata = (
+  route: { definition: { fileMetadata?: StandardSchema }; fileMetadataBytes: number },
+  value: unknown,
+): Promise<Result<{ value: unknown; json: string | undefined }>> =>
+  validateMetadata(route.definition.fileMetadata, value, {
+    subject: "This file's metadata",
+    none: "This upload takes no metadata for a single file. Remove it from the file.",
+    maxBytes: route.fileMetadataBytes,
+  });

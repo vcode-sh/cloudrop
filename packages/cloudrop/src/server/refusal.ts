@@ -71,9 +71,10 @@ export function rateLimited(seconds: number, message?: string): CloudropError {
 }
 
 /**
- * The codes each endpoint's hooks may refuse with. At /upload, `authorize` and `beforeUpload` (spec 1.0 §2a, M12-E1).
- * At /complete, a plugin's `afterVerify` and a replacing completion's `onDelete`: what those hooks can say about a
- * stored file or its owner, such as contentChecks()'s FILE_TYPE_NOT_ALLOWED (M12-R31).
+ * The codes each endpoint's hooks may refuse with. At /upload, `authorize`, a plugin's `beforeUpload` and the route's
+ * `admit` (spec 1.0 §2a, M12-E1, M14-S2). At /complete and /complete-batch, a plugin's `afterVerify`, the route's
+ * `onComplete` and `onCompleteBatch`, and a replacing completion's `onDelete`: what those hooks can say about a stored
+ * file or its owner, such as contentChecks()'s FILE_TYPE_NOT_ALLOWED (M12-R31, M14-S5).
  */
 const REFUSALS = {
   "/upload": [
@@ -121,10 +122,10 @@ function rebuilt(endpoint: keyof typeof REFUSALS, error: CloudropError, source: 
   return waitAtLeast(new CloudropError(code, message, { retryable, content, details }), retryAfterOf(error));
 }
 
-/** The answer to an /upload that `source` (authorize, or a plugin's beforeUpload) refused with `error`. */
+/** The answer to an /upload, or to one of its files, that `source` (authorize, a plugin, admit) refused with `error`. */
 export const uploadRefusal = (error: CloudropError, source: string, logger: Logger): CloudropError =>
   rebuilt("/upload", error, source, logger);
 
-/** The answer to a /complete that `source` (a plugin's afterVerify, or onDelete) refused with `error`. */
+/** The answer to a completion that `source` (a plugin's afterVerify, onComplete, onDelete) refused with `error`. */
 export const completeRefusal = (error: CloudropError, source: string, logger: Logger): CloudropError =>
   rebuilt("/complete", error, source, logger);

@@ -14,6 +14,8 @@ import { parseSize, type Size } from "./size.ts";
 export const ROUTE_NAME: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
 // No "." or ".." segment: the URL parser resolves them away, so the handler would never match a request.
 const BASE_PATH = /^(\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+$/;
+/** The most of a file's first bytes a plugin may ask for: what one small ranged read answers (M14-S4). */
+const MAX_FIRST_BYTES = 4096;
 const PLUGIN_HOOKS = ["beforeUpload", "afterVerify", "onAbort", "extendRoute"] as const;
 /** The most objects one `/complete-batch` verifies at once, whatever `verifyConcurrency` asks for. */
 const MAX_VERIFY_CONCURRENCY = 32;
@@ -79,6 +81,15 @@ export function readPlugins(given: readonly CloudropPlugin[] | undefined): reado
     ) {
       throw configError(
         `Plugin "${id}": server takes only functions for beforeUpload, afterVerify, onAbort and extendRoute.`,
+      );
+    }
+    const { firstBytes } = hooks;
+    if (
+      firstBytes !== undefined &&
+      !(Number.isInteger(firstBytes) && (firstBytes as number) >= 1 && (firstBytes as number) <= MAX_FIRST_BYTES)
+    ) {
+      throw configError(
+        `Plugin "${id}": server.firstBytes must be a whole number from 1 to ${MAX_FIRST_BYTES}, the most of a file the server reads for afterVerify.`,
       );
     }
   }

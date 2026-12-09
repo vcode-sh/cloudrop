@@ -26,7 +26,7 @@ export const cloudrop = createCloudrop({
 
 ### What it refuses
 
-At `/upload`, before anything is signed, a request with a file **sent as** one of these types:
+At `/upload`, before anything is signed, a file **sent as** one of these types:
 
 1. **A web page, a program or a script.** `text/html`, `application/xhtml+xml`, the program types (such as
    `application/x-msdownload`), every JavaScript type WHATWG lists (`text/javascript`, `text/x-javascript`,
@@ -39,7 +39,8 @@ At `/upload`, before anything is signed, a request with a file **sent as** one o
    when the route's `accept` lists that exact type, such as `accept: ["image/png", "image/svg+xml"]`; `image/*` and
    `*/*` are not enough. `allow` lets a type through.
 
-A refusal at `/upload` refuses the whole request, as any `beforeUpload` refusal does.
+A refusal at `/upload` refuses that file alone: its ticket is the refusal, and the request's other files go on. (Before
+1.1 it refused the whole request.)
 
 At `/complete`, a file whose **first bytes show**:
 
@@ -70,8 +71,9 @@ JavaScript has none either: a script is refused by its declared type, or by a `#
 
 ### What happens to a refused file
 
-A refusal at `/upload` signs and stores nothing; only the plugins listed before `contentChecks()` hear `onAbort`, for
-what their own `beforeUpload` reserved. A refusal at `/complete` is an `afterVerify` refusal, handled like any other
+A refusal at `/upload` signs and stores nothing of that file; only the plugins listed before `contentChecks()` hear
+`onAbort` for it, for what their own `beforeUpload` reserved, and the plugins after it and the route's `admit` never
+see it. A refusal at `/complete` is an `afterVerify` refusal, handled like any other
 (see [Plugin hooks](server.md#plugin-hooks)):
 
 - The client gets `FILE_TYPE_NOT_ALLOWED` (400, not retryable) with a message for the person, such as "This file is a
@@ -82,8 +84,12 @@ what their own `beforeUpload` reserved. A refusal at `/complete` is an `afterVer
 - With a [database store](store.md), the file's row ends `rejected` before the object is deleted, and the owner's
   reserved bytes are released. A retried `/complete` answers `UPLOAD_EXPIRED`; nothing is ever `completed`.
 
-When the bucket cannot be read, the object is kept and the client gets a retryable `SERVER_ERROR`; it completes again
-on its own.
+When the bucket cannot be read, the object is kept and the client gets a retryable error, `STORAGE_ERROR` when the read
+that verifies the file failed and `SERVER_ERROR` when the plugin's own read did; it completes again on its own.
+
+A file that passes hands the route what its bytes showed: `onComplete` and `onCompleteBatch` receive
+`verifiedAttributes.detectedType`, such as `"image/png"`, when the first bytes show a type cloudrop
+[recognises](#what-it-recognises), and no `verifiedAttributes` when they show none.
 
 ### What a refusal carries
 
@@ -127,8 +133,8 @@ none, so keep `error.message` as the fallback.
 error.content; // { declared: "application/pdf", detected: "application/vnd.microsoft.portable-executable", reason: "refused", kind: "program" }
 ```
 
-A refusal at `/upload` refuses the whole request, so there `declared` is the type of the first refused file in it, not
-of each file that failed with it; the error then has no `error.file`. `content` holds these values and nothing else:
+A refusal at `/upload` is the refused file's own, so `declared` is that file's type. `content` holds these values and
+nothing else:
 never a file name, a key or a byte of the file. An older client ignores it, and the route's own `accept` refusal
 (a type not in `accept`, without the plugin) carries none, so keep `error.message` as the fallback. Building your own
 copy from it in React: [Errors to show](react.md#errors-to-show).
@@ -290,8 +296,11 @@ may reach either parser, so the check reads both ways and the root either readin
 - **Text that opens with a processing instruction and shows no doctype has no type.** PHP source opens with `<?php`
   and need never close it, so a `<?…` that is still open after 4 KiB, or that is all the file holds, decides nothing:
   the file passes as the type it was sent as. A root hidden behind such an instruction is not seen either.
-- **It costs one ranged `GET` per completed file** (a Class B operation on R2), outside any database transaction. An
-  empty file is not read: R2 answers any range of an empty object with `416` (measured 2026-11-21).
+- **It adds no storage request to a single `PUT`'s completion.** The server verifies the file with one ranged `GET`
+  (a Class B operation on R2) that also answers its first 4 KiB, where it sent a `HEAD` and the plugin a `GET` before
+  1.1. A multipart upload, and a hand-written storage driver without `peek`, cost one ranged `GET` more. Every read is
+  outside any database transaction, and in a `/complete-batch` several files are read at a time. An empty file is not
+  read: R2 answers any range of an empty object with `416` (measured 2026-11-21).
 
 ## Scanning uploads
 

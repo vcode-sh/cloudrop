@@ -10,8 +10,11 @@ export const STORE_PATHS: unique symbol = Symbol.for("cloudrop.store");
  * `store-api` (erasure, the sweep, listings, deletion, leftovers) need no member: they are imported behind it.
  */
 export interface StorePaths {
-  /** The shape of this interface. Code from a copy of cloudrop with another shape is refused. */
-  readonly version: 1;
+  /**
+   * The shape of this interface and of the modules behind it. Code from a copy of cloudrop with another shape is
+   * refused: 1.1 made it 2, when completions gained batches and deferred uploads.
+   */
+  readonly version: 2;
   readonly upload: typeof import("./store-upload.ts");
   readonly complete: typeof import("./store-complete.ts");
   readonly calls: typeof import("./store-calls.ts");

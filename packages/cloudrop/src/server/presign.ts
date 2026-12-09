@@ -6,30 +6,27 @@ import { sizeOfPart } from "../plan.ts";
 import type { SignedPart, SignedRequest } from "../protocol/types.ts";
 import type { PresignedRequest, StorageDriver } from "../storage/driver.ts";
 import { allOk } from "../storage/s3/responses.ts";
+import type { RouteConfig } from "./config.ts";
 import { contentDisposition } from "./key.ts";
 import { type MultipartToken, type UploadTokenPayload, uploadExpired } from "./token.ts";
 
-/** How long a client may resume an upload (spec §5.2). */
-export const TOKEN_LIFETIME_SECONDS = 86_400;
-/** How long one signed URL lives (spec §5.2); `/sign` renews it. */
-export const URL_LIFETIME_SECONDS = 900;
-/**
- * Every URL ends this long before its token (M9-H3). R2 checks a URL's expiry when the request starts, so a PUT may
- * finish long after its URL expired: this leaves a PUT started under the last URL time to land and be completed while
- * the token still verifies. A 64 MiB single PUT at the 100 KiB/s the client's timeout allows takes 11 minutes.
- */
-const LAST_URL_MARGIN_SECONDS = 900;
+/** The two lifetimes of a route (M14-F12): 24 hours and 15 minutes unless the route says otherwise, as in 1.0. */
+type Lifetimes = Pick<RouteConfig, "tokenTtlSeconds" | "urlTtlSeconds">;
 
 export const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 
 /**
- * How long a URL signed now may live, or null once the token's signing time (its deadline less the margin) has
- * passed. The caller checked the deadline before an await, so it may have passed since. Counting from the next whole
- * second keeps the URL within the signing time even when the driver reads the clock a moment later.
+ * How long a URL signed now may live, or null once the token's signing time has passed: its deadline less a margin of
+ * one URL's life, or of half the token's life when that is shorter (M9-H3, M14-S9). R2 checks a URL's expiry when the
+ * request starts, so a PUT may finish long after its URL expired: the margin leaves a PUT started under the last URL
+ * time to land and be completed while the token still verifies. A 64 MiB single PUT at the 100 KiB/s the client's
+ * timeout allows takes 11 minutes. The caller checked the deadline before an await, so it may have passed since.
+ * Counting from the next whole second keeps the URL within the signing time even when the driver reads the clock a
+ * moment later.
  */
-function urlLifetime(token: UploadTokenPayload): number | null {
-  const signUntil = token.exp - LAST_URL_MARGIN_SECONDS;
-  const seconds = Math.min(URL_LIFETIME_SECONDS, signUntil - Math.ceil(Date.now() / 1000));
+function urlLifetime(token: UploadTokenPayload, route: Lifetimes): number | null {
+  const margin = Math.min(route.urlTtlSeconds, Math.floor(route.tokenTtlSeconds / 2));
+  const seconds = Math.min(route.urlTtlSeconds, token.exp - margin - Math.ceil(Date.now() / 1000));
   return seconds > 0 ? seconds : null;
 }
 
@@ -51,8 +48,12 @@ export function objectOptions(token: UploadTokenPayload): {
 }
 
 /** UPLOAD_EXPIRED once the token's signing time (its deadline less the margin) is over; any other error is the storage's. */
-export async function presignSingle(storage: StorageDriver, token: UploadTokenPayload): Promise<Result<SignedRequest>> {
-  const expiresIn = urlLifetime(token);
+export async function presignSingle(
+  storage: StorageDriver,
+  token: UploadTokenPayload,
+  route: Lifetimes,
+): Promise<Result<SignedRequest>> {
+  const expiresIn = urlLifetime(token, route);
   if (expiresIn === null) return fail(uploadExpired());
   const signed = await storage.presignPut(token.key, {
     ...objectOptions(token),
@@ -73,8 +74,9 @@ export async function presignParts(
   storage: StorageDriver,
   token: MultipartToken,
   partNumbers: readonly number[],
+  route: Lifetimes,
 ): Promise<Result<SignedPart[]>> {
-  const expiresIn = urlLifetime(token);
+  const expiresIn = urlLifetime(token, route);
   if (expiresIn === null) return fail(uploadExpired());
   const signed = await Promise.all(
     partNumbers.map(async (partNumber): Promise<Result<SignedPart>> => {

@@ -194,6 +194,7 @@ function withoutStore(whenReady: <T>(call: () => Promise<Result<T>>) => Promise<
     allFiles: refuse("allFiles"),
     usage: refuse("usage"),
     revokeUploads: refuse("revokeUploads"),
+    expireUpload: refuse("expireUpload"),
     deleteFile: refuse("deleteFile"),
     eraseOwner: refuse("eraseOwner"),
     reopenOwner: refuse("reopenOwner"),

@@ -60,7 +60,7 @@ Sizes such as `maxSize` and `multipartThreshold` take a number of bytes or a str
 ### Rotate the secret
 
 Pass a list. The first secret signs new tokens; every secret in the list verifies. Put the new secret first and keep the
-old one until its tokens expire, 24 hours later:
+old one until its tokens expire: 24 hours later, or the longest [`tokenTtlSeconds`](#lifetimes) of your routes:
 
 ```ts
 secret: [process.env.NEW_SECRET as string, process.env.OLD_SECRET as string],
@@ -165,16 +165,22 @@ const photo = route(
 | --- | --- |
 | `accept` | MIME types in lower case, such as `"image/png"`, `"image/*"` or `"*/*"`. One string or a list. The file name's extension must agree with its type: `photo.png` sent as `image/jpeg` is refused. |
 | `maxSize` | The largest file, in bytes or a size such as `"5MB"`. At most what the storage allows for one object. |
-| `maxFiles` | Files per `/upload` call, 1 to 100. Default 10. |
+| `maxFiles` | Files per `/upload` call, and tokens per `/complete-batch` call, 1 to 100. Default 10. |
 | `metadata` | Any [Standard Schema](https://standardschema.dev) (zod, valibot, arktype). The client sends metadata with the upload; the server validates it. Its output, as JSON, must fit in 2 KiB. A route without a schema refuses metadata. |
+| `fileMetadata`, `maxFileMetadataBytes` | A schema for metadata each file carries of its own, and the most bytes its output may take as JSON (default 2048, at most 4096). See [Metadata of each file](#metadata-of-each-file). |
+| `tokenTtlSeconds`, `urlTtlSeconds`, `confirmationRetryWindowMs` | How long an upload may be completed, how long one signed URL lives, and how long a file whose completion failed may be tried again. See [Lifetimes](#lifetimes). |
+| `deferMultipart` | With a store: a multipart upload is created when the client first asks for its part URLs, not at `/upload`. See [Many large files](#many-large-files-defermultipart). |
 | `authorize` | Required. Decides who may upload (see [Authorize uploads](#authorize-uploads)). |
 | `prefix` | The folder for generated keys. A key is `<prefix>/<ulid><ext>`, such as `users/42/avatars/01JD5Z3K7Q2X8M4N6P9R0S1T2V.png`. Default: the route's name, so a route `avatar` writes `avatar/01JD5Z3K7Q2X8M4N6P9R0S1T2V.png`. Return `""` to write at the bucket root. A route's name must not be the first folder of another route's `prefix`: with a route `users` and an avatar route whose prefix is `users/42/avatars`, `deletePrefix("users/")` empties both routes. |
 | `key` | The whole key instead of `<prefix>/<ulid><ext>`. Pass `prefix` or `key`, not both. A custom key must be unique (see below). |
 | `visibility` | `"public"` or `"private"`. `"public"` needs the storage's `publicUrl`. Default: `"public"` when the storage has a `publicUrl`, otherwise `"private"`. |
 | `replace` | With a store and `owner`: one file per owner, such as an avatar. A completed file deletes the owner's previous files on the route ([One file per owner](store.md#one-file-per-owner-replace)). |
-| `onComplete` | Runs inside `/complete` once the file is verified. What it returns reaches the client as `data.data`, as JSON. |
+| `admit` | Your own admission rules, once per `/upload`: one verdict per file. See [Admit files one by one](#admit-files-one-by-one). |
+| `onComplete` | Runs inside `/complete` once the file is verified. What it returns reaches the client as `data.data`, as JSON. Return a `CloudropError` to [refuse the file](#oncomplete). |
+| `onCompleteBatch` | `onComplete` for every file of one `/complete-batch` at once. See [Completing many files at once](#completing-many-files-at-once). |
 | `owner` | With a store: who the file counts against for `quota` and `api.usage`, such as a user or team id, or `null`. |
 | `afterComplete` | With a store: runs once the completion is recorded, at most once and best effort; the place for emails and webhooks. |
+| `afterCompleteBatch` | With a store: `afterComplete` once for all the files one `/complete-batch` completed, such as one queue call for all of them. |
 
 A route that takes any type of file says so with `accept: "*/*"`. The extension check still applies to the types
 cloudrop knows, so `photo.png` sent as `image/jpeg` is still refused, and a file the browser gives no type is stored as
@@ -194,8 +200,9 @@ const attachment = route(
 );
 ```
 
-`prefix`, `key` and `onComplete` receive what `authorize` returned, plus `request`, `metadata` and, for `prefix` and
-`key`, the `file` (`id`, `name`, `size`, `type`, `ext`). `onComplete` receives the stored `file` (`id`, `key`, `name`,
+`prefix`, `key` and `onComplete` receive what `authorize` returned, plus `request`, `metadata`, on a route with
+[`fileMetadata`](#metadata-of-each-file) the file's own `fileMetadata`, and, for `prefix` and `key`, the `file` (`id`,
+`name`, `size`, `type`, `ext`). `onComplete` receives the stored `file` (`id`, `key`, `name`,
 `size`, `type`, and `url`, the public URL on a public route or `null`).
 
 Because the result is spread into every context, `authorize` may not return a field named `request`, `metadata`,
@@ -230,6 +237,77 @@ const scans = route(
 
 No upload reaches its other callbacks again, so drop them, except `owner` under a
 [quota](store.md#owners-and-quota), which otherwise warns at start that the route counts against no limit.
+
+### Metadata of each file
+
+`metadata` is one value for the whole `/upload`: the album the files go into. `fileMetadata` is a schema for what each
+file carries of its own: its width and height, when it was taken, a checksum. The client sends it beside the file's
+name, size and type ([Client](client.md)).
+
+```ts
+const photo = route(
+  {
+    accept: "image/*",
+    maxSize: "50MB",
+    maxFiles: 50,
+    metadata: z.object({ albumId: z.string() }),
+    fileMetadata: z.object({ width: z.number().int(), height: z.number().int(), takenAt: z.string().optional() }),
+    authorize,
+  },
+  {
+    onComplete: async ({ file, metadata, fileMetadata }) => {
+      await savePhoto({ id: file.id, albumId: metadata.albumId, ...fileMetadata }); // your app's database write
+    },
+  },
+);
+```
+
+Each file's metadata is validated alone. A file whose metadata fails the schema, is nested more than 32 levels deep or
+is over `maxFileMetadataBytes` as JSON is refused alone with `INVALID_METADATA`, and the request's other files go on;
+so is a file that sends metadata to a route without `fileMetadata`. The schema's output reaches `prefix`, `key`,
+`admit` and the plugins' `beforeUpload` as `fileMetadata`, is signed into the file's upload token, and comes back, in
+its JSON form, in `onComplete`, `afterComplete`, the batch callbacks and the plugins' `afterVerify`. With a store it is
+also kept on the file's row. Like everything in the token, the browser can read it: never a secret.
+
+A request with rich metadata for many files is larger than one without. `/upload` reads 64 KiB, plus room for the
+metadata of the largest route that declares `fileMetadata` (`maxFiles` × `maxFileMetadataBytes`), up to 256 KiB;
+`createCloudrop({ maxBodyBytes })` sets the limit of `/upload` and `/complete-batch` yourself, up to 1 MiB.
+
+### Lifetimes
+
+| Option | Default | What it is |
+| --- | --- | --- |
+| `tokenTtlSeconds` | 86400 (24 hours) | How long an upload may be resumed and completed: the life of its token and, with a store, of its pending row. 300 to 604800 (7 days). |
+| `urlTtlSeconds` | 900 (15 minutes) | How long one signed URL lives; the client renews it through `/sign`. 60 to 3600. The last URL of an upload ends this long before its token, or half the token's life when that is shorter, so a `PUT` started under it can still be completed. |
+| `confirmationRetryWindowMs` | none | With a store: how long a file whose completion failed may be tried again, counted from its first failure. 1000 to the token's life. |
+
+A short `tokenTtlSeconds` frees an abandoned upload's reserved quota sooner; a long one lets a slow or interrupted
+upload resume later. Keep a [rotated secret](#rotate-the-secret) for the longest of your routes'.
+
+**The retry window.** Without it, a file that was uploaded and whose `/complete` keeps failing holds its reserved bytes
+until its token expires. With `confirmationRetryWindowMs`, the first failed completion of a file starts a clock: every
+failure counts (the file is not there yet, a part is missing, the storage or your `onComplete` failed), except the
+answer that another request is completing the file. Once the window has passed, the next `/complete` or
+`/complete-batch` of the file, or the [sweep](store.md#the-sweep), ends the upload: its row becomes `expired`, its
+reserved bytes are released, its object and its open multipart upload are removed, the plugins' `onAbort` hears
+`"expired"`, and the client is answered `UPLOAD_EXPIRED`. Give the window room for a client to send missing parts
+again. It needs a store with `retryUntil`, which the adapters' stores have.
+
+`api.expireUpload(id)` ends one unfinished upload the same way, at once: for an upload your app knows is dead, such as
+one whose album was deleted. It answers `{ id, expired }`: `expired` is `false` for a file that is completing,
+completed or already ended.
+
+### Many large files: deferMultipart
+
+A file over `multipartThreshold` is a multipart upload, and `/upload` creates it in the storage before it answers. A
+queue of 200 large files then holds 200 open uploads while the browser sends four at a time, and a user who cancels
+after the third leaves 197 to abort. With `deferMultipart: true` and a store, `/upload` only writes the file's row and
+answers a `"multipart-deferred"` ticket, without part URLs; the first `/sign` for the file creates the upload and
+records it on the row. Two first `/sign`s at once leave one upload: the one that loses aborts what it created and
+signs for the other's.
+
+A client older than 1.1 cannot upload such a ticket: turn the option on once no page runs one. Small files on the same
+route are single `PUT`s as before.
 
 ### Keys
 
@@ -319,8 +397,8 @@ authorize: async ({ request }) => {
 },
 ```
 
-`authorize`, and a plugin's `beforeUpload`, may refuse with a `CloudropError` of these codes, answered with this
-status:
+`authorize`, a plugin's `beforeUpload` and the route's `admit` may refuse with a `CloudropError` of these codes,
+answered with this status:
 
 | Code | Status |
 | --- | --- |
@@ -330,8 +408,8 @@ status:
 | `FILE_TOO_LARGE`, `FILE_TYPE_NOT_ALLOWED`, `TOO_MANY_FILES`, `INVALID_METADATA`, `INVALID_INPUT` | 400 |
 | `SERVER_ERROR` (your `retryable` is kept) | 500 |
 
-- The client gets the error's code, message and `retryable` (and a type refusal's `content`). Its `parts`, `file` and
-  `cause` stay on the server.
+- The client gets the error's code, message and `retryable`, a type refusal's `content` and its
+  [`details`](errors.md#details). Its `parts`, `file` and `cause` stay on the server.
 - `RATE_LIMITED` is always sent retryable, even from `new CloudropError("RATE_LIMITED", "...")` without
   `retryable: true`. Its `Retry-After` is at most 86400 (a day).
 - Any other code is a bug: the client gets the generic, non-retryable `SERVER_ERROR` and the log names the code and
@@ -342,6 +420,40 @@ status:
   not `ACCOUNT_CHANGED`. A refusal from a plugin's `beforeUpload` comes after the account check.
 - An error from a copy of cloudrop older than 1.0 is answered `500`, and the log says to install cloudrop once; a
   second 1.x copy's error is recognised.
+
+### Admit files one by one
+
+`authorize` answers for the whole request. `admit` answers for each file: a quota in your own tables, a count per
+album, a size per plan. It runs once per `/upload`, after the route's own checks and the plugins' `beforeUpload`, and
+sees only the files those accepted, in request order, each with the `key` it will be stored under.
+
+```ts
+admit: async ({ files, metadata, userId }) => {
+  const album = await albumBudget(userId, metadata.albumId); // your app's lookup: { bytesLeft, filesLeft }
+  let closed = false;
+  return files.map((file) => {
+    closed ||= album.filesLeft < 1 || album.bytesLeft < file.size;
+    if (closed) {
+      return new CloudropError("QUOTA_EXCEEDED", "This album is full.", {
+        details: { reason: "album_quota_exceeded", scope: "container" },
+      });
+    }
+    album.filesLeft -= 1;
+    album.bytesLeft -= file.size;
+    return "allow";
+  });
+},
+```
+
+Return one verdict per file, in the order given: `"allow"`, or the `CloudropError` that file is refused with while the
+others go on. Return one `CloudropError` instead to refuse the whole request. The codes are the ones above, and a
+refusal's [`details`](errors.md#details) let the client word it. Anything else is a bug: the handler logs the
+`TypeError` and answers `500`. A file `admit` refuses was accepted by every plugin, so each plugin's `onAbort` hears
+`"rejected"` for it.
+
+Nothing is reserved when `admit` runs, so two requests at once can both be admitted into the last free place: check
+again in [`onComplete`](#oncomplete), where a write under your own lock decides. A database store's own `quota` needs
+no `admit`: it reserves each file's bytes at `/upload` ([Owners and quota](store.md#owners-and-quota)).
 
 ### Read the session
 
@@ -415,7 +527,7 @@ It is signed, not encrypted: the browser can read it.
 What happens in `/upload`:
 
 1. The handler checks the request: `POST`, an allowed origin, `Content-Type: application/json`, a body of at most
-   64 KiB.
+   64 KiB ([more with per-file metadata](#metadata-of-each-file)).
 2. The body is `{ route, files, metadata, idempotencyKey }`. The route must exist (`UNKNOWN_ROUTE`), the number of
    files must be within `maxFiles` (`TOO_MANY_FILES`), and each file entry needs a name, size and type. File names are
    normalized to NFC before they are counted (1 to 255 Unicode code points) and stored. A name with a NUL character,
@@ -433,22 +545,25 @@ What happens in `/upload`:
 4. `authorize` runs. A refusal it returns (`unauthorized()`, `forbidden()`, `rateLimited()` or a `CloudropError`)
    answers the whole request here: no file is checked, `owner` does not run, the account is not compared and no
    plugin runs.
-5. Each file's type and size are checked against the route (`FILE_TYPE_NOT_ALLOWED`, `FILE_TOO_LARGE`), and its key is
-   built. A refused file does not stop the others.
+5. Each file's own metadata is validated ([`fileMetadata`](#metadata-of-each-file)), its type and size are checked
+   against the route (`INVALID_METADATA`, `FILE_TYPE_NOT_ALLOWED`, `FILE_TOO_LARGE`), and its key is built. A refused
+   file does not stop the others.
 6. With a store and `owner`, the owner is read. When the client sent an `x-cloudrop-account` header (its
    [`account` option](client.md#guard-against-a-changed-account)) and it differs from that owner, the whole request is
    refused with `ACCOUNT_CHANGED` before anything is reserved. A request without the header is not checked.
-7. Plugins' `beforeUpload` hooks run.
-8. Only then is anything signed.
+7. Plugins' `beforeUpload` hooks run, each on the files the plugins before it left.
+8. The route's [`admit`](#admit-files-one-by-one) runs on the files the plugins left.
+9. Only then is anything reserved in the store or signed.
 
 Then the rules that follow from a stateless token:
 
-- **`authorize` runs only in `/upload`.** The token is the authority for that file for 24 hours. A session revoked
+- **`authorize` runs only in `/upload`.** The token is the authority for that file for 24 hours, or the route's
+  [`tokenTtlSeconds`](#lifetimes). A session revoked
   mid-upload can still finish the upload, so check the session again in `onComplete` when that matters: `request`
   carries the caller's cookies and headers.
-- **Upload URLs live 15 minutes.** The client renews them through `/sign`. Every URL ends at least 15 minutes before
-  its token, so a `PUT` started under the last one can still be completed; in a token's last 15 minutes `/sign`
-  answers `UPLOAD_EXPIRED`.
+- **Upload URLs live 15 minutes**, or the route's `urlTtlSeconds`. The client renews them through `/sign`. Every URL
+  ends at least that long before its token, so a `PUT` started under the last one can still be completed; in a token's
+  last 15 minutes `/sign` answers `UPLOAD_EXPIRED`.
 - **`/abort` is cleanup, not revocation.** Until the token expires, whoever holds it can get a new single-`PUT` URL,
   upload and complete, and can delete its own completed file through `/abort`. An expired token still aborts an
   unfinished upload, but never deletes a stored file.
@@ -465,7 +580,8 @@ at their next call, and `/abort` never deletes a completed file.
 
 What `/complete` verifies, which is the real guarantee:
 
-- **Single `PUT`:** a `HEAD` of the object. Its size, type and upload id must match the token.
+- **Single `PUT`:** a `HEAD` of the object. Its size, type and upload id must match the token. When a plugin reads the
+  file's first bytes, as [`contentChecks()`](plugins.md#contentchecks) does, one ranged `GET` answers both.
 - **Multipart:** the bucket's list of parts. Every part's size must match the plan; completion uses the server's part
   list, never the client's. A missing or wrong-sized part answers `PARTS_MISSING` with its number, and the client sends
   it again.
@@ -496,6 +612,78 @@ result reaches the client as `data.data`; without `onComplete`, `data.data` is `
 it runs once per file, and on a store built with `transaction: true` its writes through `tx` commit with the upload;
 `owner`, `afterComplete` and `onDelete` are store callbacks, described there.
 
+**Refuse a file.** `authorize` and `admit` decide before a byte is uploaded, and things change meanwhile: the album
+fills up, the post is deleted. `onComplete` refuses a file by returning a `CloudropError`, as `onDelete` does:
+
+```ts
+onComplete: async ({ tx, file, metadata }) => {
+  const album = await lockAlbum(tx, metadata.albumId); // your app's row lock
+  if (album.photos >= 20) {
+    return new CloudropError("QUOTA_EXCEEDED", "This album is full.", { details: { reason: "album_full" } });
+  }
+  await insertPhoto(tx, album, file);
+},
+```
+
+A refusal that is not retryable ends the upload: what `onComplete` wrote through `tx` rolls back, the file's row ends
+`rejected`, its object is deleted, the plugins' `onAbort` hears `"rejected"`, and the client gets the error with its
+[`details`](errors.md#details). A retryable one, such as `rateLimited(5)`, rolls back too, but keeps the object and the
+upload, and the client sends `/complete` again after the wait. A throw stays what it was: a failure, answered as a
+retryable `SERVER_ERROR`. The codes it may return are the ones `/complete` may send
+([Errors](errors.md#upload-endpoint-errors)). Without a transaction nothing is rolled back for you: refuse before you
+write.
+
+### Completing many files at once
+
+`POST /complete-batch` takes `{ tokens }`, the tokens of up to `maxFiles` files of one route (and, with a store, of one
+owner), and answers `{ results }`: one per token, in request order, each what `/complete` would have answered for that
+token, `{ kind: "completed", file, data }` or `{ kind: "failed", error }`. The client sends it when its `batchComplete`
+option is on ([Client](client.md)). It works on every route:
+
+- **The rows are read at once**, and a file completed before is answered from its row.
+- **The files are verified in the storage several at a time** (`createCloudrop({ verifyConcurrency })`, 8 by default,
+  32 at most), with the plugins' `afterVerify`, while no database connection is held.
+- **A route with only `onComplete`** then completes each file as `/complete` would, in request order, each in its own
+  transaction or lease: one file's failure never undoes another's.
+- **A route with `onCompleteBatch`** completes them together, in one transaction on a store that has one: the rows are
+  claimed in one statement, the callback runs once with every verified file, and the files it accepts are completed in
+  one statement.
+
+```ts
+const photo = store.route(
+  { accept: "image/*", maxSize: "50MB", maxFiles: 50, metadata: z.object({ albumId: z.string() }), authorize },
+  {
+    owner: ({ userId }) => userId,
+    onCompleteBatch: async ({ tx, items }) => {
+      const album = await lockAlbum(tx, items[0].metadata.albumId); // one lock for the whole batch
+      const room = album.limit - album.photos;
+      await insertPhotos(tx, album, items.slice(0, room)); // one insert of many rows
+      return items.map((item, index) =>
+        index < room
+          ? { ok: true, data: { id: item.file.id } }
+          : { ok: false, error: new CloudropError("QUOTA_EXCEEDED", "This album is full.") },
+      );
+    },
+    afterCompleteBatch: async ({ items }) => {
+      await queue.addBulk(items.map((item) => thumbnailJob(item.file))); // one queue call
+    },
+  },
+);
+```
+
+`onCompleteBatch` answers one outcome per item, in the order given. A file it refuses with `{ ok: false, error }` is
+refused as `onComplete` refuses one, alone: the others commit. A throw rolls the whole batch back, keeps every object
+and answers each file a retryable `SERVER_ERROR`. Each item carries its own `auth`, the authorize snapshot of its
+token, since the files may come from several `/upload` calls. A route with `onCompleteBatch` and no `onComplete` gets a
+single `/complete` as a batch of one, and one with both gets each endpoint's own; the same holds for
+`afterCompleteBatch` and `afterComplete`. A `replace` route completes one file per request.
+
+The request is refused as a whole, with `INVALID_INPUT`, when it has no tokens or more than 100, more than the route's
+`maxFiles` (the error's `details` carry the `limit`), tokens of different routes or owners, or tokens with a row in the
+store beside tokens without one. A token that does not verify fails alone. The answer's `Retry-After` is the longest
+wait of its files. Size a transactional store's timeout for the batch: Prisma's interactive transactions end after 5
+seconds by default.
+
 ### onDelete
 
 With a store, `onDelete({ file, owner, reason })` runs when one of the route's completed files is deleted by
@@ -511,9 +699,9 @@ of these functions:
 
 | Hook | When it runs |
 | --- | --- |
-| `beforeUpload` | In `/upload`, after authorization and the size and type checks, before anything is signed. Its context carries the accepted `files` and the route's `accept`. Return a `CloudropError` to refuse every file, and nothing (`undefined` or `null`) to accept them. |
-| `afterVerify` | In `/complete`, after verification, before `onComplete`. Its context carries the `file`, the route's `accept` and the `storage` driver. Return a `CloudropError` that is not retryable to refuse the file: the object is deleted and the error reaches the client. A retryable one (such as `rateLimited(5)` from a throttled scanner) keeps the object, as a throw does, and the client sends `/complete` again. The codes `/complete` may send are listed in [Errors](errors.md#upload-endpoint-errors); any other is answered as the generic `SERVER_ERROR`, logged, and keeps the object. Return nothing (`undefined` or `null`) to accept it. |
-| `onAbort` | When a file `beforeUpload` accepted is refused, cannot be started, is rejected at `/complete` (a failed check, a plugin's refusal, a multipart upload the bucket no longer has), or is ended through `/abort`. Release a reservation here. |
+| `beforeUpload` | In `/upload`, after authorization and the size and type checks, before the route's `admit` and before anything is signed. Its context carries the accepted `files` and the route's `accept`. Return a `CloudropError` to refuse every file, a `Map` from a file's `id` to the error that file is refused with to refuse some, and nothing (`undefined` or `null`) to accept them. |
+| `afterVerify` | In `/complete` and `/complete-batch`, once per file, after verification, before `onComplete`. Its context carries the `file`, the route's `accept` and the `storage` driver, and `firstBytes` when the plugin declares `firstBytes: n` (1 to 4096) and the server could read them while it verified the file. Return `{ attributes }` to hand `onComplete` what was read, as `verifiedAttributes`. Return a `CloudropError` that is not retryable to refuse the file: the object is deleted and the error reaches the client. A retryable one (such as `rateLimited(5)` from a throttled scanner) keeps the object, as a throw does, and the client sends `/complete` again. The codes `/complete` may send are listed in [Errors](errors.md#upload-endpoint-errors); any other is answered as the generic `SERVER_ERROR`, logged, and keeps the object. Return nothing (`undefined` or `null`) to accept it. |
+| `onAbort` | When a file `beforeUpload` accepted is refused (by a later plugin or by `admit`), cannot be started, is rejected at `/complete` (a failed check, a plugin's or `onComplete`'s refusal, a multipart upload the bucket no longer has), is ended through `/abort`, or is expired by `api.expireUpload` or a passed retry window. Release a reservation here. `reason` says which; with `"expired"` from `api.expireUpload` or the sweep, `auth` is `null`, since they have the file's row and no token. |
 | `extendRoute` | Once per route, in `createCloudrop`. Throw a `CloudropError` with `INVALID_CONFIG` to refuse the route. |
 
 ```ts
@@ -541,8 +729,9 @@ reads `auth` as that JSON form of `TAuth`, and `createCloudrop` refuses it, as a
 `authorize` can answer without those fields, such as one with `allowAnyone`. An untyped `CloudropPlugin`, such as
 `contentChecks()`, reads `auth` as `unknown` and fits every server.
 
-A `beforeUpload` refusal refuses every file of the job with its code and message. `FORBIDDEN` says the user is signed
-in but may not upload this; the message says what to do (see [Errors](errors.md#upload-endpoint-errors)).
+A `beforeUpload` that returns one error refuses every file of the job with its code and message; one that returns a
+`Map` refuses those files alone, and the plugins after it, and `admit`, no longer see them. `FORBIDDEN` says the user is
+signed in but may not upload this; the message says what to do (see [Errors](errors.md#upload-endpoint-errors)).
 
 A plugin of your own that refuses a file for its type can say what it found, as `contentChecks()` does: pass
 `{ content: { declared, detected, reason } }` as the third argument of a `FILE_TYPE_NOT_ALLOWED` error (see
@@ -572,6 +761,39 @@ under that, and `onComplete` idempotent. A retried `/upload` runs `authorize` an
 
 An app that must refuse a late upload after `/abort` (see [the token](#the-upload-token-and-what-it-allows)) checks its
 own record in `afterVerify`, such as a released quota reservation, and refuses it there, which deletes the object.
+
+## Events
+
+`createCloudrop({ onEvent })` is told what the server did, as data: for metrics, traces and a record of failed
+completions.
+
+```ts
+createCloudrop({
+  routes,
+  onEvent: (event) => {
+    if (event.type === "upload.complete_failed" && !event.busy) {
+      metrics.increment("upload.confirm_failed", { route: event.route, stage: event.stage, code: event.code });
+    }
+  },
+});
+```
+
+| Event | When | Fields besides `type` and `route` |
+| --- | --- | --- |
+| `upload.started` | An `/upload` was answered with tickets. | `owner`, `acceptedCount`, `rejectedCount`, `durationMs` |
+| `upload.completed` | A file completed, by `/complete` or `/complete-batch`. | `fileId`, `key`, `size`, `owner`, `replayed` (a retry answered from the file's row), `durationMs` |
+| `upload.complete_failed` | A file's completion failed. | `fileId` (null when the token did not verify), `owner`, `stage`, `code`, `retryable`, `busy`, `cause` (what a callback or the store threw), `durationMs` |
+| `upload.aborted` | An upload ended without a file. | `fileId`, `reason`: `"aborted"`, `"rejected"`, `"failed"` or `"expired"` |
+| `batch_complete.finished` | A `/complete-batch` was answered; each of its files also had its own event. | `completedCount`, `replayedCount`, `failedCount`, `durationMs` |
+
+`stage` says where a completion failed: `"token"`, `"row"` (the store's row had ended, or another request held it),
+`"verify"` (the bucket), `"after_verify"` (a plugin), `"claim"`, `"on_complete"` or `"store"`. `busy` is true when
+another request is completing the file, which is no failure of the file. `owner` is the store's owner of the file, null
+without one.
+
+`onEvent` cannot break an answer: a throw or a rejected promise is logged and dropped, and no answer waits for it. An
+event never carries a token, a signed URL or a credential. An `/upload` refused as a whole, such as by `authorize`,
+emits nothing. A minor release may add an event type or a field: keep a `default` branch.
 
 ## Mounting the handler
 
@@ -900,8 +1122,8 @@ Same-origin versus cross-origin setups, cookies across sites and which origin th
 
 With a store, `api` also has `file`, `files` (filtered by route, name and type, newest or oldest first), `allFiles`
 (the files of every owner, in any status, for your admin tools: call it behind your own admin check), `usage`,
-`revokeUploads`, `deleteFile`, `eraseOwner`, `reopenOwner`, `reconcile` and `sweep` (see
-[Database store](store.md#file-operations)).
+`revokeUploads`, `expireUpload` ([Lifetimes](#lifetimes)), `deleteFile`, `eraseOwner`, `reopenOwner`, `reconcile` and
+`sweep` (see [Database store](store.md#file-operations)).
 The `*Object` calls work on the bucket by key and never touch the store: with a store, delete an uploaded file with
 `deleteFile(id)`, which also ends its row and frees the owner's quota.
 For an account deletion, one `eraseOwner` call refuses the owner's uploads from then on and the sweep finishes the

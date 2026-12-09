@@ -28,7 +28,9 @@ function readDescriptor(file: unknown): FileDescriptor | null {
   }
   const name = file.name.normalize("NFC");
   const length = [...name].length;
-  return length > 0 && length <= MAX_NAME_LENGTH ? { name, size: file.size, type: file.type } : null;
+  // The file's own metadata is kept as sent: the route's `fileMetadata` schema judges it, for this file alone.
+  const { size, type, metadata } = file;
+  return length > 0 && length <= MAX_NAME_LENGTH ? { name, size, type, metadata } : null;
 }
 
 /**
@@ -119,15 +121,16 @@ export function prepareFile(
   const match = matchAccept(route.accept, type, name);
   if ("problem" in match) return new CloudropError("FILE_TYPE_NOT_ALLOWED", match.problem);
   const id = newFileId();
+  const { definition } = route;
+  // Only on a route with the schema: a 1.0 route's prefix, and a plugin's file, get the keys they always got (M14-F9).
+  const own = definition.fileMetadata ? { fileMetadata: context.fileMetadata } : {};
   const keyContext = {
     ...context.auth,
     request: context.request,
     metadata: context.metadata,
     file: { id, name, size: descriptor.size, type, ext: match.ext },
-    // Only on a route with the schema: a 1.0 route's prefix gets the keys it always got (M14-F9).
-    ...(route.definition.fileMetadata && { fileMetadata: context.fileMetadata }),
+    ...own,
   };
-  const { definition } = route;
   // Without a prefix, keys go under the route's name, so no route writes at the bucket root unless its prefix returns ""
   // (M12-A10).
   const folder = definition.prefix ? definition.prefix(keyContext) : route.name;
@@ -146,7 +149,7 @@ export function prepareFile(
   if ("nameProblem" in key) return nameRefused(key.nameProblem);
   // Anything else in the key comes from the application's prefix or key function: a server bug, not the user's.
   if ("problem" in key) throw new TypeError(`Route "${route.name}" built an unusable key: ${key.problem}`);
-  return { id, key: key.key, name, size: descriptor.size, type };
+  return { id, key: key.key, name, size: descriptor.size, type, ...own };
 }
 
 /** The header's text, or null when it is not percent-encoded UTF-8. */
