@@ -54,10 +54,15 @@ interface Buffer {
 const bodyBytes = (batch: readonly Waiting[]) =>
   batch.reduce((bytes, { upload }) => bytes + upload.ticket.token.length + 3, 12);
 
-/** context.confirm for a client with these batch settings, or without any: then each file has its own /complete. */
+/**
+ * context.confirm for a client with these batch settings, or without any: then each file has its own /complete.
+ * `crossOrigin`: the server is on another origin, where a refused preflight is all a page sees of a server without the
+ * endpoint.
+ */
 export function createConfirm(
   endpoints: Endpoints,
   options: Required<BatchCompleteOptions> | null,
+  crossOrigin = false,
 ): UploadContext["confirm"] {
   const alone = (upload: Upload) => endpoints.complete(upload.ticket.token);
   if (!options) return alone;
@@ -119,8 +124,8 @@ export function createConfirm(
   }
 
   /**
-   * The call for `batch` got no answer, and no call to this endpoint ever had one. A 1.0 server answers an endpoint it
-   * does not know without CORS headers, so a page on another origin sees its 404 as this failure: each file asks
+   * The call for `batch` got no answer from a server on another origin, and no call to this endpoint ever had one. A
+   * 1.0 server answers an endpoint it does not know without CORS headers, so such a page sees its 404 as this failure: each file asks
    * /complete, as after a 404, and the first of them the server answers shows that it is there and the batch endpoint
    * is not. A network that is down answers neither, and the client goes on batching (M14-C8).
    */
@@ -141,7 +146,7 @@ export function createConfirm(
     if (error.code === "NOT_FOUND") {
       fallBack();
       singly(wanted(batch));
-    } else if (error.code === "NETWORK_ERROR" && !reached) unanswered(batch, error);
+    } else if (error.code === "NETWORK_ERROR" && crossOrigin && !reached) unanswered(batch, error);
     else if (shrink(buffer, error, batch.length, bodyBytes(batch))) {
       buffer.waiting.unshift(...wanted(batch));
       check(route);

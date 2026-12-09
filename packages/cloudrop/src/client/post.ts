@@ -163,3 +163,18 @@ export function createPost(
     return data === null ? fail(unreadableAnswer(response.status)) : ok(data);
   };
 }
+
+/**
+ * Whether the upload server at `basePath` is on another origin than the page. Only there does the browser ask a
+ * preflight, which a 1.0 server refuses for an endpoint it does not know. False without a page (Node, a test), where
+ * no CORS applies and a 404 is read as one.
+ */
+export function isCrossOrigin(basePath: string): boolean {
+  const page = (globalThis as { location?: { href: string; origin: string } }).location;
+  try {
+    return page !== undefined && new URL(basePath, page.href).origin !== page.origin;
+  } catch {
+    // A base path no URL can be made of fails every request with its own error.
+    return false;
+  }
+}

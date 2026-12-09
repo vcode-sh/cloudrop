@@ -69,8 +69,8 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
   for one queue call. A route with only `onComplete` still gains the single request and the parallel verification,
   each file in its own transaction. On the client, `batchComplete: true` collects finished files and sends them
   together, at most `maxBatchSize` (32) or after `flushDelayMs` (1500), with an optional quick first flush. A 1.0.x
-  server does not know the endpoint: its `404`, or on another origin its refused preflight, makes the client use
-  `/complete` from then on (`M14-S6`, `M14-S7`, `M14-C8`, `M14-C9`).
+  server does not know the endpoint: its `404`, or for a page on another origin its refused preflight, makes the
+  client use `/complete` from then on (`M14-S6`, `M14-S7`, `M14-C8`, `M14-C9`).
 - **Admission rules of your own: `admit`.** A route callback that sees every accepted file of an `/upload` and
   answers `"allow"` or a `CloudropError` for each, so a quota in your own tables refuses the files over it and lets
   the others through (`M14-S2`).

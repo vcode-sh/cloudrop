@@ -11,6 +11,7 @@ import { startJob } from "./client/job.ts";
 import { createLeftovers } from "./client/lifecycle.ts";
 import { type ClientOptions, readOptions } from "./client/options.ts";
 import { createPool } from "./client/pool.ts";
+import { isCrossOrigin } from "./client/post.ts";
 import { createRecords } from "./client/records.ts";
 import { forget, resumable } from "./client/resumable.ts";
 import { resumeJob } from "./client/resume.ts";
@@ -175,7 +176,7 @@ export function createCloudropClient<TCloudrop extends InferableCloudrop = Infer
   const sources = createSources(persist.enabled ? persist.sources : undefined, namespace);
   const context: UploadContext = {
     endpoints,
-    confirm: createConfirm(endpoints, batchComplete),
+    confirm: createConfirm(endpoints, batchComplete, isCrossOrigin(basePath)),
     // Bucket PUTs go through XMLHttpRequest in a browser unless a fetch option was passed (spec §4.1, ruling M3-U6).
     put: createPut(fetch, send),
     pool: createPool(concurrency),

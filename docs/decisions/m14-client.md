@@ -155,8 +155,9 @@ they were.
   its own token, so repairs, retries, waits and doubts are those of `/complete`; a call that fails as a whole is every
   file's failure. A file cancelled while it waits leaves the buffer and ends aborted with its `/abort`; one whose call
   left is not cut off. On `404 NOT_FOUND` the files of that call, those cancelled meanwhile left out, the files
-  waiting in any buffer, at once, and every later file of the client go through `/complete`. Until some
-  `/complete-batch` call of the client has had an HTTP answer, a call that ends `NETWORK_ERROR` is read as that 404
+  waiting in any buffer, at once, and every later file of the client go through `/complete`. When the server is on
+  another origin than the page, and until some `/complete-batch` call of the client has had an HTTP answer, a call
+  that ends `NETWORK_ERROR` is read as that 404
   for its own files: each asks `/complete`, keeping the doubt that the call completed it, and the first of those
   `/complete` calls that gets an HTTP answer switches the client to `/complete` for good, as the 404 does. On `400
   INVALID_INPUT` without a limit for a call of several files, which the server answers before anything ran (tokens of
@@ -170,7 +171,10 @@ they were.
   answers the same. But 1.0.1 sends that 404 without CORS headers, so a page on another origin has its preflight for
   `/complete-batch` fail and sees `NETWORK_ERROR`, never `NOT_FOUND`: read as a failure of the network, the batch
   repeated for good and no file completed. A network that is down fails the `/complete` calls too, and changes
-  nothing. Files left waiting out `flushDelayMs` after the fallback would be the only ones of the client still
+  nothing. On the page's own origin, and without a page, no preflight exists and the 404 is read as one, so there a
+  call without an answer is sent again as a batch: the chaos lane caught the first version, which read every lost
+  answer of a first batch as the missing endpoint and ended batching for the client's life after one reset. Files left
+  waiting out `flushDelayMs` after the fallback would be the only ones of the client still
   delayed. A delay over 24.8 days overflows `setTimeout`, which then fires at once, and a file that waits a minute
   for its batch serves no page.
 - **If wrong:** A file that fails or is cancelled last, instead of finishing, leaves the others to the delay. A file

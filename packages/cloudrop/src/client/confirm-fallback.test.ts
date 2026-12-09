@@ -115,6 +115,31 @@ describe("a server without /complete-batch", () => {
     });
   });
 
+  // Without a page, or on the page's own origin, no preflight exists: a call without an answer is the network's, and
+  // a short break on the first batch must not end batching for the client's life.
+  it("sends a batch again when its call got no answer from a server on the page's own origin", async () => {
+    const lost: Fault = (call) => (call.label === "POST /complete-batch" && call.nth === 1 ? unreachable() : undefined);
+    const { client, count, sizes } = setup(true, lost);
+    const { error } = await client.upload("notes", notesOf(2));
+
+    expect({
+      error,
+      answered: sizes(),
+      batched: count("POST /complete-batch"),
+      alone: count("POST /complete"),
+    }).toEqual({ error: null, answered: [2], batched: 2, alone: 0 });
+  });
+});
+
+describe("a server on another origin without /complete-batch", () => {
+  beforeEach(() => {
+    vi.stubGlobal("location", { href: "https://pages.example.org/album", origin: "https://pages.example.org" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("asks /complete for good when /complete-batch never gets an answer while /complete does, as a blocked preflight", async () => {
     // What a page on another origin sees of a 1.0 server: its 404 for the unknown endpoint carries no CORS headers.
     const blocked: Fault = (call) => (call.label === "POST /complete-batch" ? unreachable() : undefined);
