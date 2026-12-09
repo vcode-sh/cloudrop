@@ -16,6 +16,8 @@ export interface RawFileRow {
   size: number;
   uploadId: string | null;
   metadata: string | null;
+  /** The file's own metadata as JSON (1.1), or null. */
+  fileMetadata: string | null;
   result: string | null;
   claim: string | null;
   claimedAt: Date | null;
@@ -25,6 +27,8 @@ export interface RawFileRow {
   completedAt: Date | null;
   endedAt: Date | null;
   cleanedAt: Date | null;
+  /** When a failed completion may last be tried again (1.1), or null. */
+  confirmRetryUntil: Date | null;
   /** The idempotency key of the `/upload` that wrote the row, or null. */
   requestKey: string | null;
 }

@@ -5,7 +5,7 @@
 import type { FileRecord, FileRecordStatus, MappedRecord, OwnerUsage } from "../../server/store.ts";
 import type { SqlRow } from "./executor.ts";
 
-/** Every column of the files table, in the order of spec §3. */
+/** The files table's columns as 1.0 has them, in the order of spec §3. */
 export const FILE_COLUMNS: readonly string[] = [
   "id",
   "route",
@@ -29,14 +29,32 @@ export const FILE_COLUMNS: readonly string[] = [
   "request_key",
 ];
 
-/** The columns a reserve writes, in the order its statements list the values. */
-export const INSERT_COLUMNS =
-  "id, route, key, owner, status, name, type, size, metadata, expires_at, created_at, updated_at, request_key";
+/** The two columns 1.1 adds to the files table. A table without them serves every call that does not need them. */
+export const UPGRADE_COLUMNS: readonly string[] = ["file_metadata", "confirm_retry_until"];
 
-/** The files columns a `FileRecord` is read from: every column except `claim`, `updated_at` and `request_key`. */
-export const RECORD_COLUMNS: string = FILE_COLUMNS.filter(
+/** The columns a reserve writes, in the order its statements list the values; `file_metadata` last, where it exists. */
+export const insertColumns = (upgraded: boolean): string =>
+  `id, route, key, owner, status, name, type, size, metadata, expires_at, created_at, updated_at, request_key${
+    upgraded ? ", file_metadata" : ""
+  }`;
+
+const RECORD_COLUMNS = FILE_COLUMNS.filter(
   (column) => column !== "claim" && column !== "updated_at" && column !== "request_key",
-).join(", ");
+);
+
+/**
+ * The files columns a `FileRecord` is read from: every column except `claim`, `updated_at` and `request_key`. A table
+ * without 1.1's columns is read without them, and its records hold null for both.
+ */
+export const recordColumns = (upgraded: boolean): string =>
+  (upgraded ? [...RECORD_COLUMNS, ...UPGRADE_COLUMNS] : RECORD_COLUMNS).join(", ");
+
+/** Record columns qualified with `alias`, for a statement that joins the files table to itself or to its input. */
+export const qualifiedColumns = (record: string, alias: string): string =>
+  record
+    .split(", ")
+    .map((column) => `${alias}.${column}`)
+    .join(", ");
 
 function describe(value: unknown): string {
   return typeof value === "string" ? JSON.stringify(value) : `${typeof value} ${String(value)}`;
@@ -87,6 +105,7 @@ export function toRecord(row: SqlRow): FileRecord {
     type: text(row, "type"),
     size: toSafeInteger(row.size, "size"),
     metadata: optionalText(row, "metadata"),
+    fileMetadata: optionalText(row, "file_metadata"),
     owner: optionalText(row, "owner"),
     // Only the store writes this column, always one of the FileRecordStatus values.
     status: text(row, "status") as FileRecordStatus,
@@ -98,6 +117,7 @@ export function toRecord(row: SqlRow): FileRecord {
     completedAt: optionalDate(row, "completed_at"),
     endedAt: optionalDate(row, "ended_at"),
     cleanedAt: optionalDate(row, "cleaned_at"),
+    confirmRetryUntil: optionalDate(row, "confirm_retry_until"),
   };
   return record as FileRecord;
 }
@@ -135,4 +155,11 @@ export function decodeCursor(cursor: string): { time: Date; id: string } {
     throw new Error("This cursor was not made by the store. Start again with cursor null.");
   }
   return { time: new Date(Number(match[1])), id: match[2] };
+}
+
+/** A keyset page: `limit + 1` rows were asked for, so a row beyond the page means another page follows. */
+export function page<T>(rows: T[], limit: number, cursorOf: (last: T) => string): { kept: T[]; cursor: string | null } {
+  const kept = rows.slice(0, limit);
+  const last = kept.at(-1);
+  return { kept, cursor: rows.length > limit && last !== undefined ? cursorOf(last) : null };
 }

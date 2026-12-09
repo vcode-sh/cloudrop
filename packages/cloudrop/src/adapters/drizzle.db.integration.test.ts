@@ -29,8 +29,13 @@ describe("Postgres", () => {
   describe("drizzle, node-postgres", () => {
     describeStoreContract(
       "drizzle, node-postgres",
-      sqlStoreTarget(db, (tables) =>
-        drizzleStore(nodePostgres({ client: db.pool }), { dialect: "postgres", tables, transaction: true }),
+      sqlStoreTarget(db, (tables, usageTracking) =>
+        drizzleStore(nodePostgres({ client: db.pool }), {
+          dialect: "postgres",
+          tables,
+          transaction: true,
+          usageTracking,
+        }),
       ),
     );
 
@@ -102,9 +107,9 @@ describe("libsql", () => {
         };
       },
     });
-  const store = (tables?: { files: string; usage: string }) => {
+  const store = (tables?: { files: string; usage: string }, usageTracking?: "external") => {
     client ??= watched(createClient({ url: `file:${db.path}` }));
-    return drizzleStore(libsql({ client }), { dialect: "sqlite", tables });
+    return drizzleStore(libsql({ client }), { dialect: "sqlite", tables, usageTracking });
   };
   // Registered after the fixture's, so it runs before the fixture deletes the file.
   afterEach(() => {

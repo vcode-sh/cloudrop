@@ -4,7 +4,7 @@
 
 import { configError } from "../errors.ts";
 import type { CloudropStore, TransactionalStore } from "../server/store.ts";
-import { sqlStore } from "../store/sql/store.ts";
+import { type SqlStoreOptions, sqlStore } from "../store/sql/store.ts";
 import type { StoreTables } from "../store/sql/tables.ts";
 import { type DrizzlePostgres, type DrizzleTransaction, postgresExecutor } from "./drizzle/postgres.ts";
 import { type DrizzleAsyncSqlite, type DrizzleSqlite, sqliteExecutor } from "./drizzle/sqlite.ts";
@@ -18,8 +18,11 @@ export type { DrizzleAsyncSqlite, DrizzleSqlite, DrizzleSqliteQueryable } from "
 export type { CloudropSqliteTables } from "./drizzle/sqlite-tables.ts";
 export { cloudropSqliteTables } from "./drizzle/sqlite-tables.ts";
 
+/** `usageTracking`, as `sqlStore` documents it: `"external"` keeps the file rows only, without the usage table. */
+type UsageOptions = Pick<SqlStoreOptions, "usageTracking">;
+
 /** What the overloads below take; each one names its dialect as a literal. */
-interface DrizzleStoreOptions {
+interface DrizzleStoreOptions extends UsageOptions {
   dialect: "postgres" | "sqlite";
   tables?: StoreTables;
   transaction?: boolean;
@@ -38,6 +41,10 @@ interface DrizzleStoreOptions {
  * Postgres waits at most 2 s for the row lock, so a second `/complete` of the same file answers busy. Keep storage and
  * other network calls out of that `onComplete`; they belong in `afterComplete`.
  *
+ * `usageTracking: "external"` is for an app that counts its owners' bytes in its own tables: the store then keeps the
+ * file rows only and never reads, writes or locks the usage table, which need not exist. A `quota` is refused,
+ * `api.usage` counts the owner's rows on every call and `api.eraseOwner` is refused.
+ *
  * Usage:
  * ```ts
  * const db = drizzle({ client: new Pool({ connectionString }) });
@@ -53,30 +60,30 @@ interface DrizzleStoreOptions {
  */
 export function drizzleStore<TDb extends DrizzlePostgres>(
   db: TDb,
-  options: { dialect: "postgres"; tables?: StoreTables; transaction: true },
+  options: { dialect: "postgres"; tables?: StoreTables; transaction: true } & UsageOptions,
 ): TransactionalStore<DrizzleTransaction<TDb>>;
 export function drizzleStore(
   db: DrizzlePostgres,
-  options: { dialect: "postgres"; tables?: StoreTables; transaction?: false },
+  options: { dialect: "postgres"; tables?: StoreTables; transaction?: false } & UsageOptions,
 ): CloudropStore;
 export function drizzleStore(
   db: DrizzleSqlite | DrizzleAsyncSqlite,
-  options: { dialect: "sqlite"; tables?: Omit<StoreTables, "schema"> },
+  options: { dialect: "sqlite"; tables?: Omit<StoreTables, "schema"> } & UsageOptions,
 ): CloudropStore;
 export function drizzleStore(
   db: DrizzlePostgres | DrizzleSqlite | DrizzleAsyncSqlite,
   options: DrizzleStoreOptions,
 ): CloudropStore<unknown> {
-  const { dialect, tables, transaction = false } = options;
+  const { dialect, tables, transaction = false, usageTracking } = options;
   if (dialect === "sqlite") {
     // The core refuses transaction: true on SQLite, with the same message for every adapter.
-    return sqlStore(sqliteExecutor(db as DrizzleSqlite | DrizzleAsyncSqlite), { tables, transaction });
+    return sqlStore(sqliteExecutor(db as DrizzleSqlite | DrizzleAsyncSqlite), { tables, transaction, usageTracking });
   }
   if (dialect !== "postgres") {
     throw configError(
       `drizzleStore's dialect ${JSON.stringify(dialect)} is not supported. Use "postgres" or "sqlite".`,
     );
   }
-  const store = sqlStore(postgresExecutor(db as DrizzlePostgres), { tables, transaction });
+  const store = sqlStore(postgresExecutor(db as DrizzlePostgres), { tables, transaction, usageTracking });
   return transaction ? withRoute(store) : store;
 }

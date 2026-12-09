@@ -12,7 +12,7 @@ describe("D1", () => {
   const db = useD1Database();
   describeStoreContract(
     "sql adapter, D1",
-    sqlStoreTarget(db, (tables) => sqlStore(d1Executor(db.binding), { tables }), {
+    sqlStoreTarget(db, (tables, usageTracking) => sqlStore(d1Executor(db.binding), { tables, usageTracking }), {
       transaction:
         "D1 has no interactive transaction: a batch is the only atomic unit, so onComplete cannot share one with the claim.",
       failureInjection:

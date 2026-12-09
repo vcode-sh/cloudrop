@@ -42,10 +42,9 @@ function modelRows(
 ) {
   test("the Prisma models read the rows the store wrote", async () => {
     const { prisma, store } = await open();
-    await store.reserve(
-      { owner: "u-1", limit: null, expiresAt: LATER, requestKey: null, files: [file("f-1", MAX_SAFE)] },
-      NOW,
-    );
+    const files = [{ ...file("f-1", MAX_SAFE), fileMetadata: '{"width":800}' }];
+    await store.reserve({ owner: "u-1", limit: null, expiresAt: LATER, requestKey: null, files }, NOW);
+    await store.retryUntil?.("f-1", LATER, NOW);
     await store.claim("f-1", "claim-1", NOW, 60_000);
     await store.complete("f-1", "claim-1", '{"id":7}', LATER);
     await store.markErasure({ owner: "u-1", now: LATER });
@@ -66,6 +65,8 @@ function modelRows(
       endedAt: null,
       cleanedAt: null,
       requestKey: null,
+      fileMetadata: '{"width":800}',
+      confirmRetryUntil: time(LATER),
     });
     expect(await prisma.cloudropUsage.findUnique({ where: { owner: "u-1" } })).toEqual({
       owner: "u-1",
@@ -94,6 +95,7 @@ function modelRows(
     expect(await store.get("f-2")).toEqual({
       ...fields,
       metadata: null,
+      fileMetadata: null,
       owner: null,
       status: "pending",
       uploadId: null,
@@ -104,6 +106,7 @@ function modelRows(
       completedAt: null,
       endedAt: null,
       cleanedAt: null,
+      confirmRetryUntil: null,
     });
   });
 }
@@ -118,7 +121,9 @@ describe("Postgres", () => {
 
   describeStoreContract(
     "prisma, postgres",
-    sqlStoreTarget(db, (tables) => prismaStore(prisma, { dialect: "postgres", tables, transaction: true })),
+    sqlStoreTarget(db, (tables, usageTracking) =>
+      prismaStore(prisma, { dialect: "postgres", tables, transaction: true, usageTracking }),
+    ),
   );
 
   describe("models", () => {
@@ -177,10 +182,14 @@ function prismaSqliteTarget(db: SqliteTestDatabase): SetupStore {
       },
     });
     try {
-      const target = await sqlStoreTarget(db, (tables) => prismaStore(prisma, { dialect: "sqlite", tables }), {
-        transaction:
-          "Prisma on SQLite has no transaction mode: one writer at a time cannot hold a transaction across onComplete.",
-      })();
+      const target = await sqlStoreTarget(
+        db,
+        (tables, usageTracking) => prismaStore(prisma, { dialect: "sqlite", tables, usageTracking }),
+        {
+          transaction:
+            "Prisma on SQLite has no transaction mode: one writer at a time cannot hold a transaction across onComplete.",
+        },
+      )();
       return {
         ...target,
         // The fixture creates the triggers; their WHEN calls the function on whichever connection writes, Prisma's.

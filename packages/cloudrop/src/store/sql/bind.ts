@@ -12,6 +12,11 @@ export interface Binder {
   time(value: Date | null): string;
   /** Postgres only: a JSON document read with `json_to_recordset`. */
   json(value: string): string;
+  /**
+   * The ids of one call as rows of a column `id`, for `id IN (…)`: one JSON parameter whatever their count, which D1
+   * caps at 100 for a statement, and no array type, which the drivers bind differently.
+   */
+  ids(values: readonly string[]): string;
   /** The statement with every value bound so far, in placeholder order. */
   statement(sql: string): SqlStatement;
 }
@@ -23,6 +28,8 @@ export function binder(dialect: SqlDialect): Binder {
     params.push(value);
     return dialect === "postgres" ? `$${params.length}::${type}` : "?";
   };
+  // Bound as text, then cast: postgres.js JSON-encodes a string bound to a json parameter a second time.
+  const json = (value: string) => `${bind(value, "text")}::json`;
   return {
     text: (value) => bind(value, "text"),
     bigint: (value) => bind(value, "bigint"),
@@ -31,8 +38,11 @@ export function binder(dialect: SqlDialect): Binder {
       dialect === "postgres"
         ? bind(value?.toISOString() ?? null, "timestamptz")
         : bind(value?.getTime() ?? null, "bigint"),
-    // Bound as text, then cast: postgres.js JSON-encodes a string bound to a json parameter a second time.
-    json: (value) => `${bind(value, "text")}::json`,
+    json,
+    ids: (values) =>
+      dialect === "postgres"
+        ? `SELECT json_array_elements_text(${json(JSON.stringify(values))}) AS id`
+        : `SELECT value AS id FROM json_each(${bind(JSON.stringify(values), "text")})`,
     statement: (sql) => ({ sql, params }),
   };
 }

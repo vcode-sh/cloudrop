@@ -19,8 +19,9 @@ export interface StoreBatch {
    * `claim` for several rows, all with the same `claim`, in one unit: each row is judged exactly as `claim` judges it,
    * so the outcomes may differ per row, and every row it takes becomes `completing` with this claim and
    * `claimed_at = now`. The rows are locked in byte order of id whatever the order of `ids`, so two calls that overlap
-   * never deadlock. Answers one outcome per id, in the order given. Without it the server calls `claim` once per id, in
-   * byte order of id.
+   * never deadlock. A store may answer `busy` at once for a row another transaction holds, where `claim` would wait
+   * for it: one file must not hold up the rest of its batch. Answers one outcome per id, in the order given. Without it
+   * the server calls `claim` once per id, in byte order of id.
    */
   claimBatch?(ids: readonly string[], claim: string, now: Date, leaseMs: number): Promise<ClaimOutcome[]>;
   /**

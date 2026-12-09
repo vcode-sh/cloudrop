@@ -2,7 +2,6 @@
 // every row it writes so a failure can undo them (memory-store.ts).
 
 import type {
-  ClaimOutcome,
   CloudropStore,
   Completion,
   FileRecordStatus,
@@ -10,6 +9,7 @@ import type {
   ReserveOutcome,
   Transition,
 } from "../server/store.ts";
+import { batchMethods, claimRow } from "./memory-store-batch.ts";
 import { erasureMethods } from "./memory-store-erasure.ts";
 import { readMethods, toRecord } from "./memory-store-reads.ts";
 import type { RawFileRow, RawUsageRow } from "./store-rows.ts";
@@ -25,10 +25,13 @@ export interface Write {
 }
 
 export type Atomic = <T>(method: string, body: (write: Write) => T) => Promise<T>;
-type Methods = Omit<CloudropStore<never>, "transaction"> & Required<Pick<CloudropStore<never>, "listAll">>;
+type Methods = Required<Omit<CloudropStore<never>, "transaction">>;
 
 /** The counters alone, without the erase mark. */
-type Counters = Omit<OwnerUsage, "erasure">;
+export type Counters = Omit<OwnerUsage, "erasure">;
+
+/** Adds `delta` to an owner's counters in the same unit as the status change; rows without an owner count nowhere. */
+export type Adjust = (write: Write, owner: string | null, delta: Partial<Counters>, now: Date) => void;
 
 const ZERO: Counters = { reservedBytes: 0, activeBytes: 0, files: 0 };
 const RESERVING: ReadonlySet<FileRecordStatus> = new Set(["pending", "completing"]);
@@ -57,8 +60,7 @@ export function storeMethods(tables: MemoryTables, atomic: Atomic): Methods {
     return { reservedBytes, activeBytes, files };
   };
 
-  /** Adds `delta` to an owner's counters in the same unit as the status change; rows without an owner count nowhere. */
-  function adjust(write: Write, owner: string | null, delta: Partial<Counters>, now: Date): void {
+  const adjust: Adjust = (write, owner, delta, now) => {
     // Nothing to move (an owner-less row, or leaving an ended status): the usage row is not written at all.
     if (owner === null || Object.keys(delta).length === 0) return;
     const counts = countsOf(owner);
@@ -69,7 +71,7 @@ export function storeMethods(tables: MemoryTables, atomic: Atomic): Methods {
       files: counts.files + (delta.files ?? 0),
       updatedAt: now,
     });
-  }
+  };
 
   /** What leaving `from` takes off the owner's counters. */
   const releaseFrom = (from: FileRecordStatus, size: number): Partial<Counters> => {
@@ -85,6 +87,7 @@ export function storeMethods(tables: MemoryTables, atomic: Atomic): Methods {
   return {
     ...readMethods(tables),
     ...erasureMethods(tables, atomic, rowOf),
+    ...batchMethods(tables, atomic, adjust),
     reserve: ({ owner, limit, expiresAt, requestKey, files: accepted }, now) =>
       atomic("reserve", (write): ReserveOutcome[] => {
         if (accepted.length === 0) return [];
@@ -115,6 +118,8 @@ export function storeMethods(tables: MemoryTables, atomic: Atomic): Methods {
           if (files.has(file.id)) throw new Error(`A file row with the id "${file.id}" already exists.`);
           write.file({
             ...file,
+            fileMetadata: file.fileMetadata ?? null,
+            confirmRetryUntil: null,
             owner,
             status: "pending",
             uploadId: null,
@@ -143,17 +148,7 @@ export function storeMethods(tables: MemoryTables, atomic: Atomic): Methods {
       }),
 
     claim: (id, claim, now, leaseMs) =>
-      atomic("claim", (write): ClaimOutcome => {
-        const row = files.get(id);
-        if (!row) return { kind: "missing" };
-        if (row.status === "completed") return { kind: "completed", record: toRecord(row) };
-        const leaseOver = (row.claimedAt?.getTime() ?? 0) < now.getTime() - leaseMs;
-        if (row.status === "pending" || (row.status === "completing" && leaseOver)) {
-          write.file({ ...row, status: "completing", claim, claimedAt: now, updatedAt: now });
-          return { kind: "claimed" };
-        }
-        return row.status === "completing" ? { kind: "busy" } : { kind: "ended", record: toRecord(row) };
-      }),
+      atomic("claim", (write) => claimRow(files.get(id), write, { claim, now, leaseMs })),
 
     release: (id, claim, now) =>
       atomic("release", (write) => {

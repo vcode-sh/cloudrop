@@ -14,13 +14,18 @@ export const RENAMED: TableNames = { files: "renamed_files", usage: "renamed_usa
 const BROKEN: TableNames = { files: "broken_files", usage: "broken_usage" };
 /** Never created. */
 const ABSENT: TableNames = { files: "absent_files", usage: "absent_usage" };
+/** The files table alone: its usage table is dropped, for the store that keeps no counters. */
+const UNTRACKED: TableNames = { files: "untracked_files", usage: "untracked_usage" };
 /** Dropped from the broken files table: a column in the middle, so the schema check must look past the first. */
 const DROPPED = "result";
 
 const FAILURE = "Injected failure: the usage table refused this write.";
 
-/** Builds the store under test over the tables of these names (the defaults when none are given). */
-export type StoreFactory = (tables?: TableNames) => CloudropStore<unknown>;
+/**
+ * Builds the store under test over the tables of these names (the defaults when none are given), with
+ * `usageTracking` when it is given.
+ */
+export type StoreFactory = (tables?: TableNames, usageTracking?: "external") => CloudropStore<unknown>;
 
 /** A trigger on the default usage table that fails the first write after it is armed, and passes every later one. */
 async function armPostgres(db: PostgresTestDatabase, schema: string | undefined): Promise<void> {
@@ -87,8 +92,9 @@ export function sqlStoreTarget(
       await db.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await db.query(`CREATE SCHEMA "${schema}"`);
     }
-    for (const tables of [undefined, RENAMED, BROKEN]) await db.createTables(inSchema(tables));
+    for (const tables of [undefined, RENAMED, BROKEN, UNTRACKED]) await db.createTables(inSchema(tables));
     await db.query(`ALTER TABLE ${qualified(schema, BROKEN.files)} DROP COLUMN ${DROPPED}`);
+    await db.query(`DROP TABLE ${qualified(schema, UNTRACKED.usage)}`);
     return {
       store: storeOver(inSchema()),
       raw: rawTables(db, inSchema()),
@@ -98,6 +104,7 @@ export function sqlStoreTarget(
         renamed: { store: storeOver(inSchema(RENAMED)), raw: rawTables(db, inSchema(RENAMED)) },
         missingColumn: { store: storeOver(inSchema(BROKEN)), table: BROKEN.files, column: DROPPED },
         missingTable: { store: storeOver(inSchema(ABSENT)), table: ABSENT.files },
+        untracked: { store: storeOver(inSchema(UNTRACKED), "external"), raw: rawTables(db, inSchema(UNTRACKED)) },
       },
       // Postgres and D1 drop the tables at the next setup or with the file; SQLite's fixture closes the database.
       teardown: async () => {},

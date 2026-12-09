@@ -3,24 +3,27 @@
 // check their own condition and never read the previous one's row count, which D1 does not report reliably. Where a
 // usage change depends on a files change, the usage statement runs first, guarded on the files row's state before the
 // change: both statements then test the same unchanged condition, so they apply together or not at all, and a replay
-// with the same claim cannot count twice.
+// with the same claim cannot count twice. A store that keeps no counters (`tracked` false) leaves the usage statements
+// out of every batch.
 
 import type { NewFile } from "../../server/store.ts";
 import { type Binder, binder } from "./bind.ts";
 import { runStatement, type SqlStatement } from "./executor.ts";
 import { claimOutcome, RECOUNT, releaseFrom, transition } from "./outcomes.ts";
 import { type GuardedWrites, type SqlContext, selectRecord } from "./reads.ts";
-import { INSERT_COLUMNS, RECORD_COLUMNS, toRecord } from "./records.ts";
+import { insertColumns, toRecord } from "./records.ts";
+import { batchWrites } from "./sqlite-batch.ts";
 
 /** The database's clock in integer milliseconds, as reconcile is given no time. Valid on every SQLite version. */
 const NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
-export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
+export function sqliteWrites(context: SqlContext): GuardedWrites {
+  const { executor, tables, record, upgraded, tracked } = context;
   const { files, usage } = tables;
 
-  /** True unless the owner's usage row carries an erase mark (M12-O2); always true without an owner. */
+  /** True unless the owner's usage row carries an erase mark (M12-O2); always true without an owner or the table. */
   const notErased = (b: Binder, owner: string | null) =>
-    owner === null
+    owner === null || !tracked
       ? "1"
       : `NOT EXISTS (SELECT 1 FROM ${usage} WHERE owner = ${b.text(owner)} AND erase_requested_at IS NOT NULL)`;
 
@@ -28,7 +31,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
   const completion = (counted: SqlStatement | null, update: SqlStatement, id: string): SqlStatement[] => [
     ...(counted ? [counted] : []),
     { sql: `${update.sql} RETURNING id`, params: update.params },
-    selectRecord("sqlite", files, id),
+    selectRecord(context, id),
   ];
 
   /** Runs a transition's statements and reads the transition from the last two. */
@@ -41,6 +44,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
    * complete's `replace`: the owner's other completed files on the route end as deleted, their usage first while they
    * are still completed. Both statements require the new file to be completing with this claim, as the completion's
    * own statements after them do, so the batch applies whole or not at all. A file without an owner matches nothing.
+   * The files statement is the last one.
    */
   function replacedStatements(id: string, claim: string, now: Date): SqlStatement[] {
     // The other completed files of f's owner on f's route.
@@ -59,13 +63,13 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
         updated_at = ${b.time(now)}
       WHERE status = 'completed' AND id <> ${b.text(id)} AND owner = ${completing("owner")}
         AND route = ${completing("route")}
-      RETURNING ${RECORD_COLUMNS}`);
-    return [count, end];
+      RETURNING ${record}`);
+    return tracked ? [count, end] : [end];
   }
 
   /** The usage `UPDATE` (or none, for `set` null) for the owner of file `id` while it is in `from`; f is that row. */
   function usageFor(set: string | null, id: string, from: string, now: Date, guard?: (b: Binder) => string) {
-    if (set === null) return null;
+    if (set === null || !tracked) return null;
     const b = binder("sqlite");
     return b.statement(`UPDATE ${usage} SET ${set}, updated_at = ${b.time(now)} FROM ${files} AS f
       WHERE f.id = ${b.text(id)} AND f.status = ${b.text(from)} ${guard?.(b) ?? ""} AND ${usage}.owner = f.owner`);
@@ -85,7 +89,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
     const b = binder("sqlite");
     const end = b.statement(`UPDATE ${files} SET status = 'aborted', ended_at = ${b.time(now)},
       updated_at = ${b.time(now)} WHERE ${superseded(b)}`);
-    if (owner === null) return [end];
+    if (owner === null || !tracked) return [end];
     const counter = binder("sqlite");
     const rows = (c: Binder) => `FROM ${files} WHERE ${superseded(c)}`;
     const count = counter.statement(`UPDATE ${usage}
@@ -95,23 +99,28 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
   }
 
   return {
+    ...batchWrites(context),
+
     async reserve({ owner, limit, expiresAt, requestKey, files: accepted }, now) {
       // The quota check reads the usage row as the earlier files of this batch left it; the same check guards the usage
       // write, which runs before anything else changes that row, so the two always agree. Every statement also reads
       // the erase mark, which nothing in the batch writes: one batch is one writer, so all of them see the same mark.
+      // No owner, or a store that keeps no counters: nothing to count, and no quota or erase mark to read.
+      const counting = owner !== null && tracked;
       const fits = (b: Binder, file: NewFile) =>
-        owner === null || limit === null
+        !counting || limit === null
           ? notErased(b, owner)
           : `${notErased(b, owner)} AND coalesce((SELECT reserved_bytes + active_bytes FROM ${usage}
               WHERE owner = ${b.text(owner)}), 0) + ${b.bigint(file.size)} <= ${b.bigint(limit)}`;
       const statements = accepted.flatMap((file) => {
         const row = binder("sqlite");
-        const insert = row.statement(`INSERT INTO ${files} (${INSERT_COLUMNS})
+        const insert = row.statement(`INSERT INTO ${files} (${insertColumns(upgraded)})
           SELECT ${row.text(file.id)}, ${row.text(file.route)}, ${row.text(file.key)}, ${row.text(owner)}, 'pending',
             ${row.text(file.name)}, ${row.text(file.type)}, ${row.bigint(file.size)}, ${row.text(file.metadata)},
             ${row.time(expiresAt)}, ${row.time(now)}, ${row.time(now)}, ${row.text(requestKey)}
+            ${upgraded ? `, ${row.text(file.fileMetadata ?? null)}` : ""}
           WHERE ${fits(row, file)} RETURNING id`);
-        if (owner === null) return [insert];
+        if (!counting) return [insert];
         const counter = binder("sqlite");
         // SQLite needs the WHERE before an upsert's ON CONFLICT, so the bare `1` stays when there is no limit.
         const count = counter.statement(`INSERT INTO ${usage} (owner, reserved_bytes, active_bytes, files, updated_at)
@@ -128,7 +137,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
       const marked = m.statement(`SELECT 1 AS erased WHERE NOT ${notErased(m, owner)}`);
       const [erased = [], ...results] = await executor.batch([marked, ...superseded, ...statements]);
       if (erased.length > 0) return accepted.map(() => "erased");
-      const step = owner === null ? 1 : 2;
+      const step = counting ? 2 : 1;
       const inserted = results.slice(superseded.length);
       return accepted.map((_, index) => ((inserted[index * step]?.length ?? 0) > 0 ? "reserved" : "over-quota"));
     },
@@ -140,7 +149,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
         WHERE id = ${b.text(id)} AND (status = 'pending'
           OR (status = 'completing' AND claimed_at < ${b.time(new Date(now.getTime() - leaseMs))}))
         RETURNING id`);
-      const [claimed, found] = await executor.batch([update, selectRecord("sqlite", files, id)]);
+      const [claimed, found] = await executor.batch([update, selectRecord(context, id)]);
       return claimOutcome((claimed?.length ?? 0) > 0, found?.[0]);
     },
 
@@ -158,8 +167,9 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
         completed_at = ${b.time(now)}, updated_at = ${b.time(now)}
         WHERE id = ${b.text(id)} AND status = 'completing' AND claim = ${b.text(claim)}`);
       if (replacing.length === 0) return { ...(await transitionBatch(counted, update, id)), replaced: [] };
-      const [, replaced = [], ...rest] = await executor.batch([...replacing, ...completion(counted, update, id)]);
-      const [updated, found] = rest.slice(-2);
+      const results = await executor.batch([...replacing, ...completion(counted, update, id)]);
+      const replaced = results[replacing.length - 1] ?? [];
+      const [updated, found] = results.slice(-2);
       const done = transition((updated?.length ?? 0) > 0, found?.[0]);
       return { ...done, replaced: done.changed ? replaced.map(toRecord) : [] };
     },
@@ -183,7 +193,7 @@ export function sqliteWrites({ executor, tables }: SqlContext): GuardedWrites {
       const b = binder("sqlite");
       const revoke = b.statement(`UPDATE ${files} SET status = 'aborted', ended_at = ${b.time(now)},
         updated_at = ${b.time(now)} WHERE owner = ${b.text(owner)} AND status = 'pending' RETURNING id`);
-      const [, revoked] = await executor.batch([count, revoke]);
+      const revoked = (await executor.batch(tracked ? [count, revoke] : [revoke])).at(-1);
       return revoked?.length ?? 0;
     },
 

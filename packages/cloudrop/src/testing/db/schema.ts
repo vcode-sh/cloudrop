@@ -77,7 +77,9 @@ export function schemaStatements(dialect: Dialect, tables?: Partial<TableNames>)
   completed_at ${time},
   ended_at ${time},
   cleaned_at ${time},
-  request_key ${text}
+  request_key ${text},
+  file_metadata ${text},
+  confirm_retry_until ${time}
 )`,
     index(["status", "expires_at"]),
     index(["status", "claimed_at"]),
@@ -86,6 +88,7 @@ export function schemaStatements(dialect: Dialect, tables?: Partial<TableNames>)
     index(["created_at"]),
     index(["key"]),
     index(["route", "request_key"]),
+    `${index(["status", "confirm_retry_until"])} WHERE confirm_retry_until IS NOT NULL`,
     `CREATE TABLE ${qualified(schema, usage)} (
   owner ${text} NOT NULL PRIMARY KEY,
   reserved_bytes ${bigint} NOT NULL${nonNegative("reserved_bytes")},

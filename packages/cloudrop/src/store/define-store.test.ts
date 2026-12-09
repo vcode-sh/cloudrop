@@ -1,5 +1,6 @@
 // defineStore (M12-S2): a hand-written store gets the store's code from it, and code from another copy of cloudrop is
-// refused or interoperates cleanly on refusal errors.
+// refused or interoperates cleanly on refusal errors. defineMinimalStore (M14-D8): a store with the nine lifecycle
+// methods alone serves an upload and the sweep, and names the api call a method it lacks would serve.
 
 import { describe, expect, it, vi } from "vitest";
 import { CloudropError } from "../errors.ts";
@@ -10,6 +11,7 @@ import { complete } from "../testing/complete-fixture.ts";
 import { memoryStore } from "../testing/memory-store.ts";
 import { serverFixture } from "../testing/server-fixture.ts";
 import { hello, owned, TEXT } from "../testing/store-fixture.ts";
+import { defineMinimalStore, type MinimalStore } from "./define-minimal-store.ts";
 import { defineStore } from "./define-store.ts";
 
 describe("defineStore", () => {
@@ -56,5 +58,57 @@ describe("defineStore", () => {
       { data: null, error: refusal },
       [],
     ]);
+  });
+});
+
+type Api = ReturnType<typeof serverFixture>["cloudrop"]["api"];
+
+describe("defineMinimalStore", () => {
+  /** The nine methods of an upload's life, copied by name from a memory store, and nothing else. */
+  function lifecycleOnly(): MinimalStore {
+    const { reserve, attach, get, claim, release, complete, end, stale, cleaned } = memoryStore();
+    return { reserve, attach, get, claim, release, complete, end, stale, cleaned };
+  }
+
+  it("serves an upload, its deletion and the sweep with the nine lifecycle methods alone", async () => {
+    const fixture = serverFixture({ owned }, { store: defineMinimalStore(lifecycleOnly()) });
+    const ticket = await fixture.single("owned", TEXT);
+    await fixture.send(ticket.put, hello);
+    await complete(fixture, ticket.token);
+    const { api } = fixture.cloudrop;
+    expect((await api.file(ticket.id)).data).toMatchObject({ id: ticket.id, owner: "u1", status: "completed" });
+    // The sweep asks the store for the owners being erased on every run: a store without marks has none.
+    expect((await api.sweep()).error).toBeNull();
+    expect(await api.usage("u1")).toEqual({
+      data: { reservedBytes: 0, activeBytes: 0, files: 0, erasure: null },
+      error: null,
+    });
+    // Deleted now; its object's own clean-up waits for the upload URL to run out, as with any store.
+    expect((await api.deleteFile(ticket.id)).data).toMatchObject({ id: ticket.id, deleted: true });
+    expect(fixture.logger.errors).toEqual([]);
+  });
+
+  it.each([
+    { call: "api.files", method: "list", run: (api: Api) => api.files({ owner: "u1" }) },
+    { call: "api.revokeUploads", method: "revoke", run: (api: Api) => api.revokeUploads("u1") },
+    { call: "api.eraseOwner", method: "markErasure", run: (api: Api) => api.eraseOwner("u1") },
+  ])("$call fails, and the log names the $method method the store lacks", async ({ call, method, run }) => {
+    const fixture = serverFixture({ owned }, { store: defineMinimalStore(lifecycleOnly()) });
+    expect((await run(fixture.cloudrop.api)).data).toBeNull();
+    expect(fixture.logger.errors.map(({ error }) => error)).toEqual([
+      expect.objectContaining({
+        code: "INVALID_CONFIG",
+        message: expect.stringMatching(new RegExp(`no ${method} method.*${call.replace(".", "\\.")}`)),
+      }),
+    ]);
+  });
+
+  it("keeps a method the store has of its own", async () => {
+    const usage = { reservedBytes: 1, activeBytes: 2, files: 3, erasure: null };
+    const fixture = serverFixture(
+      { owned },
+      { store: defineMinimalStore({ ...lifecycleOnly(), usage: async () => usage }) },
+    );
+    expect((await fixture.cloudrop.api.usage("u1")).data).toEqual(usage);
   });
 });

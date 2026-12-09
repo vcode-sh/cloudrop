@@ -45,6 +45,8 @@ type FileColumns = {
   endedAt: Time;
   cleanedAt: Time;
   requestKey: Text;
+  fileMetadata: Text;
+  confirmRetryUntil: Time;
 };
 
 type UsageColumns = {
@@ -115,6 +117,10 @@ export function cloudropPgTables(options: CloudropTablesOptions = {}): CloudropP
       cleanedAt: time("cleaned_at"),
       /** The idempotency key of the `/upload` that wrote the row: a retry with it supersedes the row while pending. */
       requestKey: text("request_key"),
+      /** The file's own validated metadata as JSON (the route's `fileMetadata` schema), or null. */
+      fileMetadata: text("file_metadata"),
+      /** When a failed completion may last be tried again (`confirmationRetryWindowMs`), or null. */
+      confirmRetryUntil: time("confirm_retry_until"),
     },
     (t) => [
       index(`${names.files}_status_expires_at_idx`).on(t.status, t.expiresAt),
@@ -124,6 +130,10 @@ export function cloudropPgTables(options: CloudropTablesOptions = {}): CloudropP
       index(`${names.files}_created_at_idx`).on(t.createdAt),
       index(`${names.files}_key_idx`).on(t.key),
       index(`${names.files}_route_request_key_idx`).on(t.route, t.requestKey),
+      // The sweep reads only the pending files whose retry deadline has passed.
+      index(`${names.files}_status_confirm_retry_until_idx`)
+        .on(t.status, t.confirmRetryUntil)
+        .where(sql`${t.confirmRetryUntil} IS NOT NULL`),
     ],
   );
   const usage = table(

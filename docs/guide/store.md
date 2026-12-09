@@ -117,7 +117,8 @@ its tables on its first call: a missing table or column is logged as `INVALID_CO
 retryable `SERVER_ERROR` until the tables are fixed. On Postgres, a role that may not read the tables is told that
 instead, with the grants the store needs: `SELECT, INSERT, UPDATE` on the files table, `SELECT, INSERT, UPDATE,
 DELETE` on the usage table, and `USAGE` on their schema when it is not `public`. Any other failure of that first
-read, such as a database that is down, is logged as the driver reported it.
+read, such as a database that is down, is logged as the driver reported it. The two columns 1.1 added are the
+exception: a files table without them is served as 1.0 served it ([Upgrading from 1.0](#upgrading-from-10)).
 
 | Adapter | Databases | Completions | Limits |
 | --- | --- | --- | --- |
@@ -251,14 +252,48 @@ export const store = defineStore(methods);
 ```
 
 The `CloudropStore` type lists all 18 methods, each with its contract; `createCloudrop` refuses a store missing any of
-them with `INVALID_CONFIG`, naming the method. `defineStore` returns the same object, so a class instance keeps its
-methods and `this`. Without it, the server logs `INVALID_CONFIG` at start saying so; every request then answers a
-retryable 500 (`SERVER_ERROR`, the server is not ready) and every `api` call answers that `INVALID_CONFIG`. An
-adapter's store needs no `defineStore`, and a copy made with spread (`{ ...store, get: logged(store.get) }`) keeps what
-it carries, the routes of a `transaction: true` store's `route()` included. A copy made any other way, such as from
-`Object.entries`, does not: wrap that copy with `defineStore` too (a `transaction: true` store must be copied with
-spread). Spread copies only an object's own properties, so a class instance loses its methods to it: wrap such a store
-in an object whose methods call it instead.
+them with `INVALID_CONFIG`, naming the method. Five more are optional, and the server works without them: `listAll` (for
+`api.allFiles`), `getMany`, `claimBatch` and `completeBatch` (one statement each for the files of a
+[`/complete-batch`](server.md); without them the server calls `get`, `claim` and `complete` once per file) and
+`retryUntil` (only a route's `confirmationRetryWindowMs` needs it). The adapters' stores have all five. `defineStore`
+returns the same object, so a class instance keeps its methods and `this`. Without it, the server logs `INVALID_CONFIG`
+at start saying so; every request then answers a retryable 500 (`SERVER_ERROR`, the server is not ready) and every `api`
+call answers that `INVALID_CONFIG`. An adapter's store needs no `defineStore`, and a copy made with spread (`{ ...store,
+get: logged(store.get) }`) keeps what it carries, the routes of a `transaction: true` store's `route()` included. A copy
+made any other way, such as from `Object.entries`, does not: wrap that copy with `defineStore` too (a `transaction:
+true` store must be copied with spread). Spread copies only an object's own properties, so a class instance loses its
+methods to it: wrap such a store in an object whose methods call it instead.
+
+#### Only the upload's life: `defineMinimalStore`
+
+An app that keeps upload rows in a table of its own, and counts and erases through its own tables, needs half of the
+18 methods. Write the nine an upload's life calls and wrap them with `defineMinimalStore`, which fills in the rest:
+
+```ts
+import { defineMinimalStore } from "cloudrop/store";
+
+export const store = defineMinimalStore({
+  /* reserve, attach, get, claim, release, complete, end, stale, cleaned */
+});
+```
+
+Uploads, completions, `/abort`, `api.file`, `api.deleteFile` and `api.sweep` then work. What it fills in answers what
+a store without counters and erase marks holds, or says which call needs the method:
+
+| Method | Filled in as | So |
+| --- | --- | --- |
+| `usage` | zeros, no erase mark | `api.usage` answers zeros |
+| `reconcile`, `owners` | `false`, an empty page | `api.reconcile` repairs nothing |
+| `erasing`, `erased`, `reopen` | an empty page, `false`, `false` | the sweep's erase pass finds no owner; `api.reopenOwner` answers `reopened: false` |
+| `list` | throws `INVALID_CONFIG` | `api.files`, `api.eraseOwner` and a `replace` route with `onDelete` need your own `list` |
+| `revoke` | throws `INVALID_CONFIG` | `api.revokeUploads` needs your own `revoke` |
+| `markErasure` | throws `INVALID_CONFIG` | `api.eraseOwner` needs your own erasure methods |
+
+A method your store has is kept, so add any of these when you need its call. A thrown `INVALID_CONFIG` is logged with
+the method's name, and the `api` call answers a retryable `SERVER_ERROR`, as for any store failure. Two things stay
+yours. `reserve` is given the `quota`'s `limit`: enforce it, or throw when it is not null, so a quota is never
+ignored silently. And `reserve` may be given `fileMetadata` with each file: keep it or leave it, since `onComplete`
+gets the value from the upload token either way. `defineStore` is unchanged, for a store with all 18 methods.
 
 ## Create the tables
 
@@ -310,7 +345,9 @@ CREATE TABLE "cloudrop_files" (
   completed_at timestamptz(3),
   ended_at timestamptz(3),
   cleaned_at timestamptz(3),
-  request_key text
+  request_key text,
+  file_metadata text,
+  confirm_retry_until timestamptz(3)
 );
 
 CREATE INDEX "cloudrop_files_status_expires_at_idx" ON "cloudrop_files" (status, expires_at);
@@ -326,6 +363,8 @@ CREATE INDEX "cloudrop_files_created_at_idx" ON "cloudrop_files" (created_at);
 CREATE INDEX "cloudrop_files_key_idx" ON "cloudrop_files" (key);
 
 CREATE INDEX "cloudrop_files_route_request_key_idx" ON "cloudrop_files" (route, request_key);
+
+CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
 
 CREATE TABLE "cloudrop_usage" (
   owner text NOT NULL PRIMARY KEY,
@@ -364,7 +403,9 @@ CREATE TABLE "cloudrop_files" (
   completed_at INTEGER,
   ended_at INTEGER,
   cleaned_at INTEGER,
-  request_key TEXT
+  request_key TEXT,
+  file_metadata TEXT,
+  confirm_retry_until INTEGER
 );
 
 CREATE INDEX "cloudrop_files_status_expires_at_idx" ON "cloudrop_files" (status, expires_at);
@@ -380,6 +421,8 @@ CREATE INDEX "cloudrop_files_created_at_idx" ON "cloudrop_files" (created_at);
 CREATE INDEX "cloudrop_files_key_idx" ON "cloudrop_files" (key);
 
 CREATE INDEX "cloudrop_files_route_request_key_idx" ON "cloudrop_files" (route, request_key);
+
+CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
 
 CREATE TABLE "cloudrop_usage" (
   owner TEXT NOT NULL PRIMARY KEY,
@@ -397,20 +440,21 @@ CREATE INDEX "cloudrop_usage_erasing_idx" ON "cloudrop_usage" (owner) WHERE eras
 Other table names: pass `tables: { files: "uploads", usage: "upload_usage" }` to the adapter (letters, digits and `_`)
 and rename them in the SQL, including the index and constraint names if you like.
 
-**Prisma, the CHECK constraints and the erasing index.** Prisma's schema language has no CHECK, and the shipped models
-leave out the partial index on the owners being erased, so `prisma migrate` creates the usage table without either.
-Run `prisma migrate dev --create-only`, add these lines to the generated `migration.sql` (the first on Postgres only,
-the second on Postgres and SQLite), then apply it:
+**Prisma, the CHECK constraints and the partial indexes.** Prisma's schema language has no CHECK and no partial index,
+so the shipped models leave out the index on the owners being erased and the one on retry deadlines, and
+`prisma migrate` creates the tables without them. Run `prisma migrate dev --create-only`, add these lines to the
+generated `migration.sql` (the first on Postgres only, the other two on Postgres and SQLite), then apply it:
 
 ```sql
 ALTER TABLE cloudrop_usage ADD CONSTRAINT cloudrop_usage_reserved_bytes_check CHECK (reserved_bytes >= 0), ADD CONSTRAINT cloudrop_usage_active_bytes_check CHECK (active_bytes >= 0), ADD CONSTRAINT cloudrop_usage_files_check CHECK (files >= 0);
 CREATE INDEX "cloudrop_usage_erasing_idx" ON "cloudrop_usage" (owner) WHERE erase_requested_at IS NOT NULL AND erased_at IS NULL;
+CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
 ```
 
 The names are the ones the plain SQL gets by default, so both routes end with the same schema. The store works without
-them: the CHECKs only guard the counters against a bug or a hand edit, and the index keeps the sweep's erase pass from
-reading every usage row. Prisma's `migrate diff` does not report the index missing or extra (checked with Prisma
-7.10), so it never proposes to drop it either.
+them: the CHECKs only guard the counters against a bug or a hand edit, and each index keeps a pass of the sweep from
+reading rows it has no work for (every usage row; every unfinished upload). Prisma's `migrate diff` does not report
+either index missing or extra (checked with Prisma 7.10), so it never proposes to drop them either.
 
 **Moving a SQLite database from the SQL to Prisma.** Prisma declares its `BigInt` columns `BIGINT` where the SQL says
 `INTEGER`. Both have INTEGER affinity, so storage and behaviour are the same, but Prisma's first `migrate dev` rebuilds
@@ -566,6 +610,68 @@ Either way, check that the index is valid, as [Upgrading from 0.5](#upgrading-fr
 methods `markErasure`, `erased`, `reopen` and `erasing`, and `reserve`'s new `"erased"` answer, before `createCloudrop`
 accepts it.
 
+### Upgrading from 1.0
+
+1.1 adds two nullable columns to `cloudrop_files` and one partial index:
+
+- `file_metadata` holds a file's own metadata, validated by its route's `fileMetadata` schema;
+- `confirm_retry_until` holds the deadline a route's `confirmationRetryWindowMs` gives a file whose completion failed;
+- the index lets the sweep find the files past that deadline without reading every unfinished upload.
+
+**The store works before the migration**, unlike the upgrade from 0.6, so 1.1 can be deployed first. On a table
+without the columns, every upload that uses neither option runs as it did in 1.0, and the store's records hold `null`
+for `fileMetadata` and `confirmRetryUntil`. Only two calls need a column: an `/upload` of a file with metadata of its
+own, and the record of a retry deadline. Each fails with `INVALID_CONFIG` in the log, which prints the SQL below for
+your dialect and table names, and the client gets a retryable `SERVER_ERROR`. So run the migration before you add
+`fileMetadata` or `confirmationRetryWindowMs` to a route. The other order works too: 1.0 ignores the new columns.
+
+The store reads which columns the table has on its first call, and again when a call needs one it did not find, so a
+running server picks the migration up without a restart, at its first upload that needs it. Until then that process
+still reads rows without the two columns.
+
+- **Plain SQL**, on Postgres, in a migration:
+
+  ```sql
+  ALTER TABLE "cloudrop_files" ADD COLUMN file_metadata text, ADD COLUMN confirm_retry_until timestamptz(3);
+  CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
+  ```
+
+  On SQLite or D1, which add one column per statement:
+
+  ```sql
+  ALTER TABLE "cloudrop_files" ADD COLUMN file_metadata TEXT;
+  ALTER TABLE "cloudrop_files" ADD COLUMN confirm_retry_until INTEGER;
+  CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;
+  ```
+
+- **Drizzle:** `cloudropPgTables()` and `cloudropSqliteTables()` declare both columns (`fileMetadata`,
+  `confirmRetryUntil`) and the index, so `drizzle-kit generate` writes the migration from your schema file as it is.
+- **Prisma:** add the two fields to your `CloudropFile` model, as the shipped models have them, run
+  `prisma migrate dev --create-only`, add the `CREATE INDEX` line above to the generated `migration.sql`, then apply
+  it with `prisma migrate dev`. On Postgres:
+
+  ```prisma
+  fileMetadata      String?   @map("file_metadata")
+  confirmRetryUntil DateTime? @map("confirm_retry_until") @db.Timestamptz(3)
+  ```
+
+  On SQLite, where the store keeps times as integer milliseconds:
+
+  ```prisma
+  fileMetadata      String? @map("file_metadata")
+  confirmRetryUntil BigInt? @map("confirm_retry_until")
+  ```
+
+Adding nullable columns rewrites no row on Postgres or SQLite, and is quick. The index holds no row until a
+completion fails on a route with `confirmationRetryWindowMs`, but a plain `CREATE INDEX` still reads the whole table
+once and blocks uploads meanwhile on a large Postgres table: build it by hand with `CREATE INDEX CONCURRENTLY`, in
+one of the two ways [Upgrading from 0.6](#upgrading-from-06) shows, and check that it is valid. The store works
+without the index, only slower: each sweep then reads every unfinished upload once more per page.
+
+With [`tables.schema`](#tables-in-another-schema) or table names of your own, put those names in the statements; the
+`INVALID_CONFIG` message prints them that way. A store you wrote yourself needs no change: `fileMetadata` in what
+`reserve` is given, and the methods `getMany`, `claimBatch`, `completeBatch` and `retryUntil`, are all optional.
+
 ### Tables in another schema
 
 On Postgres, pass the schema with the names: `tables: { schema: "app" }` (letters, digits and `_`). Every statement
@@ -660,6 +766,34 @@ createCloudrop({
 - A `quota` that throws, or answers something other than a non-negative whole number or null, refuses the upload with a
   retryable `SERVER_ERROR`: it fails closed.
 - With `quota` set, a route without `owner` logs a warning at startup: its uploads count against no one.
+
+### Counting in your own tables: `usageTracking: "external"`
+
+An app that already keeps its own storage ledger (several budgets per upload, file counts, plan tiers) pays for
+`cloudrop_usage` twice: a second set of counters that can drift from its own, and a row lock per owner on every
+`/upload` and completion. Build the store with `usageTracking: "external"` and it keeps the file rows only:
+
+```ts
+const store = sqlStore(pgExecutor(pool), { transaction: true, usageTracking: "external" });
+// drizzleStore(db, { dialect: "postgres", transaction: true, usageTracking: "external" })
+// prismaStore(prisma, { dialect: "postgres", transaction: true, usageTracking: "external" })
+```
+
+The store then never reads, writes or locks the usage table in any call, and the table need not exist: its first-call
+check reads `cloudrop_files` alone. Everything a row gives you stays: `onComplete` once, `/abort` that never deletes a
+completed file, `replace`, `revokeUploads`, `deleteFile`, the listings and the sweep. What the counters gave changes:
+
+| | With `usageTracking: "external"` |
+| --- | --- |
+| `quota` | Refused. An `/upload` whose owner has a limit fails with `INVALID_CONFIG` in the log and a retryable `SERVER_ERROR` for the client, rather than pass a limit nothing enforces. Remove `quota`, and admit or refuse files in the route's `admit` and `onComplete`, inside your own transaction. |
+| `api.usage(owner)` | Counted from the owner's rows on every call: exact, and as slow as reading every row the owner ever had. No erase mark. |
+| `api.reconcile()` | Repairs nothing and answers `{ checked: 0, repaired: 0 }`: there is no counter to drift. |
+| `api.eraseOwner(owner)` | Refused the same way as `quota`: the erase mark lives in the usage table. Refuse the owner's uploads in `authorize`, then call `api.revokeUploads(owner)` and `api.deleteFile` for each file `api.files` lists. `api.reopenOwner` answers `reopened: false`, and the sweep's erase pass finds no owner. |
+
+The default, `"internal"`, is what every store did before 1.1. Changing a running app from `"internal"` to
+`"external"` needs no migration: the usage table is left as it is and no longer read. Going back needs the counters
+rebuilt, with `api.reconcile({ owner })` for each owner that has files, since `api.reconcile()` alone only visits the
+owners that already have a usage row.
 
 ## `onComplete` with `tx`
 
@@ -1202,13 +1336,15 @@ stability guide allows new members of a union: list the statuses a query wants
 | `type` | `text` | `TEXT` | The type it was sent as, which `/complete` verified. |
 | `size` | `bigint` | `INTEGER` | Its size in bytes. |
 | `metadata` | `text`, null | `TEXT`, null | The route's validated metadata as JSON, or NULL. |
+| `file_metadata` | `text`, null | `TEXT`, null | The file's own validated metadata as JSON (the route's `fileMetadata`), or NULL. Since 1.1. |
 | `result` | `text`, null | `TEXT`, null | What `onComplete` returned, as JSON, or NULL. Set only on `completed` and `deleted` rows. |
 | `claimed_at` | `timestamptz(3)`, null | `INTEGER`, null | When a `/complete` claimed the file to complete it. |
-| `expires_at` | `timestamptz(3)` | `INTEGER` | Its upload token's deadline, 24 hours after `/upload`. |
+| `expires_at` | `timestamptz(3)` | `INTEGER` | Its upload token's deadline: 24 hours after `/upload`, or the route's `tokenTtlSeconds`. |
 | `created_at` | `timestamptz(3)` | `INTEGER` | When `/upload` accepted it. |
 | `completed_at` | `timestamptz(3)`, null | `INTEGER`, null | When its completion was recorded. |
 | `ended_at` | `timestamptz(3)`, null | `INTEGER`, null | When it was deleted, aborted, expired, rejected or failed. |
 | `cleaned_at` | `timestamptz(3)`, null | `INTEGER`, null | When the bucket was proven to hold nothing more of it. |
+| `confirm_retry_until` | `timestamptz(3)`, null | `INTEGER`, null | When a failed completion may last be tried again (the route's `confirmationRetryWindowMs`); NULL while none has failed. Kept as set once the file completes or ends. Since 1.1. |
 
 | `cloudrop_usage` | Postgres | SQLite and D1 | Holds |
 | --- | --- | --- | --- |
@@ -1234,6 +1370,10 @@ Which time columns a row has set follows from its status, on every backend:
 
 - **`updated_at`** exists on both tables and moves when cloudrop writes the row, but when it moves is not promised: it
   is no watermark for "every row changed since".
+- **`cloudrop_usage` is empty, or missing, with `usageTracking: "external"`**
+  ([Counting in your own tables](#counting-in-your-own-tables-usagetracking-external)). Count from `cloudrop_files`
+  then: an owner's stored bytes are `sum(size)` over its `completed` rows, and the
+  [usage recipe](#usage-per-owner) answers nothing.
 - **Internal:** `upload_id`, `claim` and `request_key`, which may change meaning in a minor, and the indexes' names.
   That the indexes of [Create the tables](#create-the-tables) exist, on those columns, is guaranteed.
 - **A route you remove** from `routes` leaves its rows with its name. Keep it declared, with an `authorize` that
@@ -1504,7 +1644,9 @@ failed, reported, erasing, erased, cursor }`; pass `cursor` back to continue. It
   reservation released; then its multipart upload is aborted and its object deleted only when the object's
   `cloudrop-id` is this upload's. A completion stuck past its lease, and past its deadline plus `graceMs`, is ended as
   `failed` and **reported**, and its object is kept: its `onComplete` may have recorded it, so check each reported
-  file. The exception is an owner being erased: the same sweep's erase pass removes that object.
+  file. The exception is an owner being erased: the same sweep's erase pass removes that object. On a route with
+  `confirmationRetryWindowMs`, an upload whose completion failed is found the same way once its retry deadline plus
+  `graceMs` has passed, while its token still lives: the store answers it with the uploads past their tokens.
 - **Erase:** every owner [`eraseOwner`](#erasing-an-owner) marked and has not finished, by owner, each counting as one
   row of `limit`. Each is erased as `eraseOwner` erases it, with the sweep's `graceMs`, `signal` and `context`, and
   counted in `erasing`; those it finishes are counted in `erased` too. It deletes the owner's completed files, each
@@ -1550,7 +1692,8 @@ the store, a query being one statement or one batch:
 | … per unfinished upload it expires | 2 | 1 to 3 |
 | … per ended upload it cleans up | 1 | 1 to 3 |
 | … per owner it carries an erasure on | 12 with no files, 2 more per file, and 1 more per 100 files | 2 per file, and those that empty each `erase.prefixes` folder |
-| The first call in a new isolate | 2 more, the check of the tables | none |
+| `getMany`, `claimBatch` or `completeBatch`, for up to 100 files | 1 each | none |
+| The first call in a new isolate | 2 more, the check of the tables (1 with `usageTracking: "external"`; 5 while `cloudrop_files` lacks [1.1's columns](#upgrading-from-10)) | none |
 
 - **The sweep is what needs a bound.** With no owner being erased, `api.sweep({ limit: 400 })` makes at most 804
   queries and 1,200 requests to the bucket, under the Paid limits whatever the rows are; `all: true` over a backlog
@@ -1578,19 +1721,21 @@ the store, a query being one statement or one batch:
 ## Postgres notes
 
 - **Isolation:** READ COMMITTED, the default. See [`onComplete` with `tx`](#oncomplete-with-tx).
-- **Deadlocks:** the store's own statements lock a file's row before its owner's usage row. Where one needs several
-  file rows, a retried `/upload` takes them in byte order of id, `revokeUploads` takes only the rows nobody holds and
-  then waits for the others one at a time, and a `replace` completion takes its owner's turn first. So the requests
-  cloudrop's client sends never deadlock each other. A client of your own can still build one: it completes two files
-  of one `/upload` while it asks that `/upload` again with the same `idempotencyKey`. A transaction of your own over
-  these tables can too: lock a file's row before the usage row, and never wait for a second file row. A store call
-  that Postgres ends to break a deadlock or a serialization conflict (`40P01`, `40001`) is run once more. So is a
-  completion in a transaction (`transaction: true`): everything it wrote rolled back, `onComplete`'s and `onDelete`'s
-  writes through `tx` included, and both hooks run again, which is why whatever else they do must be
-  [safe to repeat](server.md#make-hooks-idempotent). A deadlock that ends one of your own statements inside
-  `onComplete` is `onComplete`'s throw: the completion rolls back and the client's `/complete` retries. If the second
-  run fails too, the call answers a retryable `SERVER_ERROR`; check `error` after `revokeUploads` at sign-out and
-  call it again, since the uploads it had already ended stay ended.
+- **Deadlocks:** the store's own statements lock a file's row before its owner's usage row. Where one needs several file
+  rows, a retried `/upload` takes them in byte order of id, `revokeUploads` takes only the rows nobody holds and then
+  waits for the others one at a time, and a `replace` completion takes its owner's turn first. A batch of completions
+  (`claimBatch`, `completeBatch`) takes its file rows in byte order of id whatever order they were sent in, and a claim
+  of several never waits for a row another completion holds: that file is answered busy at once and the rest of the
+  batch goes on. So the requests cloudrop's client sends never deadlock each other. A client of your own can still build
+  one: it completes two files of one `/upload` while it asks that `/upload` again with the same `idempotencyKey`. A
+  transaction of your own over these tables can too: lock a file's row before the usage row, and never wait for a second
+  file row. A store call that Postgres ends to break a deadlock or a serialization conflict (`40P01`, `40001`) is run
+  once more. So is a completion in a transaction (`transaction: true`): everything it wrote rolled back, `onComplete`'s
+  and `onDelete`'s writes through `tx` included, and both hooks run again, which is why whatever else they do must be
+  [safe to repeat](server.md#make-hooks-idempotent). A deadlock that ends one of your own statements inside `onComplete`
+  is `onComplete`'s throw: the completion rolls back and the client's `/complete` retries. If the second run fails too,
+  the call answers a retryable `SERVER_ERROR`; check `error` after `revokeUploads` at sign-out and call it again, since
+  the uploads it had already ended stay ended.
 - **Tables outside `public`:** pass `tables: { schema: "app" }`, or set the search path; see
   [Tables in another schema](#tables-in-another-schema).
 - **Connection pools:** with `transaction: true`, a completion holds one connection and the file's row lock for the
@@ -1639,6 +1784,10 @@ the store, a query being one statement or one batch:
   SQLite and D1 have no such statistics, so there the walk is fixed: a status or a route that very few files have
   reads most or all of them (22 to 72 ms at 300,000 files, and D1 bills the rows read). For frequent narrow searches
   over many files, keep a query and an index of your own, such as a trigram index on Postgres.
+- **`api.usage` without counters reads the owner's rows.** With `usageTracking: "external"` the store has no counter
+  to read, so each `api.usage(owner)` sums the owner's rows: every row the owner ever had, ended ones included, found
+  through the `(owner, status, created_at)` index (not measured; D1 bills the rows read). Show usage from your own
+  ledger, and keep `api.usage` for checks.
 - **Clock skew.** The lease and the grace periods are minutes, far above normal skew between servers. `eraseOwner`
   tells an upload that began during a run by the time in its row, which is the clock of the server that took the
   upload, so skew reaches it both ways. A server whose clock runs ahead can delay `done` by that much: a file it

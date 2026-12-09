@@ -6,9 +6,9 @@ import { at, EXPIRES, LEASE, MINUTE, newFile, pendingRow, type StoreSuite, usage
 export function reserveCases(suite: StoreSuite): void {
   const { rawFile, seed, advance } = suite;
 
-  it("reserve writes one pending row per file and adds their bytes to the owner's reserved bytes", async () => {
+  it("reserve writes one pending row per file, with its own metadata, and adds their bytes to the owner's reserved bytes", async () => {
     const { store, raw } = suite;
-    const first = { ...newFile("f-1", 1024), metadata: '{"album":"summer"}' };
+    const first = { ...newFile("f-1", 1024), metadata: '{"album":"summer"}', fileMetadata: '{"width":800}' };
     const second = newFile("f-2", 2048);
     const outcomes = await store.reserve(
       { owner: "u-1", limit: null, expiresAt: EXPIRES, requestKey: null, files: [first, second] },
@@ -31,6 +31,7 @@ export function reserveCases(suite: StoreSuite): void {
       completedAt: null,
       endedAt: null,
       cleanedAt: null,
+      confirmRetryUntil: null,
     });
     expect(await store.get("missing")).toBeNull();
   });

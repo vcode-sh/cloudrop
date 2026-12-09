@@ -14,12 +14,16 @@ describe("D1 through Drizzle", () => {
   const db = useD1Database();
   describeStoreContract(
     "drizzle, D1",
-    sqlStoreTarget(db, (tables) => drizzleStore(drizzle(db.binding), { dialect: "sqlite", tables }), {
-      transaction:
-        "D1 has no interactive transaction: a batch is the only atomic unit, so onComplete cannot share one with the claim.",
-      failureInjection:
-        "D1 cannot register a user function, so no trigger can fail one usage write and then let the next one through.",
-    }),
+    sqlStoreTarget(
+      db,
+      (tables, usageTracking) => drizzleStore(drizzle(db.binding), { dialect: "sqlite", tables, usageTracking }),
+      {
+        transaction:
+          "D1 has no interactive transaction: a batch is the only atomic unit, so onComplete cannot share one with the claim.",
+        failureInjection:
+          "D1 cannot register a user function, so no trigger can fail one usage write and then let the next one through.",
+      },
+    ),
   );
 
   describe("drizzleStore", () => {

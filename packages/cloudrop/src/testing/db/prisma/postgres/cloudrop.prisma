@@ -3,26 +3,28 @@
 // has no CHECK constraints: add the counters' `CHECK (… >= 0)` from the SQL DDL to the generated migration.
 
 model CloudropFile {
-  id          String    @id
-  route       String
-  key         String
-  owner       String?
-  status      String
-  name        String
-  type        String
-  size        BigInt
-  uploadId    String?   @map("upload_id")
-  metadata    String?
-  result      String?
-  claim       String?
-  claimedAt   DateTime? @map("claimed_at") @db.Timestamptz(3)
-  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
-  createdAt   DateTime  @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @map("updated_at") @db.Timestamptz(3)
-  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
-  endedAt     DateTime? @map("ended_at") @db.Timestamptz(3)
-  cleanedAt   DateTime? @map("cleaned_at") @db.Timestamptz(3)
-  requestKey  String?   @map("request_key")
+  id                String    @id
+  route             String
+  key               String
+  owner             String?
+  status            String
+  name              String
+  type              String
+  size              BigInt
+  uploadId          String?   @map("upload_id")
+  metadata          String?
+  result            String?
+  claim             String?
+  claimedAt         DateTime? @map("claimed_at") @db.Timestamptz(3)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt         DateTime  @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @map("updated_at") @db.Timestamptz(3)
+  completedAt       DateTime? @map("completed_at") @db.Timestamptz(3)
+  endedAt           DateTime? @map("ended_at") @db.Timestamptz(3)
+  cleanedAt         DateTime? @map("cleaned_at") @db.Timestamptz(3)
+  requestKey        String?   @map("request_key")
+  fileMetadata      String?   @map("file_metadata")
+  confirmRetryUntil DateTime? @map("confirm_retry_until") @db.Timestamptz(3)
 
   @@index([status, expiresAt])
   @@index([status, claimedAt])
@@ -34,7 +36,8 @@ model CloudropFile {
   @@map("cloudrop_files")
 }
 
-// The partial index cloudrop_usage_erasing_idx is outside Prisma's schema too: add it to the migration as the guide shows.
+// The partial indexes cloudrop_files_status_confirm_retry_until_idx and cloudrop_usage_erasing_idx are outside Prisma's
+// schema too: add them to the migration as the guide shows.
 model CloudropUsage {
   owner            String    @id
   reservedBytes    BigInt    @map("reserved_bytes")

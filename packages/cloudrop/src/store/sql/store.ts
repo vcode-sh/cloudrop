@@ -8,8 +8,10 @@ import { erasureMethods } from "./erasure.ts";
 import { isLockTimeout, onceMoreAfterConflict, type SqlExecutor } from "./executor.ts";
 import { postgresWrites } from "./postgres.ts";
 import { type SqlContext, type StoreMethods, singleStatementMethods } from "./reads.ts";
+import { recordColumns } from "./records.ts";
 import { sqliteWrites } from "./sqlite.ts";
-import { checkSchema, quoteTables, type StoreTables, tableNames } from "./tables.ts";
+import { checkSchema, quoteTables, type StoreTables, tableNames, upgradeNeeded } from "./tables.ts";
+import { untrackedMethods } from "./untracked.ts";
 
 export interface SqlStoreOptions {
   /**
@@ -24,6 +26,13 @@ export interface SqlStoreOptions {
    * a lease and no connection.
    */
   transaction?: boolean;
+  /**
+   * Who counts each owner's bytes. `"internal"` (the default): the store, in its usage table, which `quota`,
+   * `api.usage` and `api.eraseOwner` rely on. `"external"`: your app, in its own tables. The store then never reads,
+   * writes or locks the usage table, which need not exist: it keeps the file rows only, a `quota` is refused,
+   * `api.usage` counts the owner's rows on every call and `api.eraseOwner` is refused.
+   */
+  usageTracking?: "internal" | "external";
 }
 
 const NEEDS_POSTGRES =
@@ -34,37 +43,69 @@ const NEEDS_TRANSACTION =
 /** Postgres waits at most this long for a row lock inside a transaction; a claim that waits longer is `busy`. */
 const LOCK_TIMEOUT = "2s";
 
+type Target = SqlContext["executor"];
+/** What a store is built over, whatever its files table holds: `upgraded` and `record` are added per call. */
+type Base = Omit<SqlContext, "executor" | "upgraded" | "record">;
+
 function methodsOver(context: SqlContext): StoreMethods {
   const writes = context.dialect === "postgres" ? postgresWrites(context) : sqliteWrites(context);
-  return { ...singleStatementMethods(context), ...erasureMethods(context), ...writes };
+  const methods = { ...singleStatementMethods(context), ...erasureMethods(context), ...writes };
+  return context.tracked ? methods : { ...methods, ...untrackedMethods(context, methods.reserve) };
 }
 
 /**
- * The same methods, each waiting for `ready` first. A call that Postgres ended to break a deadlock or a serialization
- * conflict (40P01, 40001) runs once more: it wrote nothing. The store's own statements cannot deadlock each other for
- * the requests cloudrop's client sends (M11-R240); an app's own transaction over these tables can (M11-R61).
+ * The methods over `target`, built once for each state of the files table: with 1.1's columns (`upgraded`) and
+ * without them.
  */
-function afterCheck(methods: StoreMethods, ready: () => Promise<void>): StoreMethods {
+function methodSets(base: Base, target: Target): (upgraded: boolean) => StoreMethods {
+  const sets = new Map<boolean, StoreMethods>();
+  return (upgraded) => {
+    const built =
+      sets.get(upgraded) ?? methodsOver({ ...base, executor: target, upgraded, record: recordColumns(upgraded) });
+    sets.set(upgraded, built);
+    return built;
+  };
+}
+
+/** True for the two calls that write one of 1.1's columns: a reserve of a file with metadata of its own, and retryUntil. */
+function needsUpgrade(method: string, args: readonly unknown[]): boolean {
+  if (method === "retryUntil") return true;
+  if (method !== "reserve") return false;
+  const [{ files }] = args as Parameters<StoreMethods["reserve"]>;
+  return files.some((file) => file.fileMetadata != null);
+}
+
+/**
+ * The methods of `setFor`, each deferred until `serving` has answered which set serves the call (or refused it), and
+ * then run through `unit`.
+ */
+function deferred(
+  setFor: (upgraded: boolean) => StoreMethods,
+  serving: (method: string, args: readonly unknown[]) => Promise<boolean>,
+  unit: <T>(call: () => Promise<T>) => Promise<T>,
+): StoreMethods {
   const checked: Record<string, (...args: never[]) => Promise<unknown>> = {};
-  for (const [name, method] of Object.entries(methods) as [string, (...args: never[]) => Promise<unknown>][]) {
+  for (const name of Object.keys(setFor(true))) {
     checked[name] = async (...args) => {
-      await ready();
-      return onceMoreAfterConflict(() => method(...args));
+      const methods = setFor(await serving(name, args));
+      const method = methods[name as keyof StoreMethods] as (...args: never[]) => Promise<unknown>;
+      return unit(() => method(...args));
     };
   }
-  // Every key of `methods` was copied with its own signature, only deferred.
+  // Every key of the set was copied with its own signature, only deferred.
   return checked as unknown as StoreMethods;
 }
 
 /**
  * A store over SQL tables. Each method is one atomic unit (one statement on Postgres, one batch on SQLite), but
  * Postgres's `revoke`, which ends each row a completion holds in a unit of its own once that row is free. The schema
- * is checked once, on the first call, and a missing table or column fails that call with `INVALID_CONFIG`. With
- * `transaction: true` the store has `transaction` too, from the executor's: inside it a claim waits at most 2 seconds for
- * Postgres's row lock, so an overlapping `/complete` answers `busy` instead of waiting for `onComplete` to finish; the
- * app's own statements through `tx` keep the lock timeout their session had. A transaction Postgres ends as a conflict
- * runs once more, `onComplete` with it. Postgres must run at its default isolation, READ COMMITTED: claims, quota and
- * reconcile rely on its re-reading of a row they waited for.
+ * is checked once, on the first call, and a missing table or column fails that call with `INVALID_CONFIG`. A files
+ * table without the two columns 1.1 added is served as 1.0 served it; only a call that needs them is refused, with the
+ * SQL that adds them. With `transaction: true` the store has `transaction` too, from the executor's: inside it a claim
+ * waits at most 2 seconds for Postgres's row lock, so an overlapping `/complete` answers `busy` instead of waiting for
+ * `onComplete` to finish; the app's own statements through `tx` keep the lock timeout their session had. A transaction
+ * Postgres ends as a conflict runs once more, `onComplete` with it. Postgres must run at its default isolation,
+ * READ COMMITTED: claims, quota and reconcile rely on its re-reading of a row they waited for.
  */
 export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlStoreOptions = {}): CloudropStore<TTx> {
   const { dialect } = executor;
@@ -73,19 +114,40 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
       `The executor's dialect ${JSON.stringify(dialect)} is not supported. Use "postgres" or "sqlite".`,
     );
   }
+  const { usageTracking = "internal" } = options;
+  if (usageTracking !== "internal" && usageTracking !== "external") {
+    throw configError(
+      `usageTracking ${JSON.stringify(usageTracking)} is not supported. Use "internal", the default, or "external".`,
+    );
+  }
+  const tracked = usageTracking === "internal";
   const names = tableNames(options.tables, dialect);
-  const tables = quoteTables(names);
-  let schema: Promise<void> | undefined;
+  const base: Base = { dialect, tables: quoteTables(names), tracked };
+  // The 1.1 columns the files table lacks, read once: none after the upgrade (M14-D2).
+  let schema: Promise<string[]> | undefined;
   const ready = () => {
     // A failed check is not kept, so a fixed schema (or a database back up) is picked up by the next call.
-    schema ??= checkSchema(executor, names).catch((error: unknown) => {
+    schema ??= checkSchema(executor, names, tracked).catch((error: unknown) => {
       schema = undefined;
       throw error;
     });
     return schema;
   };
+  /**
+   * Whether the call runs on a files table with 1.1's columns. A call that needs them on a table read without them
+   * reads the table again first, so a migration run since then is picked up without a restart, and is refused with
+   * the upgrade's SQL when they are still missing.
+   */
+  const serving = async (method: string, args: readonly unknown[]): Promise<boolean> => {
+    if ((await ready()).length === 0) return true;
+    if (!needsUpgrade(method, args)) return false;
+    schema = undefined;
+    const absent = await ready();
+    if (absent.length > 0) throw upgradeNeeded(dialect, names, absent);
+    return true;
+  };
   // The store's code travels on the store object, so a copy with spread, the transaction's below included, keeps it.
-  const store: CloudropStore<TTx> = defineStore(afterCheck(methodsOver({ executor, dialect, tables }), ready));
+  const store: CloudropStore<TTx> = defineStore(deferred(methodSets(base, executor), serving, onceMoreAfterConflict));
   if (!options.transaction) return store;
   if (dialect !== "postgres") throw configError(NEEDS_POSTGRES);
   if (!executor.transaction) throw configError(NEEDS_TRANSACTION);
@@ -93,7 +155,14 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
   return {
     ...store,
     async transaction<T>(run: (tx: TTx, store: StoreMethods) => Promise<T>): Promise<T> {
-      await ready();
+      const absent = await ready();
+      // Inside the transaction nothing reads the schema again: that read would need a second connection while this
+      // one is held. A call that needs a missing column is refused, and the next call outside checks again.
+      const inside = async (method: string, args: readonly unknown[]): Promise<boolean> => {
+        if (absent.length === 0 || !needsUpgrade(method, args)) return absent.length === 0;
+        schema = undefined;
+        throw upgradeNeeded(dialect, names, absent);
+      };
       // A transaction Postgres ended as a conflict rolled back whole, the writes `run` made through tx included, so it
       // runs once more from the start, as every other call of the store does (M11-R241).
       return onceMoreAfterConflict(async () => {
@@ -101,12 +170,12 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
         let answer: { value: T } | undefined;
         try {
           return await transaction<T>(async (inner, tx) => {
-            const methods = methodsOver({ executor: inner, dialect, tables });
+            const methods = deferred(methodSets(base, inner), inside, (call) => call());
             // The cap covers the claim alone: onComplete's own statements through tx then run at whatever lock
             // timeout the session had, restored exactly (a session-level SET included, which DEFAULT would drop).
             // Another /complete holding the row lock past the cap makes the row busy, not broken. The CTE is
             // materialized so the saved value is read before set_config changes it. Transaction mode is Postgres
-            // only (checked above).
+            // only (checked above). claimBatch needs no cap: it never waits for a row.
             const claim: StoreMethods["claim"] = async (...args) => {
               const [row] = await inner.query(
                 `WITH before AS MATERIALIZED (SELECT current_setting('lock_timeout') AS saved)

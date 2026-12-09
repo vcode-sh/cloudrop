@@ -65,7 +65,11 @@ type Checks = { [K in keyof Store]?: (answer: Answer<K>) => void };
 
 const CHECKS: Checks = {
   get: (record) => record && expectWellFormed(record),
+  getMany: (records) => expectWellFormed(...records),
   claim: (outcome) => "record" in outcome && expectWellFormed(outcome.record),
+  claimBatch: (outcomes) =>
+    expectWellFormed(...outcomes.flatMap((outcome) => ("record" in outcome ? [outcome.record] : []))),
+  completeBatch: (transitions) => expectWellFormed(...transitions.flatMap(({ record }) => (record ? [record] : []))),
   complete: ({ record, replaced }) => expectWellFormed(...(record ? [record] : []), ...replaced),
   end: ({ record }) => record && expectWellFormed(record),
   stale: ({ records }) => expectWellFormed(...records),

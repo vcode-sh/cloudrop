@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe } from "vitest";
 import type { CloudropStore } from "../server/store.ts";
 import { atomicityCases } from "./store-contract/atomicity.ts";
+import { batchCases } from "./store-contract/batch.ts";
 import { claimCases } from "./store-contract/claim.ts";
 import { endCases } from "./store-contract/end.ts";
 import { erasureCases } from "./store-contract/erasure.ts";
@@ -55,6 +56,11 @@ export interface StoreTarget {
     missingColumn: { store: CloudropStore<unknown>; table: string; column: string };
     /** A store over tables that were never created; `table` is its files table. */
     missingTable: { store: CloudropStore<unknown>; table: string };
+    /**
+     * A store built with `usageTracking: "external"` over a files table alone, and a reader of that table: no usage
+     * table exists beside it, so a statement that names one fails.
+     */
+    untracked: { store: CloudropStore<unknown>; raw: RawTables };
   };
   /** Runs after every case, also a failed one: drop or empty what setup created. */
   teardown(): Promise<void>;
@@ -91,6 +97,7 @@ export function describeStoreContract(name: string, setup: SetupStore): void {
     reserveCases(suite);
     supersedeCases(suite);
     claimCases(suite);
+    batchCases(suite);
     endCases(suite);
     staleCases(suite);
     listCases(suite);

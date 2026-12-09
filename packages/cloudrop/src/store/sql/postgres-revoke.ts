@@ -9,7 +9,10 @@ import { onceMoreAfterConflict, runStatement } from "./executor.ts";
 import type { GuardedWrites, SqlContext } from "./reads.ts";
 import { toSafeInteger } from "./records.ts";
 
-export function revoking({ executor, tables }: SqlContext, end: GuardedWrites["end"]): GuardedWrites["revoke"] {
+export function revoking(
+  { executor, tables, tracked }: SqlContext,
+  end: GuardedWrites["end"],
+): GuardedWrites["revoke"] {
   const { files, usage } = tables;
   return async (owner, now) => {
     const b = binder("postgres");
@@ -21,11 +24,14 @@ export function revoking({ executor, tables }: SqlContext, end: GuardedWrites["e
         UPDATE ${files} SET status = 'aborted', ended_at = ${at}, updated_at = ${at}
         WHERE id IN (SELECT id FROM ${files} WHERE owner = ${who} AND status = 'pending' FOR UPDATE SKIP LOCKED)
         RETURNING id, size
-      ),
-      counted AS (
+      )${
+        tracked
+          ? `, counted AS (
         UPDATE ${usage} SET reserved_bytes = reserved_bytes - (SELECT sum(size) FROM revoked), updated_at = ${at}
         WHERE owner = ${who} AND EXISTS (SELECT 1 FROM revoked)
-      )
+      )`
+          : ""
+      }
       SELECT count(*) AS revoked, NULL AS id FROM revoked
       UNION ALL
       SELECT NULL, id FROM ${files}

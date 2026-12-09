@@ -8,15 +8,10 @@ import type { Completion } from "../../server/store.ts";
 import { binder } from "./bind.ts";
 import { runStatement } from "./executor.ts";
 import { type SqlContext, selectRecord } from "./reads.ts";
-import { RECORD_COLUMNS, toRecord } from "./records.ts";
+import { qualifiedColumns, toRecord } from "./records.ts";
 
-/** The record columns qualified with `alias`, for a statement that joins two copies of the files table. */
-const qualifiedColumns = (alias: string): string =>
-  RECORD_COLUMNS.split(", ")
-    .map((column) => `${alias}.${column}`)
-    .join(", ");
-
-export function replacingComplete({ executor, tables }: SqlContext) {
+export function replacingComplete(context: SqlContext) {
+  const { executor, tables, record, tracked } = context;
   const { files, usage } = tables;
 
   return async (id: string, claim: string, result: string | null, now: Date): Promise<Completion> => {
@@ -38,25 +33,28 @@ export function replacingComplete({ executor, tables }: SqlContext) {
     const sql = `WITH changed AS (
         UPDATE ${files} SET status = 'completed', result = ${b.text(result)}, completed_at = ${at}, updated_at = ${at}
         WHERE id = ${key} AND status = 'completing' AND claim = ${b.text(claim)}
-        RETURNING ${RECORD_COLUMNS}
+        RETURNING ${record}
       ),
       replaced AS (
         UPDATE ${files} AS f SET status = 'deleted', ended_at = ${at}, updated_at = ${at}
         FROM changed WHERE f.owner = changed.owner AND f.route = changed.route AND f.status = 'completed'
           AND f.id <> changed.id
-        RETURNING ${qualifiedColumns("f")}
-      ),
-      counted AS (
+        RETURNING ${qualifiedColumns(record, "f")}
+      )${
+        tracked
+          ? `, counted AS (
         UPDATE ${usage} SET reserved_bytes = reserved_bytes - changed.size,
           active_bytes = active_bytes + changed.size - (SELECT coalesce(sum(size), 0) FROM replaced),
           files = files + 1 - (SELECT count(*) FROM replaced), updated_at = ${at}
         FROM changed WHERE ${usage}.owner = changed.owner
-      )
-      SELECT 'changed' AS part, ${RECORD_COLUMNS} FROM changed
+      )`
+          : ""
+      }
+      SELECT 'changed' AS part, ${record} FROM changed
       UNION ALL
-      SELECT 'replaced', ${RECORD_COLUMNS} FROM replaced
+      SELECT 'replaced', ${record} FROM replaced
       UNION ALL
-      SELECT 'found', ${RECORD_COLUMNS} FROM ${files} WHERE id = ${key} AND NOT EXISTS (SELECT 1 FROM changed)`;
+      SELECT 'found', ${record} FROM ${files} WHERE id = ${key} AND NOT EXISTS (SELECT 1 FROM changed)`;
     const [, rows = []] = await executor.batch([locked, b.statement(sql)]);
     const changed = rows.find((row) => row.part === "changed");
     if (changed) {
@@ -67,7 +65,7 @@ export function replacingComplete({ executor, tables }: SqlContext) {
     if (found?.status !== "completing") return { changed: false, record: found ? toRecord(found) : null, replaced: [] };
     // Unchanged, yet still completing: the update waited for another transaction that took the row over, while this
     // statement's snapshot still shows the row as it was. Read it as it is now.
-    const [current] = await runStatement(executor, selectRecord("postgres", files, id));
+    const [current] = await runStatement(executor, selectRecord(context, id));
     return { changed: false, record: current ? toRecord(current) : null, replaced: [] };
   };
 }

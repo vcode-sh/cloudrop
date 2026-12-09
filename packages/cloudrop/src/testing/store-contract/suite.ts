@@ -2,7 +2,14 @@
 // that bring a row to a given status through the store's own methods.
 
 import type { TestContext } from "vitest";
-import type { CloudropStore, EndedStatus, FileRecord, FileRecordStatus, NewFile } from "../../server/store.ts";
+import type {
+  CloudropStore,
+  EndedStatus,
+  FileRecord,
+  FileRecordStatus,
+  NewFile,
+  StoreBatch,
+} from "../../server/store.ts";
 import type { StoreGap, StoreTarget } from "../store-contract.ts";
 import type { RawFileRow, RawTables, RawUsageRow } from "../store-rows.ts";
 
@@ -25,6 +32,8 @@ export function newFile(id: string, size: number): NewFile {
 export function pendingRow(file: NewFile, owner: string | null, changes: Partial<RawFileRow> = {}): RawFileRow {
   return {
     ...file,
+    fileMetadata: file.fileMetadata ?? null,
+    confirmRetryUntil: null,
     owner,
     status: "pending",
     uploadId: null,
@@ -83,6 +92,8 @@ export type ListAllOptions = Partial<Parameters<NonNullable<CloudropStore<unknow
 export interface StoreSuite {
   readonly target: StoreTarget;
   readonly store: CloudropStore<unknown>;
+  /** The store's batch methods, which every store under the contract must have. */
+  readonly batch: Required<StoreBatch>;
   readonly raw: RawTables;
   skipWithout(ctx: TestContext, gap: StoreGap): void;
   /** Skips without "failureInjection", otherwise arms the target's one-shot usage-write failure. */
@@ -132,6 +143,15 @@ export function storeSuite(connected: () => StoreTarget): StoreSuite {
     },
     get store() {
       return store();
+    },
+    get batch() {
+      const { getMany, claimBatch, completeBatch, retryUntil } = store();
+      return {
+        getMany: provided(getMany, "getMany"),
+        claimBatch: provided(claimBatch, "claimBatch"),
+        completeBatch: provided(completeBatch, "completeBatch"),
+        retryUntil: provided(retryUntil, "retryUntil"),
+      };
     },
     get raw() {
       return connected().raw;

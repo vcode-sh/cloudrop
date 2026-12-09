@@ -22,8 +22,11 @@ export type MemoryWrite =
   | "reserve"
   | "attach"
   | "claim"
+  | "claimBatch"
   | "release"
   | "complete"
+  | "completeBatch"
+  | "retryUntil"
   | "end"
   | "revoke"
   | "cleaned"
@@ -32,9 +35,7 @@ export type MemoryWrite =
   | "erased"
   | "reopen";
 
-export interface MemoryStore extends CloudropStore<MemoryTx> {
-  transaction: NonNullable<CloudropStore<MemoryTx>["transaction"]>;
-  listAll: NonNullable<CloudropStore<MemoryTx>["listAll"]>;
+export interface MemoryStore extends Required<CloudropStore<MemoryTx>> {
   /** The tables, read past the store. */
   readonly raw: RawTables;
   /**

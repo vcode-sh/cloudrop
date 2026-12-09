@@ -1,26 +1,44 @@
 // The store methods that are one statement on both dialects: they touch one table, so the only differences are the
 // placeholders (the binder's) and the collation of keyset comparisons.
 
-import type { CloudropStore, FileRecord, FileRecordStatus, StoreErasure } from "../../server/store.ts";
+import type { CloudropStore, FileRecordStatus, StoreErasure } from "../../server/store.ts";
 import { type Binder, binder } from "./bind.ts";
 import { runStatement, type SqlDialect, type SqlExecutor, type SqlStatement } from "./executor.ts";
-import { decodeCursor, encodeCursor, RECORD_COLUMNS, toRecord, toUsage, USAGE_READ } from "./records.ts";
+import { decodeCursor, encodeCursor, page, toRecord, toUsage, USAGE_READ } from "./records.ts";
+import { staleMethod } from "./stale.ts";
 import type { QuotedTables } from "./tables.ts";
 
-/** What every statement builder needs: where to run, in which dialect, over which tables. */
+/** What every statement builder needs: where to run, in which dialect, over which tables, in which state. */
 export interface SqlContext {
   executor: Omit<SqlExecutor<unknown>, "transaction">;
   dialect: SqlDialect;
   tables: QuotedTables;
+  /** Whether the files table has the columns 1.1 added; without them no statement names either. */
+  upgraded: boolean;
+  /** The columns a record is read from in this table: `recordColumns(upgraded)`. */
+  record: string;
+  /** Whether the store keeps the usage table (`usageTracking: "internal"`); without it no statement names it. */
+  tracked: boolean;
 }
 
-export type StoreMethods = Omit<CloudropStore<never>, "transaction">;
+/** Every method the SQL core has: the store's, with the optional ones. */
+export type StoreMethods = Required<Omit<CloudropStore<never>, "transaction">>;
 
 type SingleStatementMethods = Pick<
   StoreMethods,
-  "attach" | "get" | "release" | "cleaned" | "usage" | "stale" | "list" | "owners" | "erasing"
-> &
-  Required<Pick<StoreMethods, "listAll">>;
+  | "attach"
+  | "get"
+  | "getMany"
+  | "release"
+  | "cleaned"
+  | "retryUntil"
+  | "usage"
+  | "stale"
+  | "list"
+  | "listAll"
+  | "owners"
+  | "erasing"
+>;
 
 /** What `list` and `listAll` read: `owner` null is every owner, `statuses` null every status. */
 type Listing = Omit<Parameters<StoreMethods["list"]>[0], "owner" | "statuses"> & {
@@ -31,30 +49,22 @@ type Listing = Omit<Parameters<StoreMethods["list"]>[0], "owner" | "statuses"> &
 /** The methods each dialect writes on its own: those that write both tables or must decide in one step. */
 export type GuardedWrites = Omit<StoreMethods, keyof SingleStatementMethods | keyof StoreErasure>;
 
-/** Five, which is also the most `SELECT`s D1 takes in one `UNION ALL`: `stale` reads one range for each. */
-const CLEANUP_STATUSES = ["aborted", "rejected", "failed", "expired", "deleted"];
 /** Postgres: the name with its ASCII letters in lower case and nothing else changed. */
 const FOLD_NAME = "translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')";
 
 const foldAscii = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
 /** Reads file `id`'s row as it is now. */
-export function selectRecord(dialect: SqlDialect, files: string, id: string): SqlStatement {
+export function selectRecord({ dialect, tables, record }: SqlContext, id: string): SqlStatement {
   const b = binder(dialect);
-  return b.statement(`SELECT ${RECORD_COLUMNS} FROM ${files} WHERE id = ${b.text(id)}`);
+  return b.statement(`SELECT ${record} FROM ${tables.files} WHERE id = ${b.text(id)}`);
 }
 
 /** One condition of a statement, or none when its value is null. */
 const given = <T>(value: T | null, sql: (value: T) => string): string => (value === null ? "" : sql(value));
 
-/** A keyset page: `limit + 1` rows were asked for, so a row beyond the page means another page follows. */
-function page<T>(rows: T[], limit: number, cursorOf: (last: T) => string) {
-  const kept = rows.slice(0, limit);
-  const last = kept.at(-1);
-  return { kept, cursor: rows.length > limit && last !== undefined ? cursorOf(last) : null };
-}
-
-export function singleStatementMethods({ executor, dialect, tables }: SqlContext): SingleStatementMethods {
+export function singleStatementMethods(context: SqlContext): SingleStatementMethods {
+  const { executor, dialect, tables, record } = context;
   const { files, usage } = tables;
   // Byte order on Postgres, whatever the database's collation, so ids and owners page in the same order everywhere;
   // SQLite's default collation already compares bytes.
@@ -127,7 +137,7 @@ export function singleStatementMethods({ executor, dialect, tables }: SqlContext
         return `(created_at, ${byteOrder("id")}) ${after} (${cursorTime(b, owner, start.time)}, ${b.text(start.id)})`;
       }),
     ].filter(Boolean);
-    const sql = `SELECT ${RECORD_COLUMNS} FROM ${files} ${where.length > 0 ? "WHERE" : ""} ${where.join(" AND ")}
+    const sql = `SELECT ${record} FROM ${files} ${where.length > 0 ? "WHERE" : ""} ${where.join(" AND ")}
       ORDER BY ${listedBy(owner, statuses, direction)}, ${byteOrder("id")} ${direction}
       LIMIT ${b.integer(limit + 1)}`;
     const records = (await run(b.statement(sql))).map(toRecord);
@@ -145,8 +155,14 @@ export function singleStatementMethods({ executor, dialect, tables }: SqlContext
     },
 
     async get(id) {
-      const [row] = await run(selectRecord(dialect, files, id));
+      const [row] = await run(selectRecord(context, id));
       return row ? toRecord(row) : null;
+    },
+
+    async getMany(ids) {
+      const b = binder(dialect);
+      const sql = `SELECT ${record} FROM ${files} WHERE id IN (${b.ids(ids)})`;
+      return (await run(b.statement(sql))).map(toRecord);
     },
 
     async release(id, claim, now) {
@@ -163,35 +179,21 @@ export function singleStatementMethods({ executor, dialect, tables }: SqlContext
       await run(b.statement(sql));
     },
 
+    // Reached only on a table with 1.1's columns: the store refuses the call first on any other.
+    async retryUntil(id, until, now) {
+      const b = binder(dialect);
+      const sql = `UPDATE ${files} SET confirm_retry_until = ${b.time(until)}, updated_at = ${b.time(now)}
+        WHERE id = ${b.text(id)} AND status IN ('pending', 'completing') AND confirm_retry_until IS NULL RETURNING id`;
+      return (await run(b.statement(sql))).length > 0;
+    },
+
     async usage(owner) {
       const b = binder(dialect);
       const sql = `SELECT ${USAGE_READ} FROM ${usage} WHERE owner = ${b.text(owner)}`;
       return toUsage((await run(b.statement(sql)))[0]);
     },
 
-    async stale({ kind, before, claimedBefore, limit, cursor }) {
-      const b = binder(dialect);
-      const time = kind === "expire" ? "expires_at" : "ended_at";
-      const start = cursor === null ? null : decodeCursor(cursor);
-      // One status at a time: its rows are a range of one index, already in the page's order, so each range stops
-      // after a page of rows and the page is the first rows of them all. Asked as one condition over the statuses, the
-      // database reads every matching row and sorts them, for every page (M11-R66). `lead` names an index column
-      // before the time that is the same in every row of the range, which is how Postgres sees the index's order.
-      const ordered = (lead = "") => `ORDER BY ${lead}${time}, ${byteOrder("id")} LIMIT ${b.integer(limit + 1)}`;
-      const range = (work: string, lead?: string) =>
-        `SELECT * FROM (SELECT ${RECORD_COLUMNS} FROM ${files} WHERE ${work} AND ${time} < ${b.time(before)} ${
-          start ? `AND (${time}, ${byteOrder("id")}) > (${b.time(start.time)}, ${b.text(start.id)})` : ""
-        } ${ordered(lead)}) AS part`;
-      const ranges =
-        kind === "expire"
-          ? [range("status = 'pending'"), range(`status = 'completing' AND claimed_at < ${b.time(claimedBefore)}`)]
-          : CLEANUP_STATUSES.map((status) => range(`status = '${status}' AND cleaned_at IS NULL`, "cleaned_at, "));
-      const sql = `SELECT ${RECORD_COLUMNS} FROM (${ranges.join(" UNION ALL ")}) AS work ${ordered()}`;
-      const records = (await run(b.statement(sql))).map(toRecord);
-      const timeOf = (record: FileRecord) => (kind === "expire" ? record.expiresAt : (record.endedAt ?? new Date(0)));
-      const { kept, cursor: next } = page(records, limit, (last) => encodeCursor(timeOf(last), last.id));
-      return { records: kept, cursor: next };
-    },
+    stale: staleMethod(context, byteOrder),
 
     list,
     listAll: ({ status, ...rest }) => list({ ...rest, statuses: status === null ? null : [status] }),

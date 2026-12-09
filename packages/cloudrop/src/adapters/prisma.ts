@@ -49,6 +49,13 @@ interface StoreOptionsBase {
    * digits and `_`.
    */
   tables?: StoreTables;
+  /**
+   * Who counts each owner's bytes. `"internal"` (the default): the store, in its usage table. `"external"`: your app,
+   * in its own tables. The store then keeps the file rows only and never reads, writes or locks the usage table, which
+   * need not exist: a `quota` is refused, `api.usage` counts the owner's rows on every call and `api.eraseOwner` is
+   * refused.
+   */
+  usageTracking?: "internal" | "external";
 }
 
 export interface PrismaStoreOptions extends StoreOptionsBase {
@@ -145,11 +152,12 @@ export function prismaStore(
   options: PrismaStoreOptions | PrismaTransactionalStoreOptions,
 ): CloudropStore<unknown> {
   checkOptions(options);
-  const { tables, transaction = false } = options;
+  const { tables, transaction = false, usageTracking } = options;
   const transactionOptions = options.transaction ? options.transactionOptions : undefined;
   const store = sqlStore(prismaExecutor(prisma, { dialect: options.dialect, transactionOptions }), {
     tables,
     transaction,
+    usageTracking,
   });
   return transaction ? withRoute(store) : store;
 }

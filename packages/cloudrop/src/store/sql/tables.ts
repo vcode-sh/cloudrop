@@ -1,10 +1,10 @@
 // The store's two tables: names validated and quoted once at construction, and a lazy check that every column the
 // core reads exists, so a schema mistake fails with a message naming the table and the column instead of a driver error
-// on the first upload.
+// on the first upload. The two columns 1.1 adds are the exception: a table without them is served as 1.0 served it.
 
 import { CloudropError, configError } from "../../errors.ts";
 import { isMissingFromSchema, isPermissionDenied, type SqlDialect, type SqlExecutor } from "./executor.ts";
-import { FILE_COLUMNS } from "./records.ts";
+import { FILE_COLUMNS, UPGRADE_COLUMNS } from "./records.ts";
 
 /** The table names a store is built with; columns are fixed. */
 export interface StoreTables {
@@ -95,6 +95,36 @@ export function eraseMarkUpgrade(dialect: SqlDialect, names: TableNames, columns
   return `${added} ${index}`;
 }
 
+/** The types of 1.1's two columns: a time is `timestamptz(3)` on Postgres and integer milliseconds on SQLite. */
+const UPGRADE_TYPES: Record<SqlDialect, Record<string, string>> = {
+  postgres: { file_metadata: "text", confirm_retry_until: "timestamptz(3)" },
+  sqlite: { file_metadata: "TEXT", confirm_retry_until: "INTEGER" },
+};
+
+/**
+ * The SQL that adds 1.1's `columns` to a files table of 1.0, for this dialect and these names, and with
+ * `confirm_retry_until` the index the sweep finds overdue files by, which cannot exist without the column.
+ */
+export function filesUpgrade(dialect: SqlDialect, names: TableNames, columns: readonly string[]): string {
+  const files = quoteTables(names).files;
+  const adds = columns.map((column) => `ADD COLUMN ${column} ${UPGRADE_TYPES[dialect][column]}`);
+  // SQLite adds one column per statement.
+  const added =
+    dialect === "postgres"
+      ? `ALTER TABLE ${files} ${adds.join(", ")};`
+      : adds.map((add) => `ALTER TABLE ${files} ${add};`).join(" ");
+  if (!columns.includes("confirm_retry_until")) return added;
+  return `${added} CREATE INDEX "${names.files}_status_confirm_retry_until_idx" ON ${files} (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;`;
+}
+
+/** What a call that needs 1.1's columns is refused with on a files table that lacks `absent`: the upgrade's SQL. */
+export function upgradeNeeded(dialect: SqlDialect, names: TableNames, absent: readonly string[]): CloudropError {
+  return new CloudropError(
+    "INVALID_CONFIG",
+    `The table ${quoteTables(names).files} has no column "${absent[0]}". cloudrop 1.1 keeps a file's own metadata (fileMetadata) and the retry deadline of a failed completion (confirmationRetryWindowMs) in two new columns of that table. Run, in a migration: ${filesUpgrade(dialect, names, absent)}`,
+  );
+}
+
 /** What to do about the first missing piece: the upgrade's SQL for the erase mark, else the tables from the docs. */
 async function remedy(dialect: SqlDialect, names: TableNames, missing: MissingRead, table: string, found: string) {
   const eraseMark =
@@ -107,13 +137,18 @@ async function remedy(dialect: SqlDialect, names: TableNames, missing: MissingRe
 }
 
 /**
- * Reads every column of both tables without reading a row. Only the database's own word blames the schema or the role
- * (M11-R62): when it says a table or a column is not there, throws `INVALID_CONFIG` naming the table (qualified, when
- * it has a schema) and its first missing column; when it says the role may not read a table, `INVALID_CONFIG` naming
- * the grants the store needs. Any other failure (the database is down, a statement was cancelled) is thrown as it is.
+ * Reads every column of the store's tables without reading a row; `tracked` false leaves the usage table out, for a
+ * store that keeps no counters. Only the database's own word blames the schema or the role (M11-R62): when it says a
+ * table or a column is not there, throws `INVALID_CONFIG` naming the table (qualified, when it has a schema) and its
+ * first missing column; when it says the role may not read a table, `INVALID_CONFIG` naming the grants the store needs.
+ * Any other failure (the database is down, a statement was cancelled) is thrown as it is.
+ *
+ * Answers which of 1.1's two columns the files table lacks: none after the upgrade. A table without them is not a
+ * mistake, so nothing is thrown for them here; the store refuses only the calls that need them (`upgradeNeeded`).
  */
-export async function checkSchema(executor: Reader, names: TableNames): Promise<void> {
+export async function checkSchema(executor: Reader, names: TableNames, tracked: boolean): Promise<string[]> {
   const { files, usage } = quoteTables(names);
+  const usageGrant = tracked ? ` GRANT SELECT, INSERT, UPDATE, DELETE ON ${usage} TO <role>;` : "";
   const missing: MissingRead = async (table, columns) => {
     try {
       await executor.query(`SELECT ${columns} FROM ${table} WHERE 1 = 0`, []);
@@ -123,22 +158,27 @@ export async function checkSchema(executor: Reader, names: TableNames): Promise<
       if (!isPermissionDenied(error)) throw error;
       throw new CloudropError(
         "INVALID_CONFIG",
-        `The database role may not read the table ${table} (permission denied). Grant it what the store needs: GRANT SELECT, INSERT, UPDATE ON ${files} TO <role>; GRANT SELECT, INSERT, UPDATE, DELETE ON ${usage} TO <role>; and, for tables outside the public schema, GRANT USAGE ON SCHEMA <schema> TO <role>;`,
+        `The database role may not read the table ${table} (permission denied). Grant it what the store needs: GRANT SELECT, INSERT, UPDATE ON ${files} TO <role>;${usageGrant} and, for tables outside the public schema, GRANT USAGE ON SCHEMA <schema> TO <role>;`,
         { cause: error },
       );
     }
   };
-  const tables: [string, readonly string[]][] = [
-    [files, FILE_COLUMNS],
-    [usage, USAGE_COLUMNS],
-  ];
-  for (const [table, columns] of tables) {
+  /** Throws for the table's first missing piece. */
+  const required = async (table: string, columns: readonly string[]): Promise<void> => {
     const cause = await missing(table, columns.join(", "));
-    if (cause === null) continue;
+    if (cause === null) return;
     const found = await findMissing(missing, table, columns);
     // Nothing is missing any more: the schema was fixed between the two reads, and the next call passes.
     if (found === null) throw cause;
     const fix = await remedy(executor.dialect, names, missing, table, found);
     throw new CloudropError("INVALID_CONFIG", `${found} ${fix}`, { cause });
+  };
+  const absent: string[] = [];
+  // One read for a table that has every column; the 1.0 columns and each new one only when that read failed.
+  if ((await missing(files, [...FILE_COLUMNS, ...UPGRADE_COLUMNS].join(", "))) !== null) {
+    await required(files, FILE_COLUMNS);
+    for (const column of UPGRADE_COLUMNS) if ((await missing(files, column)) !== null) absent.push(column);
   }
+  if (tracked) await required(usage, USAGE_COLUMNS);
+  return absent;
 }

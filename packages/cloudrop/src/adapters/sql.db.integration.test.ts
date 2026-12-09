@@ -33,11 +33,15 @@ describe("Postgres", () => {
 
   describeStoreContract(
     "sql adapter, node-postgres",
-    sqlStoreTarget(db, (tables) => sqlStore(pgExecutor(db.pool), { tables, transaction: true })),
+    sqlStoreTarget(db, (tables, usageTracking) =>
+      sqlStore(pgExecutor(db.pool), { tables, transaction: true, usageTracking }),
+    ),
   );
   describeStoreContract(
     "sql adapter, postgres.js",
-    sqlStoreTarget(db, (tables) => sqlStore(postgresJsExecutor(sql), { tables, transaction: true })),
+    sqlStoreTarget(db, (tables, usageTracking) =>
+      sqlStore(postgresJsExecutor(sql), { tables, transaction: true, usageTracking }),
+    ),
   );
 
   const stores = [
@@ -58,7 +62,7 @@ describe("SQLite", () => {
   const db = useSqliteDatabase();
   describeStoreContract(
     "sql adapter, node:sqlite",
-    sqlStoreTarget(db, (tables) => sqlStore(sqliteExecutor(db.database), { tables }), {
+    sqlStoreTarget(db, (tables, usageTracking) => sqlStore(sqliteExecutor(db.database), { tables, usageTracking }), {
       transaction:
         "node:sqlite is one synchronous connection; holding a transaction across onComplete's awaits would block every other call.",
     }),

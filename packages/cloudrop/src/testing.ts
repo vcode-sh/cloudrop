@@ -170,7 +170,8 @@ export function testClient<TCloudrop extends InferableCloudrop>(
 
 /**
  * An in-memory database store with the guarantees of the shipped adapters, for tests of an app that uses `store`:
- * owners, `quota`, `afterComplete`, `replace` and the store's file API. With `{ transaction: true }` it has
+ * owners, `quota`, `afterComplete`, `replace`, batched completion, a route's `confirmationRetryWindowMs` and the
+ * store's file API. With `{ transaction: true }` it has
  * `transaction` and `store.route`, like `sqlStore(executor, { transaction: true })`; its `tx` is undefined, since
  * there is no database to write through.
  */

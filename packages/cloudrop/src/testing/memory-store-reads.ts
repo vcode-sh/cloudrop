@@ -6,7 +6,8 @@ import type { MemoryTables } from "./memory-store-methods.ts";
 import type { RawFileRow } from "./store-rows.ts";
 
 type Store = CloudropStore<never>;
-type ReadMethods = Pick<Store, "get" | "stale" | "list" | "owners" | "erasing"> & Required<Pick<Store, "listAll">>;
+type ReadMethods = Pick<Store, "get" | "stale" | "list" | "owners" | "erasing"> &
+  Required<Pick<Store, "listAll" | "getMany">>;
 
 /** What `list` and `listAll` read: `owner` null is every owner, `statuses` null every status. */
 type Listing = Omit<Parameters<Store["list"]>[0], "owner" | "statuses"> & {
@@ -84,14 +85,19 @@ export function readMethods({ files, usage }: MemoryTables): ReadMethods {
       return row ? toRecord(row) : null;
     },
 
+    getMany: async (ids) => ids.flatMap((id) => files.get(id) ?? []).map(toRecord),
+
     stale: async ({ kind, before, claimedBefore, limit, cursor }) => {
       const cutoff = before.getTime();
+      // A pending row is also due once its retry deadline has passed, whatever its token's deadline (M14-F8).
+      const overdue = (row: RawFileRow) => (row.confirmRetryUntil?.getTime() ?? cutoff) < cutoff;
       const isWork =
         kind === "expire"
           ? (row: RawFileRow) =>
-              row.expiresAt.getTime() < cutoff &&
-              (row.status === "pending" ||
-                (row.status === "completing" && (row.claimedAt?.getTime() ?? 0) < claimedBefore.getTime()))
+              (row.status === "pending" && (row.expiresAt.getTime() < cutoff || overdue(row))) ||
+              (row.status === "completing" &&
+                row.expiresAt.getTime() < cutoff &&
+                (row.claimedAt?.getTime() ?? 0) < claimedBefore.getTime())
           : (row: RawFileRow) =>
               CLEANUP.has(row.status) && row.cleanedAt === null && (row.endedAt?.getTime() ?? 0) < cutoff;
       const time: TimeOf = (row) => (kind === "expire" ? row.expiresAt : row.endedAt)?.getTime() ?? 0;
