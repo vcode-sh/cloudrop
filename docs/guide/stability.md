@@ -45,7 +45,8 @@ A minor release adds; it never removes or renames. It may add:
 - **New fields** in what a call answers, such as one more count in a report, and in what a callback receives, such as
   one more field of `onComplete`'s context.
 - **New endpoints, and new fields in a request or an answer.** A client falls back when a server does not know an
-  endpoint (it answers `404 NOT_FOUND`), as the 1.1 client does for `/complete-batch`.
+  endpoint (it answers `404 NOT_FOUND`, which a page on another origin sees as a refused preflight), as the 1.1 client
+  does for `/complete-batch`.
 - **New exports and entries.**
 - **Additive database migrations**, such as a new column or index. The changelog gives the SQL for Postgres, SQLite and
   D1 and what Drizzle and Prisma need. Until the migration runs, a call that needs what it adds answers

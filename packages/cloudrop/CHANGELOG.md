@@ -7,6 +7,132 @@ the stability guide (`docs/stability.md` in the package); before 1.0, a minor ve
 
 ## Unreleased
 
+This will be 1.1.0, the release for bulk uploaders: hundreds of files in one job, metadata of each file, one request
+that completes many files in one database transaction, admission rules and refusals of your own, and a client that
+prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x client works with a 1.1.0 server and a
+1.1.0 client with a 1.0.x server, and nothing new is on until you turn it on.
+
+**Upgrading from 1.0.** Most apps change nothing. Check these:
+
+- **One optional migration**, needed only before you use `fileMetadata` or `confirmationRetryWindowMs` on a route. A
+  1.0 table keeps working until then; a call that needs a missing column answers `INVALID_CONFIG` with this SQL for
+  your table names. Postgres:
+  `ALTER TABLE "cloudrop_files" ADD COLUMN file_metadata text, ADD COLUMN confirm_retry_until timestamptz(3);`
+  SQLite and D1: `ALTER TABLE "cloudrop_files" ADD COLUMN file_metadata TEXT;` and
+  `ALTER TABLE "cloudrop_files" ADD COLUMN confirm_retry_until INTEGER;`
+  Then, on each:
+  `CREATE INDEX "cloudrop_files_status_confirm_retry_until_idx" ON "cloudrop_files" (status, confirm_retry_until) WHERE confirm_retry_until IS NOT NULL;`
+  Drizzle: generate a migration from `cloudropPgTables()` or `cloudropSqliteTables()`, which have the columns and the
+  index. Prisma: add `fileMetadata String? @map("file_metadata")` and
+  `confirmRetryUntil DateTime? @map("confirm_retry_until") @db.Timestamptz(3)` (`BigInt?` on SQLite) to the model, and
+  the index by hand. Guide: [Upgrading from 1.0](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/store.md#upgrading-from-10) (`M14-D1` to `M14-D3`).
+- **Two new file statuses**, `preparing` and `skipped`, which a file has only when you use `prepareFile`, `beforeStart`
+  or `chunkSize`. A `Record<FileStatus, ...>` that names every status needs the two keys, and a `switch` without a
+  `default` a branch for each, as the stability guide asks.
+- **`concurrency: "auto"` grows to 12 parallel PUTs** where 1.0 stopped at 8, and only on a link that carries them.
+  Pass `concurrency: { max: 8 }` to keep the old ceiling.
+- **A snapshot's `totals` has `skipped`**, and a listed upload has `metadata`: a test or a mock that builds either by
+  hand needs the new field.
+- **`client.resumable(route, filter)`** refuses a second argument that is not `{ where }` with `INVALID_INPUT`; 1.0
+  ignored one.
+- **A listing of unfinished uploads is typed with its route's metadata.** `uploads.indexOf(upload)` with an `upload`
+  annotated `ResumableUpload<"files">` no longer type-checks; find it by id, `uploads.findIndex((u) => u.id === id)`,
+  or leave the annotation out. `resume()` and `discard()` take either.
+- **With `contentChecks()` on a single `PUT`, a storage read that fails answers the retryable `STORAGE_ERROR` (502)**,
+  no longer the retryable `SERVER_ERROR` (500): the read is now the one that verifies the file.
+- **`JSON.stringify(error)` of a `CloudropError`** now holds `message` and `retryAfter`, and no longer `status` and
+  `storageCode`, which are for your server's log (`M14-F3`).
+- **The refusals `FILE_TOO_LARGE`, `TOO_MANY_FILES`, `QUOTA_EXCEEDED`, `BODY_TOO_LARGE` and the `FORBIDDEN` of an owner
+  being erased carry `details`.** A test that compares a whole error body gets one more key.
+- **A file that sends its own `metadata` to a route without a `fileMetadata` schema is refused** with
+  `INVALID_METADATA`, as an `/upload` with `metadata` is on a route without that schema. No cloudrop client before 1.1
+  sends the field.
+- **A plugin you wrote** (the plugin API is experimental, outside semver): `AbortContext.auth` is null when
+  `api.expireUpload` or the sweep ended the upload, and `reason` may be `"expired"`. Everything else added to the
+  hooks is optional.
+- **Turn the new options on in order.** `fileMetadata` once every server instance runs 1.1 (a 1.0 instance refuses the
+  longer token); `deferMultipart` once no page runs a client older than 1.1 (it does not know the ticket);
+  `persist.includeSingle` knowing that a 1.0 tab on the same origin deletes those records.
+
+### Added
+
+- **Metadata of each file.** A route's `fileMetadata` schema validates each file's own `metadata` at `/upload`: a
+  width and height, a capture time, a checksum. A file that fails is refused alone. The value reaches `prefix`, `key`,
+  `admit`, the plugins and every completion callback as `fileMetadata`, and the row keeps it. On the client,
+  `start()` and `upload()` take `{ file, metadata }`. `maxFileMetadataBytes` is 2 KiB by default, 4 KiB at most
+  (`M14-S1`, `M14-C3`). Guide: [Metadata of each file](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/server.md#metadata-of-each-file).
+- **`POST /complete-batch`: many files in one request.** The server verifies every file in the storage at once (up to
+  `verifyConcurrency`, 8 by default) while no database connection is held, then runs the route's new
+  `onCompleteBatch` once with every verified file, in one transaction on a transactional store: one lock, one quota
+  write, one insert of many rows. An item it answers `{ ok: false, error }` is refused alone and its object deleted;
+  a throw rolls the batch back and keeps every object for the retry. `afterCompleteBatch` runs once after the commit,
+  for one queue call. A route with only `onComplete` still gains the single request and the parallel verification,
+  each file in its own transaction. On the client, `batchComplete: true` collects finished files and sends them
+  together, at most `maxBatchSize` (32) or after `flushDelayMs` (1500), with an optional quick first flush. A 1.0.x
+  server does not know the endpoint: its `404`, or on another origin its refused preflight, makes the client use
+  `/complete` from then on (`M14-S6`, `M14-S7`, `M14-C8`, `M14-C9`).
+- **Admission rules of your own: `admit`.** A route callback that sees every accepted file of an `/upload` and
+  answers `"allow"` or a `CloudropError` for each, so a quota in your own tables refuses the files over it and lets
+  the others through (`M14-S2`).
+- **`onComplete` can refuse.** Return a `CloudropError`: your writes through `tx` roll back. Not retryable: the upload
+  ends `rejected` and its object is deleted. Retryable, such as `rateLimited(5)`: the object is kept for the client's
+  retry. Outside a store's transaction `onComplete` may run again for a file it accepted (a lost answer): answer then
+  what it answered before, by looking the file up by `file.id` before any rule that could refuse (`M14-S5`).
+- **`error.details`:** a reason, a limit, the value measured against it, a unit and a scope, as data, for an app that
+  words errors itself. The server fills it on its own refusals and sends yours field by field, each only in its form,
+  so it cannot carry prose or a key. `CloudropError.toJSON()` keeps `retryAfter`, which a spread copy loses
+  (`M14-F1` to `M14-F3`). Guide: [Details](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/errors.md#details).
+- **`onEvent`:** `createCloudrop({ onEvent })` is told, as data, of each `/upload` answered, file completed,
+  completion failed and at which stage, and upload ended. It cannot break an answer, and an event never carries a
+  token or a signed URL (`M14-F11`, `M14-S8`).
+- **Lifetimes per route:** `tokenTtlSeconds` (5 minutes to 7 days, default 24 hours), `urlTtlSeconds` (1 minute to
+  1 hour, default 15 minutes), and `confirmationRetryWindowMs`: how long a file whose completion failed may be tried
+  again before the upload is ended as expired and its reserved bytes freed. `api.expireUpload(id)` ends one unfinished
+  upload now (`M14-S9` to `M14-S11`).
+- **`deferMultipart`:** a route whose multipart uploads are created in the storage only when the client first asks
+  for their part URLs, so a cancelled queue of large files leaves no open uploads (`M14-S12`, `M14-C11`).
+- **A client that prepares, uploads and confirms in a stream.** `prepareFile` (read a header, hash, re-type a file)
+  with `prepareConcurrency`, `beforeStart` (a duplicate check for a whole chunk, which may skip files), and
+  `chunkSize` with `chunkConcurrency`: the first files are uploading while later ones are still being prepared, all
+  in one job (`M14-C4` to `M14-C7`).
+- **Unfinished uploads carry their metadata**, and `client.resumable(route, { where })` and
+  `useResumable(route, { where })` list only the ones a page asks for; never a token or a key (`M14-C1`, `M14-C2`).
+- **Resume without picking the file again.** `persist: { includeSingle, sources }` keeps single-`PUT` uploads too and
+  keeps each picked file in a `FileSourceStore`; `resume(upload)` then needs no file. The new entry
+  `cloudrop/persistence` has `indexedDbBlobStore({ maxTotalBytes, maxFileBytes, maxFiles })`, which keeps files in
+  IndexedDB within its limits, oldest out first. A client that keeps files needs a `namespace`, so one user's kept
+  files are never another's (`M14-C13`, `M14-C14`, `M14-C17`).
+  Guide: [Keep the files for a resume](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/client.md#keep-the-files-for-a-resume).
+- **More parallel PUTs:** `concurrency` takes 1 to 32 or `{ start, max }`, and `"auto"` grows to 12 on a link that
+  carries it (`M14-C10`).
+- **`credentials`** on the client, `"include"` by default, for apps that send a bearer token and no cookie
+  (`M14-C12`).
+- **`createStableEtaEstimator` and `createInvalidationCoalescer`** in `cloudrop/client`: an ETA that warms up and
+  does not jump, and one refetch for a burst of finished files. The client does not use them, so an app that leaves
+  them out ships neither (`M14-C15`, `M14-C16`).
+- **Larger batches fit:** `/complete-batch` reads 256 KiB and `/upload` grows to 256 KiB on a server with a
+  `fileMetadata` route; `maxBodyBytes` sets both, up to 1 MiB. The upload token may be 24 KiB (`M14-F4`, `M14-F5`).
+- **One read to verify and sniff:** with `contentChecks()`, a single `PUT` is verified and its first bytes read in
+  one ranged `GET` instead of a `HEAD` and a `GET`, through the storage driver's new optional `peek` (`M14-F7`,
+  `M14-S4`).
+- **`contentChecks()` options:** `uploadRefusal: "file"` refuses a file of a refused type alone at `/upload`, where
+  the default, as before, refuses the whole request; `reportType: true` hands `onComplete` the type the file's first
+  bytes show, as `verifiedAttributes.detectedType` (`M14-S3`).
+- **`forbidden()` and `unauthorized()` take `details`:** `forbidden("This album is locked.", { details: { reason:
+  "album_locked" } })`.
+- **Stores:** `getMany`, `claimBatch`, `completeBatch` and `retryUntil` on every shipped store, optional for a store
+  you wrote. `usageTracking: "external"` on `sqlStore`, `drizzleStore` and `prismaStore` for an app that counts usage
+  in its own tables: the store then never writes or locks the usage table, and keeps no quota and no erase mark.
+  `defineMinimalStore` in `cloudrop/store` turns nine lifecycle methods into a full store (`M14-D4` to `M14-D8`).
+
+### Changed
+
+- **Sizes.** `cloudrop/client` is 18.62 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.02 kB, `cloudrop/persistence`
+  0.77 kB; the server bundled is 35.06 kB (30.94 kB), and 57.18 kB with `sqlStore` (47.92 kB). The ceilings of the
+  entries that grew were raised to about 25% over these (`M14-R1`).
+- **The store's code shape is version 2.** A store built by a 1.0.x copy of cloudrop beside a 1.1 server is refused as
+  installed twice, as any second copy is. Install cloudrop once (`M14-R2`).
+
 ## 1.0.1 - 2026-12-06
 
 ### Fixed

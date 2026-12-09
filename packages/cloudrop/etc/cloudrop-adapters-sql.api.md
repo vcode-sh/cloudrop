@@ -243,6 +243,7 @@ interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
     transaction?<T>(run: (tx: TTx, store: Omit<CloudropStore<TTx>, "transaction">) => Promise<T>): Promise<T>;
     // Warning: (ae-forgotten-export) The symbol "OwnerUsage" needs to be exported by the entry point sql.d.ts
     usage(owner: string): Promise<OwnerUsage>;
+    readonly usageTracking?: "internal" | "external";
 }
 
 // @public
@@ -620,6 +621,7 @@ interface Refusal {
     // (undocumented)
     readonly [DENIED]: true;
     readonly code?: "UNAUTHORIZED" | "FORBIDDEN";
+    readonly details?: ErrorDetails;
     // (undocumented)
     readonly message: string;
 }

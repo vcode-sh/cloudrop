@@ -265,6 +265,8 @@ interface CompletingRecord<R extends string = string> extends RecordBase<R> {
 export interface ContentCheckOptions {
     allow?: readonly string[];
     deny?: readonly string[];
+    reportType?: boolean;
+    uploadRefusal?: "request" | "file";
 }
 
 // Warning: (ae-forgotten-export) The symbol "CloudropPlugin" needs to be exported by the entry point plugins.d.ts

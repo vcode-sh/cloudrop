@@ -399,6 +399,7 @@ export interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
     }): Promise<RecordPage>;
     transaction?<T>(run: (tx: TTx, store: Omit<CloudropStore<TTx>, "transaction">) => Promise<T>): Promise<T>;
     usage(owner: string): Promise<OwnerUsage>;
+    readonly usageTracking?: "internal" | "external";
 }
 
 // @public
@@ -715,7 +716,9 @@ export interface FilesPage<TRecord extends FileRecord = FileRecord> {
 type Flattened<T> = { [K in keyof T]: T[K]; };
 
 // @public
-export function forbidden(message?: string): Refusal;
+export function forbidden(message?: string, options?: {
+    details?: ErrorDetails;
+}): Refusal;
 
 // Warning: (ae-forgotten-export) The symbol "RouteTypes" needs to be exported by the entry point index.d.ts
 //
@@ -958,6 +961,7 @@ export interface Refusal {
     // (undocumented)
     readonly [DENIED]: true;
     readonly code?: "UNAUTHORIZED" | "FORBIDDEN";
+    readonly details?: ErrorDetails;
     // (undocumented)
     readonly message: string;
 }
@@ -1428,7 +1432,9 @@ export type Transition = {
 };
 
 // @public
-export function unauthorized(message?: string): Refusal;
+export function unauthorized(message?: string, options?: {
+    details?: ErrorDetails;
+}): Refusal;
 
 // @public (undocumented)
 export interface UploadedFile {

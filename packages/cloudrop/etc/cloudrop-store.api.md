@@ -235,6 +235,7 @@ export interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
     }): Promise<RecordPage>;
     transaction?<T>(run: (tx: TTx, store: Omit<CloudropStore<TTx>, "transaction">) => Promise<T>): Promise<T>;
     usage(owner: string): Promise<OwnerUsage>;
+    readonly usageTracking?: "internal" | "external";
 }
 
 // @public
@@ -550,6 +551,7 @@ interface Refusal {
     // (undocumented)
     readonly [DENIED]: true;
     readonly code?: "UNAUTHORIZED" | "FORBIDDEN";
+    readonly details?: ErrorDetails;
     // (undocumented)
     readonly message: string;
 }
