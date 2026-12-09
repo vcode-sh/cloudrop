@@ -38,6 +38,30 @@ export function objectCases(suite: ContractSuite): void {
     ]);
   });
 
+  // One ranged GET for what head and getRange take two requests for (M14-F7, spike Q13): /complete verifies a single
+  // PUT and hands contentChecks() its bytes from it, so the info must be head's, and the size the whole object's.
+  it("peeks an object's info and first bytes in one read, whatever its length", async () => {
+    const { driver } = suite;
+    const long = key("peek-long.bin");
+    const options = {
+      type: "application/pdf",
+      disposition: 'attachment; filename="a.pdf"',
+      metadata: { "cloudrop-id": "p1" },
+    };
+    expect((await driver.put(long, offsetBytes(8192), options)).error).toBeNull();
+    expect((await driver.put(key("peek-short.txt"), "hello")).error).toBeNull();
+    expect((await driver.put(key("peek-empty.bin"), "")).error).toBeNull();
+    const { checksumCrc64nvme: _ranged, ...head } = (await driver.head(long)).data ?? {};
+    const peeked = (await driver.peek?.(long, 4095))?.data;
+    expect(peeked?.info).toEqual({ ...head, size: 8192 });
+    expect(peeked?.bytes).toEqual(offsetBytes(8192).subarray(0, 4096));
+    const short = (await driver.peek?.(key("peek-short.txt"), 4095))?.data;
+    expect([short?.info.size, text(short?.bytes ?? null)]).toEqual([5, "hello"]);
+    const empty = (await driver.peek?.(key("peek-empty.bin"), 4095))?.data;
+    expect([empty?.info.size, empty?.bytes.length]).toEqual([0, 0]);
+    expect(await driver.peek?.(key("peek-missing.bin"), 4095)).toEqual({ data: null, error: null });
+  });
+
   it("reports the stored size of an object R2 would compress", async () => {
     const { driver } = suite;
     const k = key("notes.md");

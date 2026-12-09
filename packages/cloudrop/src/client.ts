@@ -31,7 +31,9 @@ export type {
 export {
   CloudropError,
   type CloudropErrorCode,
+  type CloudropErrorJson,
   type ContentRefusal,
+  type ErrorDetails,
   type RefusedKind,
   type Result,
 } from "./errors.ts";
@@ -40,8 +42,12 @@ export {
 export type {
   AbortRequest,
   AbortResponse,
+  CompleteBatchItemResult,
+  CompleteBatchRequest,
+  CompleteBatchResponse,
   CompleteRequest,
   CompleteResponse,
+  DeferredMultipartTicket,
   Endpoint,
   ErrorBody,
   ErrorResponse,
@@ -50,6 +56,7 @@ export type {
   InferableCloudrop,
   MultipartTicket,
   RejectedFile,
+  RouteFileMetadata,
   RouteMetadata,
   RouteName,
   RouteResult,

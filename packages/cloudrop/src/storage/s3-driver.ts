@@ -1,5 +1,5 @@
 import type { StorageRules } from "../rules.ts";
-import type { FetchLike, StorageDriver } from "./driver.ts";
+import type { FetchLike, PeekingDriver } from "./driver.ts";
 import { bucketSettingsMethods } from "./s3/bucket-settings.ts";
 import { bucketWriteMethods } from "./s3/bucket-writes.ts";
 import { createContext } from "./s3/context.ts";
@@ -27,9 +27,9 @@ export interface S3DriverConfig {
 }
 
 /** A driver with the optional bucket-settings writes. */
-export type S3Driver = StorageDriver & Required<Pick<StorageDriver, "putBucketCors" | "putBucketLifecycle">>;
+export type S3Driver = PeekingDriver & Required<Pick<PeekingDriver, "putBucketCors" | "putBucketLifecycle">>;
 
-export function createS3Driver(config: S3DriverConfig): StorageDriver {
+export function createS3Driver(config: S3DriverConfig): PeekingDriver {
   const ctx = createContext(config);
   const publicUrl =
     config.publicUrl === undefined

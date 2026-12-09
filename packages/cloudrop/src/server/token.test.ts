@@ -87,10 +87,12 @@ describe("verifyToken", () => {
     expect((await verifyToken(token, [current], EXP - 1)).data).toEqual(largest);
   });
 
-  it("refuses a correctly signed token over 16 KiB before reading it", async () => {
-    // 17,060 characters, and the signature is valid: only the length check can refuse it.
-    const token = await signToken({ ...largest, metadata: { albumId: "a".repeat(8000) } }, current);
-    expect((await verifyToken(token, [current], EXP - 1)).error).toMatchObject(invalid);
+  it("verifies a token of 17 KiB, over the former cap, and refuses one over 24 KiB before reading it", async () => {
+    // 17,060 and 25,060 characters, both with a valid signature: only the length check can refuse the second (M14-F5).
+    const fits = { ...largest, metadata: { albumId: "a".repeat(8000) } };
+    const tooLong = await signToken({ ...largest, metadata: { albumId: "a".repeat(14_000) } }, current);
+    expect((await verifyToken(await signToken(fits, current), [current], EXP - 1)).data).toEqual(fits);
+    expect((await verifyToken(tooLong, [current], EXP - 1)).error).toMatchObject(invalid);
   });
 
   // The payload with "size":1024 replaced by "size":9999, base64url-encoded, keeping the original signature.

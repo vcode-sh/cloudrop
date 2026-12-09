@@ -84,6 +84,27 @@ export interface ContentRefusal {
   kind?: RefusedKind;
 }
 
+/**
+ * What an error is about, as data: for an app that words the error itself, in its users' language, or branches on why
+ * it was refused. Every field is optional. The server sends only values that fit their field and drops the rest, so
+ * `details` never carries prose, a key or a stack.
+ */
+export interface ErrorDetails {
+  /**
+   * The sub-reason, the server's or the app's own: 1 to 64 letters, digits, ":", "_" or "-", such as
+   * "account_erasing", "quota_exceeded" or "album_locked:exported".
+   */
+  reason?: string;
+  /** The limit that was passed: bytes for a size or a quota, a count for files. A whole number of 0 or more. */
+  limit?: number;
+  /** What was measured against the limit: the file's size, the number of files. A whole number of 0 or more. */
+  actual?: number;
+  /** What `limit` and `actual` count. */
+  unit?: "bytes" | "files" | "seconds";
+  /** Where the limit applies, such as "file", "account" or "container": 1 to 32 letters, digits, "_" or "-". */
+  scope?: string;
+}
+
 export interface CloudropErrorOptions {
   retryable?: boolean;
   status?: number;
@@ -92,9 +113,25 @@ export interface CloudropErrorOptions {
   parts?: readonly number[];
   /** FILE_TYPE_NOT_ALLOWED: what the check found. Left out of an error with any other code. */
   content?: ContentRefusal;
+  /** What the error is about, as data: a reason, a limit, the value measured against it. */
+  details?: ErrorDetails;
   /** The file of a job this error belongs to. */
   file?: { id: string; name: string };
   cause?: unknown;
+}
+
+/** What `JSON.stringify` keeps of a CloudropError: what a client may be sent, the file and the wait. */
+export interface CloudropErrorJson {
+  name: "CloudropError";
+  code: CloudropErrorCode;
+  message: string;
+  retryable: boolean;
+  parts?: readonly number[];
+  content?: ContentRefusal;
+  details?: ErrorDetails;
+  file?: { id: string; name: string };
+  /** Whole seconds, as the `retryAfter` getter answers. */
+  retryAfter?: number;
 }
 
 /**
@@ -120,6 +157,11 @@ export class CloudropError extends Error {
    * bytes show and why it was refused, for an app that words the refusal itself. Undefined for every other error.
    */
   readonly content: ContentRefusal | undefined;
+  /**
+   * What the error is about, as data, for an app that words it itself: the limit and the size of FILE_TOO_LARGE, the
+   * `reason` an app's own refusal gave. Reaches the client. Undefined when the error carries none.
+   */
+  readonly details: ErrorDetails | undefined;
   /** The file of a job this error belongs to; undefined for an error of the whole job or of the server. */
   readonly file: { id: string; name: string } | undefined;
 
@@ -132,6 +174,7 @@ export class CloudropError extends Error {
     this.storageCode = options.storageCode;
     this.parts = options.parts;
     this.content = code === "FILE_TYPE_NOT_ALLOWED" ? options.content : undefined;
+    this.details = options.details;
     this.file = options.file;
     // Not enumerable, so logs, JSON and equality checks see the error's fields only.
     Object.defineProperty(this, BRAND, { value: true });
@@ -145,6 +188,17 @@ export class CloudropError extends Error {
   get retryAfter(): number | undefined {
     // Read from the one recorded wait the server answers and the client honours, never stored twice (M12-R70).
     return retryAfterSeconds(this);
+  }
+
+  /**
+   * What `JSON.stringify(error)` and a copy kept in state hold: the fields a client may be sent, `file`, and
+   * `retryAfter`, which is a getter and so is lost by a spread copy (`{ ...error }`). Never the storage's status or
+   * code, nor the cause.
+   */
+  toJSON(): CloudropErrorJson {
+    const { code, message, retryable, parts, content, details, file, retryAfter } = this;
+    // JSON.stringify leaves out a key whose value is undefined, so an absent field stays absent.
+    return { name: "CloudropError", code, message, retryable, parts, content, details, file, retryAfter };
   }
 }
 
@@ -163,11 +217,15 @@ export function fail(error: CloudropError): { data: null; error: CloudropError }
   return { data: null, error };
 }
 
-/** One file refused at /upload because its owner's quota has no room for it (M5-T5): per file, not retryable. */
-export function quotaExceeded(): CloudropError {
+/**
+ * One file refused at /upload because its owner's quota has no room for it (M5-T5): per file, not retryable. `limit` is
+ * the owner's quota and `size` the file's, both in bytes, for the error's `details`.
+ */
+export function quotaExceeded(limit?: number, size?: number): CloudropError {
   return new CloudropError(
     "QUOTA_EXCEEDED",
     "Your storage limit is reached. Delete some files or ask for more space, then try again.",
+    { details: { reason: "quota_exceeded", limit, actual: size, unit: "bytes", scope: "account" } },
   );
 }
 

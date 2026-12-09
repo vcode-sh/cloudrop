@@ -20,6 +20,8 @@ describe("POST /upload: policy", () => {
         code: "FILE_TOO_LARGE",
         message: "This file is over the 1 MiB limit. Pick a smaller file.",
         retryable: false,
+        // The limit and the size as data, for an app that words the refusal itself (M14-F1).
+        details: { limit: MiB, actual: MiB + 1, unit: "bytes", scope: "file" },
       },
     ]);
   });
@@ -48,7 +50,12 @@ describe("POST /upload: policy", () => {
     expect([two.status, three.status, three.body.error]).toEqual([
       200,
       400,
-      { code: "TOO_MANY_FILES", message: "This upload takes at most 2 files at once. Send fewer.", retryable: false },
+      {
+        code: "TOO_MANY_FILES",
+        message: "This upload takes at most 2 files at once. Send fewer.",
+        retryable: false,
+        details: { limit: 2, actual: 3, unit: "files" },
+      },
     ]);
   });
 });

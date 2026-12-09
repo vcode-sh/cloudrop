@@ -3,9 +3,9 @@
 // and the next call reads the environment again; once a driver is built it is kept.
 
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
-import type { StorageDriver } from "./driver.ts";
+import type { PeekingDriver, StorageDriver } from "./driver.ts";
 
-type Build = () => StorageDriver;
+type Build = () => PeekingDriver;
 
 /**
  * A read of settings from the environment, which throws INVALID_CONFIG, as a Result: such a setting is reported on
@@ -21,7 +21,7 @@ export function readSetting<T>(read: () => T): Result<T> {
 }
 
 /** The server reads a lazy driver's settings on the first request, before any endpoint runs. */
-const builders = new WeakMap<StorageDriver, () => Result<StorageDriver>>();
+const builders = new WeakMap<StorageDriver, () => Result<PeekingDriver>>();
 
 /** INVALID_CONFIG when a lazy driver's environment settings are still missing or invalid; null otherwise. */
 export function storageSettingsProblem(storage: StorageDriver): CloudropError | null {
@@ -29,14 +29,14 @@ export function storageSettingsProblem(storage: StorageDriver): CloudropError | 
 }
 
 /** `checked` was built from the explicit options with stand-ins for the environment: it lends its rules and publicUrl. */
-export function lazyDriver(checked: StorageDriver, build: Build): StorageDriver {
-  let built: StorageDriver | undefined;
-  const resolve = (): Result<StorageDriver> => readSetting(() => (built ??= build()));
-  const use = async <T>(call: (driver: StorageDriver) => Promise<Result<T>>): Promise<Result<T>> => {
+export function lazyDriver(checked: PeekingDriver, build: Build): PeekingDriver {
+  let built: PeekingDriver | undefined;
+  const resolve = (): Result<PeekingDriver> => readSetting(() => (built ??= build()));
+  const use = async <T>(call: (driver: PeekingDriver) => Promise<Result<T>>): Promise<Result<T>> => {
     const resolved = resolve();
     return resolved.error ? resolved : call(resolved.data);
   };
-  const lazy: StorageDriver = {
+  const lazy: PeekingDriver = {
     rules: checked.rules,
     publicUrl: checked.publicUrl,
     presignPut: (...args) => use((driver) => driver.presignPut(...args)),
@@ -50,6 +50,7 @@ export function lazyDriver(checked: StorageDriver, build: Build): StorageDriver 
     getBucketLifecycle: () => use((driver) => driver.getBucketLifecycle()),
     head: (...args) => use((driver) => driver.head(...args)),
     getRange: (...args) => use((driver) => driver.getRange(...args)),
+    peek: (...args) => use((driver) => driver.peek(...args)),
     put: (...args) => use((driver) => driver.put(...args)),
     copy: (...args) => use((driver) => driver.copy(...args)),
     delete: (...args) => use((driver) => driver.delete(...args)),

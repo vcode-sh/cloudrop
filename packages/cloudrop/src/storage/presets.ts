@@ -1,7 +1,7 @@
 import { fromEnv } from "../env.ts";
 import { CloudropError, configError, type Result } from "../errors.ts";
 import { R2_RULES, S3_RULES } from "../rules.ts";
-import type { FetchLike, StorageDriver } from "./driver.ts";
+import type { FetchLike, PeekingDriver, StorageDriver } from "./driver.ts";
 import { lazyDriver, readSetting } from "./lazy-driver.ts";
 import { createS3Driver, createS3DriverWithWrites, type S3Driver, type S3DriverConfig } from "./s3-driver.ts";
 
@@ -100,7 +100,7 @@ function readSettings<TSetting extends Setting>(
  * Options are checked now, as every passed option is; in development the environment is too, so a dev server fails at
  * start.
  */
-function preset(build: (read: ReadSetting) => StorageDriver): StorageDriver {
+function preset(build: (read: ReadSetting) => PeekingDriver): StorageDriver {
   if (fromEnv("NODE_ENV") === "development") return buildFromEnvironment(build);
   let readsEnvironment = false;
   const checked = build((_variable, setting) => {

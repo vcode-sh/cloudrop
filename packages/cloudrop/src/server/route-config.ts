@@ -10,6 +10,23 @@ import { parseSize } from "./size.ts";
 
 const MAX_FILES_LIMIT = 100;
 const DEFAULT_MAX_FILES = 10;
+const CALLBACKS = [
+  "prefix",
+  "key",
+  "admit",
+  "owner",
+  "onComplete",
+  "onCompleteBatch",
+  "afterComplete",
+  "afterCompleteBatch",
+  "onDelete",
+] as const;
+
+/** Seconds: 5 minutes to 7 days, the longest a storage signs a URL for; 24 hours by default, as in 1.0. */
+const TOKEN_TTL = { min: 300, max: 604_800, default: 86_400 };
+const URL_TTL = { min: 60, max: 3600, default: 900 };
+/** Bytes of JSON per file: the upload token carries it, so the cap bounds the token (M14-F5). */
+const FILE_METADATA_BYTES = { min: 1, max: 4096, default: 2048 };
 
 export const isFunction = (value: unknown): boolean => typeof value === "function";
 
@@ -45,10 +62,12 @@ function readMaxFiles(where: string, definition: RouteDefinition): number {
 }
 
 function checkCallbacks(where: string, definition: RouteDefinition): void {
-  if (definition.metadata !== undefined && !isFunction(definition.metadata?.["~standard"]?.validate)) {
-    throw configError(`${where}: metadata must be a Standard Schema, such as a zod, valibot or arktype schema.`);
+  for (const schema of ["metadata", "fileMetadata"] as const) {
+    if (definition[schema] !== undefined && !isFunction(definition[schema]?.["~standard"]?.validate)) {
+      throw configError(`${where}: ${schema} must be a Standard Schema, such as a zod, valibot or arktype schema.`);
+    }
   }
-  for (const option of ["prefix", "key", "owner", "onComplete", "afterComplete", "onDelete"] as const) {
+  for (const option of CALLBACKS) {
     if (definition[option] !== undefined && !isFunction(definition[option])) {
       throw configError(`${where}: ${option} must be a function.`);
     }
@@ -71,6 +90,46 @@ function readVisibility(where: string, definition: RouteDefinition, storage: Sto
   return visibility;
 }
 
+/** A whole number from `min` to `max`, or the default when the option is left out. */
+function readWhole(
+  where: string,
+  option: string,
+  given: unknown,
+  range: { min: number; max: number; default: number },
+) {
+  const value = given ?? range.default;
+  if (!Number.isSafeInteger(value) || (value as number) < range.min || (value as number) > range.max) {
+    throw configError(`${where}: ${option} must be a whole number from ${range.min} to ${range.max}.`);
+  }
+  return value as number;
+}
+
+/** The route's lifetimes and per-file metadata cap (M14-F12): each a whole number within its bounds. */
+function readLimits(where: string, definition: RouteDefinition) {
+  if (definition.maxFileMetadataBytes !== undefined && definition.fileMetadata === undefined) {
+    throw configError(
+      `${where}: maxFileMetadataBytes needs fileMetadata, the schema it limits. Add it, or remove the limit.`,
+    );
+  }
+  for (const option of ["replace", "deferMultipart"] as const) {
+    if (definition[option] !== undefined && typeof definition[option] !== "boolean") {
+      throw configError(`${where}: ${option} must be true or false.`);
+    }
+  }
+  const tokenTtlSeconds = readWhole(where, "tokenTtlSeconds", definition.tokenTtlSeconds, TOKEN_TTL);
+  const window = definition.confirmationRetryWindowMs;
+  return {
+    fileMetadataBytes: readWhole(where, "maxFileMetadataBytes", definition.maxFileMetadataBytes, FILE_METADATA_BYTES),
+    tokenTtlSeconds,
+    urlTtlSeconds: readWhole(where, "urlTtlSeconds", definition.urlTtlSeconds, URL_TTL),
+    confirmationRetryWindowMs:
+      window === undefined
+        ? null
+        : readWhole(where, "confirmationRetryWindowMs", window, { min: 1000, max: tokenTtlSeconds * 1000, default: 0 }),
+    deferMultipart: definition.deferMultipart === true,
+  };
+}
+
 export function readRoute(name: string, route: Route, storage: StorageDriver): RouteConfig {
   const where = `Route "${name}"`;
   const definition = (route as Partial<Route> | null)?.definition;
@@ -80,13 +139,11 @@ export function readRoute(name: string, route: Route, storage: StorageDriver): R
   if (!isFunction(definition.authorize)) {
     throw configError(`${where} needs authorize. Use authorize: allowAnyone for a route anyone may upload to.`);
   }
-  if (definition.replace !== undefined && typeof definition.replace !== "boolean") {
-    throw configError(`${where}: replace must be true or false.`);
-  }
+  const limits = readLimits(where, definition);
   const accept = readAccept(where, definition);
   const maxSize = readMaxSize(where, definition, storage);
   const maxFiles = readMaxFiles(where, definition);
   checkCallbacks(where, definition);
   const visibility = readVisibility(where, definition, storage);
-  return { name, definition, accept, maxSize, maxFiles, visibility, replace: definition.replace === true };
+  return { name, definition, accept, maxSize, maxFiles, visibility, replace: definition.replace === true, ...limits };
 }

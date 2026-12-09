@@ -110,14 +110,29 @@ function checkReplace(name: string, definition: RouteConfig["definition"], store
   }
 }
 
-/** Route callbacks that only a store can serve, and routes made by a store's own route(). */
+/** What a route can ask for only with a store: its row is where each of them is kept or decided. */
+const STORE_ONLY = [
+  "owner",
+  "afterComplete",
+  "afterCompleteBatch",
+  "onDelete",
+  "confirmationRetryWindowMs",
+  "deferMultipart",
+] as const;
+
+/** Route options that only a store can serve, and routes made by a store's own route(). */
 function checkRoutes(routes: readonly RouteConfig[], store: CloudropStore<unknown> | undefined): void {
   for (const { name, definition, replace } of routes) {
     if (replace) checkReplace(name, definition, store);
-    const needsStore = (["owner", "afterComplete", "onDelete"] as const).find((callback) => definition[callback]);
+    const needsStore = STORE_ONLY.find((option) => definition[option]);
     if (needsStore && !store) {
       throw configError(
         `Route "${name}": ${needsStore} needs a database store. Pass store to createCloudrop, or remove ${needsStore}.`,
+      );
+    }
+    if (definition.confirmationRetryWindowMs !== undefined && !isFunction(store?.retryUntil)) {
+      throw configError(
+        `Route "${name}": confirmationRetryWindowMs needs a store that records the deadline, with a retryUntil method. The adapters' stores have it; add it to your store, or remove confirmationRetryWindowMs.`,
       );
     }
     const brand = storeOfRoute(definition);

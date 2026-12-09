@@ -23,7 +23,9 @@ export async function readOwner(route: RouteConfig, context: OwnerContext<object
 
 /** A file of an owner `eraseOwner` marked (M12-O2): the account is going away, so nothing of it may be stored again. */
 const beingErased = (): CloudropError =>
-  new CloudropError("FORBIDDEN", "This account is being erased, so it can no longer upload files.");
+  new CloudropError("FORBIDDEN", "This account is being erased, so it can no longer upload files.", {
+    details: { reason: "account_erasing" },
+  });
 
 const quotaUnavailable = (): CloudropError =>
   new CloudropError("SERVER_ERROR", "The server could not check your storage limit. Try again in a moment.", {
@@ -91,7 +93,8 @@ export async function reserveFiles(
   const refusals = files.flatMap((file, index) => {
     const outcome = reserved.data[index];
     if (outcome === "reserved") return [];
-    return [[file.id, outcome === "erased" ? beingErased() : quotaExceeded()] as const];
+    const refusal = outcome === "erased" ? beingErased() : quotaExceeded(limit.data ?? undefined, file.size);
+    return [[file.id, refusal] as const];
   });
   return new Map(refusals);
 }

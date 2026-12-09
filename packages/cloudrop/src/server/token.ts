@@ -12,14 +12,21 @@ export interface UploadTokenPayload {
   name: string;
   size: number;
   type: string;
-  /** Multipart only. */
+  /** Multipart only; absent on a deferred token, whose upload id the file's row holds once `/sign` created it. */
   uploadId?: string;
   /** Multipart only: every part but the last has this size. */
   partSize?: number;
+  /**
+   * Multipart on a route with `deferMultipart`: the storage has no upload yet when the token is signed. The first
+   * `/sign` creates it and records its id on the file's row, which every later call reads it from (M14-F5).
+   */
+  deferred?: true;
   /** The authorize result, as JSON. */
   owner: unknown;
   /** The validated metadata, as JSON. */
   metadata: unknown;
+  /** This file's own validated metadata, as JSON; absent on a route without a `fileMetadata` schema. */
+  fileMetadata?: unknown;
   /** Unix seconds; the token is expired from this second on. */
   exp: number;
   /**
@@ -33,10 +40,10 @@ export type MultipartToken = UploadTokenPayload & { uploadId: string; partSize: 
 
 export const isMultipart = (token: UploadTokenPayload): token is MultipartToken => token.uploadId !== undefined;
 
-// The longest token /upload issues: 2 KiB of JSON each for owner and metadata, a 1,024-byte key, a 255-character name
-// (up to 6 JSON bytes per character) and the storage's upload ID come to about 12 KiB of base64url. A longer one is
-// refused before any HMAC; the 64 KiB body cap still bounds the request.
-const MAX_TOKEN_LENGTH = 16_384;
+// The longest token /upload issues: 2 KiB of JSON each for owner and metadata, 4 KiB for the file's own metadata, a
+// 1,024-byte key, a 255-character name (up to 6 JSON bytes per character) and the storage's upload ID come to about
+// 15 KiB of base64url. A longer one is refused before any HMAC; the body cap still bounds the request (M14-F5).
+export const MAX_TOKEN_LENGTH = 24_576;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 

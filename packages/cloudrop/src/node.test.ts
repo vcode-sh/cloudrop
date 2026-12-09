@@ -93,7 +93,7 @@ describe("toNodeHandler", () => {
     ]);
   });
 
-  it("reads at most one chunk past 64 KiB of a 4 MiB body, so a large request cannot fill memory", async () => {
+  it("reads at most one chunk past 1 MiB of a 4 MiB body, so a large request cannot fill memory", async () => {
     let received = 0;
     const base = await serve(
       toNodeHandler({
@@ -108,9 +108,10 @@ describe("toNodeHandler", () => {
       body: new Uint8Array(4 * 1024 * 1024),
     });
     expect(response.status).toBe(413);
-    // Node delivers a request body in chunks of at most 64 KiB: past the cap, one more chunk at most.
-    expect(received).toBeGreaterThan(65_536);
-    expect(received).toBeLessThanOrEqual(2 * 65_536);
+    // 1 MiB is the most any endpoint can be set to read (M14-F4). Node delivers a request body in chunks of at most
+    // 64 KiB: past the cap, one more chunk at most.
+    expect(received).toBeGreaterThan(1_048_576);
+    expect(received).toBeLessThanOrEqual(1_048_576 + 65_536);
   });
 
   // A body left paused holds its socket open until Node times it out (measured: 6 s), so close() outlasts 2 s.

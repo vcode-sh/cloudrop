@@ -90,7 +90,7 @@ export interface BucketLifecycleRule {
   sourceXml?: string;
 }
 
-/** Implemented by cloudrop's presets, r2() and s3(); its methods may change before 1.0. */
+/** Implemented by cloudrop's presets, r2() and s3(). A minor release adds only optional methods. */
 export interface StorageDriver {
   readonly rules: StorageRules;
   readonly publicUrl?: string;
@@ -145,6 +145,14 @@ export interface StorageDriver {
   /** Inclusive byte range. */
   getRange(key: string, start: number, end: number): Promise<Result<Uint8Array>>;
   /**
+   * The object's info and its bytes from 0 through `end` (fewer when it is shorter) in one request, a ranged GET, where
+   * `head` and `getRange` take two: `/complete` then verifies a single PUT and hands a plugin the bytes it sniffs from
+   * one read. `null` only when the object does not exist. `info` is what `head` reports, without
+   * `checksumCrc64nvme`, which a ranged read does not carry. Optional, so a hand-written driver need not implement it:
+   * without it the server calls `head`, and a plugin `getRange`. r2() and s3() have it.
+   */
+  peek?(key: string, end: number): Promise<Result<{ info: ObjectInfo; bytes: Uint8Array } | null>>;
+  /**
    * Single PUT, up to `rules.maxSinglePutSize`. A Blob is streamed to the storage, never read into memory, so its
    * payload is signed as UNSIGNED-PAYLOAD; other bodies are signed with their SHA-256. Without `options.type`, a Blob's
    * own `type` becomes the stored content type.
@@ -175,3 +183,6 @@ export interface StorageDriver {
     options?: { cursor?: string; limit?: number },
   ): Promise<Result<{ items: ListedObject[]; nextCursor: string | null }>>;
 }
+
+/** A driver that reads an object's info and first bytes in one request, as cloudrop's own drivers do. */
+export type PeekingDriver = StorageDriver & Required<Pick<StorageDriver, "peek">>;

@@ -1,7 +1,7 @@
 import { type CloudropError, fail, ok, type Result } from "../../errors.ts";
 import { invalidInput } from "../../input.ts";
 import { MiB } from "../../rules.ts";
-import type { ListedObject, ObjectInfo, StorageDriver } from "../driver.ts";
+import type { ListedObject, ObjectInfo, PeekingDriver } from "../driver.ts";
 import {
   bodyProblem,
   checksumProblem,
@@ -24,11 +24,12 @@ import { REQUEST_TIMEOUT_MS, send, sendForXml } from "./transport.ts";
 const encoder = new TextEncoder();
 const DELETE_CONCURRENCY = 16;
 
-function readObjectInfo(key: string, headers: Headers): Result<ObjectInfo> {
+/** `sizeHeader` is the answer's own word for the object's whole size: its Content-Length, or a range's total. */
+function readObjectInfo(key: string, headers: Headers, sizeHeader: string | null): Result<ObjectInfo> {
   // A missing size would read as an empty object, and a copy would then copy nothing. A missing ETag would make a
   // copy send an empty x-amz-copy-source-if-match.
-  if (!headers.has("content-length")) return fail(incompleteResponse("content length"));
-  const size = wholeNumber(headers.get("content-length"));
+  if (sizeHeader === null) return fail(incompleteResponse("content length"));
+  const size = wholeNumber(sizeHeader);
   if (size === undefined) return fail(incompleteResponse("valid content length"));
   const etag = etagOf(headers);
   if (etag === "") return fail(incompleteResponse("ETag"));
@@ -48,6 +49,16 @@ function readObjectInfo(key: string, headers: Headers): Result<ObjectInfo> {
     metadata,
     checksumCrc64nvme: headers.get("x-amz-checksum-crc64nvme") ?? undefined,
   });
+}
+
+/** A ranged answer as `peek` reports it. "bytes 0-4095/8192": the number after the slash is the whole size (spike Q13). */
+function readPeeked(
+  key: string,
+  answer: { headers: Headers; body: Uint8Array },
+): Result<{ info: ObjectInfo; bytes: Uint8Array }> {
+  const total = /\/(\d+)$/.exec(answer.headers.get("content-range") ?? "")?.[1] ?? null;
+  const info = readObjectInfo(key, answer.headers, total);
+  return info.error ? info : ok({ info: info.data, bytes: answer.body });
 }
 
 /** A string is sent as UTF-8 and an ArrayBuffer as its bytes; a Blob or byte view goes as it is. */
@@ -92,7 +103,7 @@ async function forEachConcurrently<T>(
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
-type ObjectMethods = Pick<StorageDriver, "head" | "getRange" | "put" | "delete" | "deleteMany" | "list">;
+type ObjectMethods = Pick<PeekingDriver, "head" | "getRange" | "peek" | "put" | "delete" | "deleteMany" | "list">;
 
 export function objectMethods(ctx: S3Context): ObjectMethods {
   const { rules } = ctx;
@@ -102,7 +113,23 @@ export function objectMethods(ctx: S3Context): ObjectMethods {
       if (problem) return fail(invalidInput(problem));
       const result = await send(ctx, "HEAD", objectUrl(ctx, key), { headers: { "x-amz-checksum-mode": "ENABLED" } });
       if (result.error) return result.error.code === "NOT_FOUND" ? ok(null) : result;
-      return readObjectInfo(key, result.data.headers);
+      return readObjectInfo(key, result.data.headers, result.data.headers.get("content-length"));
+    },
+
+    async peek(key, end) {
+      const problem = keyProblem(key) ?? rangeProblem(0, end);
+      if (problem) return fail(invalidInput(problem));
+      const result = await send(ctx, "GET", objectUrl(ctx, key), {
+        headers: { range: `bytes=0-${end}` },
+        maxBytes: end + 1,
+      });
+      if (!result.error) return readPeeked(key, result.data);
+      if (result.error.code === "NOT_FOUND") return ok(null);
+      if (result.error.status !== 416) return result;
+      // An empty object has no first byte: R2 and RustFS answer 416 to any range of it (measured), so HEAD reads it.
+      const head = await methods.head(key);
+      if (head.error) return head;
+      return ok(head.data && { info: head.data, bytes: new Uint8Array() });
     },
 
     async getRange(key, start, end) {

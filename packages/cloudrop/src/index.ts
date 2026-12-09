@@ -1,13 +1,16 @@
 export {
   CloudropError,
   type CloudropErrorCode,
+  type CloudropErrorJson,
   type CloudropErrorOptions,
   type ContentRefusal,
+  type ErrorDetails,
   type RefusedKind,
   type Result,
 } from "./errors.ts";
 export type {
   InferableCloudrop,
+  RouteFileMetadata,
   RouteMetadata,
   RouteName,
   RouteResult,
@@ -21,6 +24,7 @@ export { type Cloudrop, createCloudrop, type StoreApiOf } from "./server/cloudro
 export type { CloudropOptions } from "./server/config.ts";
 export type { DeleteContext, DeleteReason } from "./server/delete-context.ts";
 export type { EraseOptions, EraseReport } from "./server/erase.ts";
+export type { CloudropServerEvent, CompleteStage } from "./server/events.ts";
 export type { FilesOptions, FilesPage } from "./server/owner-files.ts";
 export type {
   AbortContext,
@@ -30,26 +34,34 @@ export type {
   Logger,
   PluginFile,
   ServerHooks,
+  VerifiedFile,
 } from "./server/plugins.ts";
 export {
   allowAnyone,
   forbidden,
   type Refusal,
   type Route,
-  type RouteCallbacks,
   type RouteDefinition,
-  type RoutePolicy,
   rateLimited,
   route,
   unauthorized,
 } from "./server/route.ts";
+export type { RouteCallbacks } from "./server/route-callbacks.ts";
 export type {
+  AdmitUploadContext,
+  AfterCompleteBatchContext,
   AfterCompleteContext,
   AuthorizeContext,
+  BatchCompleteItem,
+  BatchItemOutcome,
+  CompleteBatchContext,
   CompleteContext,
+  FileAdmissionVerdict,
   KeyContext,
   OwnerContext,
+  VerifiedAttributes,
 } from "./server/route-context.ts";
+export type { RoutePolicy } from "./server/route-policy.ts";
 export type { StandardSchema } from "./server/schema.ts";
 export type { Size } from "./server/size.ts";
 export type {
@@ -72,6 +84,7 @@ export type {
   RecordOf,
   RejectedRecord,
   ReserveOutcome,
+  StoreBatch,
   TransactionalStore,
   Transition,
 } from "./server/store.ts";

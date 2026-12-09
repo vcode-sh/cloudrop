@@ -26,6 +26,8 @@ const BEING_ERASED = {
     code: "FORBIDDEN",
     message: "This account is being erased, so it can no longer upload files.",
     retryable: false,
+    // What tells this FORBIDDEN from an app's own (M14-F1).
+    details: { reason: "account_erasing" },
   },
 };
 

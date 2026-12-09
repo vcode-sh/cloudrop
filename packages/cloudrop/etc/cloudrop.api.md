@@ -12,7 +12,7 @@ export interface AbortContext<TAuth = unknown> {
     file: PluginFile;
     // (undocumented)
     metadata: unknown;
-    reason: "aborted" | "rejected" | "failed";
+    reason: "aborted" | "rejected" | "failed" | "expired";
     // (undocumented)
     route: string;
 }
@@ -35,8 +35,32 @@ export interface AbortedRecord<R extends string = string> extends RecordBase<R> 
     status: "aborted";
 }
 
+// Warning: (ae-forgotten-export) The symbol "OwnFields" needs to be exported by the entry point index.d.ts
+//
 // @public
-export type AfterCompleteContext<TAuth, TMetadata, TResult> = CompleteContext<TAuth, TMetadata> & {
+export type AdmitUploadContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "files"> & AuthorizeContext<TMetadata> & {
+    files: readonly {
+        id: string;
+        key: string;
+        name: string;
+        size: number;
+        type: string;
+        fileMetadata: TFileMetadata;
+    }[];
+};
+
+// @public
+export interface AfterCompleteBatchContext<TAuth, TMetadata, TResult, TFileMetadata = undefined> {
+    // (undocumented)
+    items: readonly (BatchCompleteItem<TAuth, TMetadata, TFileMetadata> & {
+        data: CompleteData<Awaited<TResult>>;
+    })[];
+    // (undocumented)
+    request: Request;
+}
+
+// @public
+export type AfterCompleteContext<TAuth, TMetadata, TResult, TFileMetadata = undefined> = CompleteContext<TAuth, TMetadata, TFileMetadata> & {
     data: CompleteData<Awaited<TResult>>;
 };
 
@@ -46,6 +70,8 @@ export interface AfterVerifyContext<TAuth = unknown> {
     auth: Jsonified<TAuth>;
     // (undocumented)
     file: UploadedFile;
+    fileMetadata: unknown;
+    firstBytes?: Uint8Array;
     // (undocumented)
     metadata: unknown;
     request: Request;
@@ -85,6 +111,22 @@ type AuthResult = object & { [K in ReservedName]?: never; };
 
 // @public (undocumented)
 type Awaitable<T> = T | Promise<T>;
+
+// Warning: (ae-forgotten-export) The symbol "CompletedFile" needs to be exported by the entry point index.d.ts
+//
+// @public
+export interface BatchCompleteItem<TAuth, TMetadata, TFileMetadata = undefined> extends CompletedFile<TMetadata, TFileMetadata> {
+    auth: Omit<Jsonified<TAuth>, ReservedName>;
+}
+
+// @public
+export type BatchItemOutcome<TResult> = {
+    ok: true;
+    data: TResult;
+} | {
+    ok: false;
+    error: CloudropError;
+};
 
 // @beta
 export interface BeforeUploadContext<TAuth = unknown> {
@@ -179,6 +221,7 @@ export class CloudropError extends Error {
     // (undocumented)
     readonly code: CloudropErrorCode;
     readonly content: ContentRefusal | undefined;
+    readonly details: ErrorDetails | undefined;
     readonly file: {
         id: string;
         name: string;
@@ -189,16 +232,42 @@ export class CloudropError extends Error {
     get retryAfter(): number | undefined;
     readonly status: number | undefined;
     readonly storageCode: string | undefined;
+    toJSON(): CloudropErrorJson;
 }
 
 // @public (undocumented)
 export type CloudropErrorCode = "INVALID_INPUT" | "INVALID_CONFIG" | "STORAGE_UNREACHABLE" | "STORAGE_DENIED" | "STORAGE_ERROR" | "RATE_LIMITED" | "NOT_FOUND" | "ALREADY_EXISTS" | "NO_SUCH_UPLOAD" | "INVALID_PART" | "CHECKSUM_MISMATCH" | "UNAUTHORIZED" | "FORBIDDEN" | "ORIGIN_NOT_ALLOWED" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "BODY_TOO_LARGE" | "UNKNOWN_ROUTE" | "INVALID_METADATA" | "TOO_MANY_FILES" | "FILE_TOO_LARGE" | "FILE_TYPE_NOT_ALLOWED" | "ACCOUNT_CHANGED" | "QUOTA_EXCEEDED" | "INVALID_TOKEN" | "UPLOAD_EXPIRED" | "NOT_UPLOADED" | "PARTS_MISSING" | "VERIFICATION_FAILED" | "SERVER_ERROR" | "UPLOAD_REJECTED" | "ABORTED" | "NETWORK_ERROR" | "BUCKET_BLOCKED" | "UPLOAD_IN_USE" | "CLIENT_CLOSED" | "BROWSER_STORAGE_ERROR";
+
+// @public
+export interface CloudropErrorJson {
+    // (undocumented)
+    code: CloudropErrorCode;
+    // (undocumented)
+    content?: ContentRefusal;
+    // (undocumented)
+    details?: ErrorDetails;
+    // (undocumented)
+    file?: {
+        id: string;
+        name: string;
+    };
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: "CloudropError";
+    // (undocumented)
+    parts?: readonly number[];
+    // (undocumented)
+    retryable: boolean;
+    retryAfter?: number;
+}
 
 // @public (undocumented)
 export interface CloudropErrorOptions {
     // (undocumented)
     cause?: unknown;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     file?: {
         id: string;
         name: string;
@@ -216,7 +285,10 @@ export interface CloudropErrorOptions {
 export interface CloudropOptions<TRoutes extends Record<string, Route>> extends StoreOptions {
     basePath?: string;
     logger?: Logger;
+    maxBodyBytes?: number;
     multipartThreshold?: Size;
+    // Warning: (ae-forgotten-export) The symbol "OnEvent" needs to be exported by the entry point index.d.ts
+    onEvent?: OnEvent;
     // Warning: (ae-forgotten-export) The symbol "AuthOf" needs to be exported by the entry point index.d.ts
     // Warning: (ae-incompatible-release-tags) The symbol "plugins" is marked as @public, but its signature references "CloudropPlugin" which is marked as @beta
     plugins?: readonly NoInfer<CloudropPlugin<AuthOf<TRoutes>>>[];
@@ -225,6 +297,7 @@ export interface CloudropOptions<TRoutes extends Record<string, Route>> extends 
     secret?: string | readonly string[];
     storage?: StorageDriver;
     trustedOrigins?: readonly string[];
+    verifyConcurrency?: number;
 }
 
 // @beta
@@ -236,10 +309,52 @@ export interface CloudropPlugin<TAuth = unknown> {
     server?: ServerHooks<TAuth>;
 }
 
+// @public
+export type CloudropServerEvent = {
+    type: "upload.started";
+    route: string;
+    owner: string | null;
+    acceptedCount: number;
+    rejectedCount: number;
+    durationMs: number;
+} | {
+    type: "upload.completed";
+    route: string;
+    fileId: string;
+    key: string;
+    size: number;
+    owner: string | null;
+    replayed: boolean;
+    durationMs: number;
+} | {
+    type: "upload.complete_failed";
+    route: string;
+    fileId: string | null;
+    owner: string | null;
+    stage: CompleteStage;
+    code: CloudropErrorCode;
+    retryable: boolean;
+    busy: boolean;
+    cause?: unknown;
+    durationMs: number;
+} | {
+    type: "upload.aborted";
+    route: string;
+    fileId: string;
+    reason: "aborted" | "rejected" | "failed" | "expired";
+} | {
+    type: "batch_complete.finished";
+    route: string;
+    completedCount: number;
+    replayedCount: number;
+    failedCount: number;
+    durationMs: number;
+};
+
 // Warning: (ae-forgotten-export) The symbol "StoreErasure" needs to be exported by the entry point index.d.ts
 //
 // @public
-export interface CloudropStore<TTx = never> extends StoreErasure {
+export interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
     attach(id: string, uploadId: string, now: Date): Promise<boolean>;
     claim(id: string, claim: string, now: Date, leaseMs: number): Promise<ClaimOutcome>;
     cleaned(id: string, now: Date): Promise<void>;
@@ -287,14 +402,28 @@ export interface CloudropStore<TTx = never> extends StoreErasure {
 }
 
 // @public
-export type CompleteContext<TAuth, TMetadata> = Omit<Jsonified<TAuth>, ReservedName> & {
+export interface CompleteBatchContext<TAuth, TMetadata, TFileMetadata = undefined> {
+    // (undocumented)
+    items: readonly BatchCompleteItem<TAuth, TMetadata, TFileMetadata>[];
     request: Request;
-    file: UploadedFile;
-    metadata: Jsonified<TMetadata> | (undefined extends TMetadata ? undefined : never);
+}
+
+// @public
+export type CompleteContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<Jsonified<TAuth>, "fileMetadata" | "verifiedAttributes"> & CompletedFile<TMetadata, TFileMetadata> & {
+    request: Request;
 };
 
 // @public
-type CompleteData<TResult> = Jsonified<TResult> | (undefined extends TResult ? null : never);
+type CompleteData<TResult> = Jsonified<Exclude<TResult, CloudropError>> | (undefined extends TResult ? null : never);
+
+// @public
+interface CompletedFile<TMetadata, TFileMetadata> {
+    // (undocumented)
+    file: UploadedFile;
+    fileMetadata: Jsonified<TFileMetadata> | (undefined extends TFileMetadata ? undefined : never);
+    metadata: Jsonified<TMetadata> | (undefined extends TMetadata ? undefined : never);
+    verifiedAttributes?: VerifiedAttributes;
+}
 
 // @public (undocumented)
 export interface CompletedPart {
@@ -318,6 +447,9 @@ export interface CompletedRecord<R extends string = string> extends RecordBase<R
     // (undocumented)
     status: "completed";
 }
+
+// @public
+export type CompleteStage = "token" | "row" | "verify" | "after_verify" | "claim" | "on_complete" | "store";
 
 // @public
 export interface CompletingRecord<R extends string = string> extends RecordBase<R> {
@@ -430,6 +562,23 @@ const DENIED: unique symbol;
 export type EndedStatus = "aborted" | "rejected" | "failed" | "expired" | "deleted";
 
 // @public
+interface ErasedCompletion {
+    // (undocumented)
+    file: UploadedFile;
+    // (undocumented)
+    fileMetadata?: unknown;
+    // (undocumented)
+    metadata: unknown;
+    // (undocumented)
+    verifiedAttributes?: VerifiedAttributes;
+}
+
+// @public
+type ErasedKeyContext = Omit<KeyContext<object, unknown, unknown>, "fileMetadata"> & {
+    fileMetadata?: unknown;
+};
+
+// @public
 type ErasedOf<TRoutes extends Record<string, Route>> = ContextOf<TRoutes, "erased">;
 
 // Warning: (ae-forgotten-export) The symbol "EraseRunOptions" needs to be exported by the entry point index.d.ts
@@ -459,6 +608,15 @@ interface EraseRunOptions {
 // @public
 export interface EraseSettings {
     prefixes?: (owner: string) => readonly string[];
+}
+
+// @public
+export interface ErrorDetails {
+    actual?: number;
+    limit?: number;
+    reason?: string;
+    scope?: string;
+    unit?: "bytes" | "files" | "seconds";
 }
 
 // @public
@@ -493,6 +651,9 @@ export type FailedRecord<R extends string = string> = RecordBase<R> & {
 
 // @public (undocumented)
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+// @public
+export type FileAdmissionVerdict = "allow" | CloudropError;
 
 // @public
 export interface FileApi {
@@ -571,7 +732,7 @@ type Jsonified<T> = T extends {
 } ? Jsonified<J> : T extends string | number | boolean | null ? T : T extends void ? never : T extends symbol | bigint | ((...args: never[]) => unknown) ? never : T extends readonly (infer E)[] ? Jsonified<E>[] : T extends object ? Flattened<{ [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? never : K : never]: Jsonified<T[K]>; } & { [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? K : never : never]?: Jsonified<Exclude<T[K], undefined>>; }> : unknown;
 
 // @public
-export type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
+export type KeyContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "fileMetadata"> & AuthorizeContext<TMetadata> & {
     file: {
         id: string;
         name: string;
@@ -579,6 +740,7 @@ export type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
         type: string;
         ext: string;
     };
+    fileMetadata: TFileMetadata;
 };
 
 // @public (undocumented)
@@ -619,6 +781,7 @@ export interface Logger {
 
 // @public
 export interface NewFile {
+    fileMetadata?: string | null;
     id: string;
     key: string;
     metadata: string | null;
@@ -664,8 +827,13 @@ export interface ObjectOptions {
     type?: string;
 }
 
+// Warning: (ae-forgotten-export) The symbol "Awaitable" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+type OnEvent = (event: CloudropServerEvent) => Awaitable<void>;
+
 // @public
-export type OwnerContext<TAuth, TMetadata> = Omit<TAuth, ReservedName> & AuthorizeContext<TMetadata>;
+export type OwnerContext<TAuth, TMetadata> = OwnFields<TAuth> & AuthorizeContext<TMetadata>;
 
 // @public
 export interface OwnerErasure {
@@ -682,6 +850,9 @@ export interface OwnerUsage {
     files: number;
     reservedBytes: number;
 }
+
+// @public
+type OwnFields<TAuth, TAdded extends string = never> = Omit<TAuth, ReservedName | TAdded>;
 
 // @public (undocumented)
 export interface PartInfo {
@@ -713,6 +884,7 @@ export interface PendingRecord<R extends string = string> extends RecordBase<R> 
 
 // @beta
 export interface PluginFile {
+    fileMetadata?: unknown;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -737,8 +909,6 @@ export interface PresignedRequest {
     url: string;
 }
 
-// Warning: (ae-forgotten-export) The symbol "Awaitable" needs to be exported by the entry point index.d.ts
-//
 // @public
 export type Quota = (owner: string) => Awaitable<number | null>;
 
@@ -762,6 +932,7 @@ export function rateLimited(seconds: number, message?: string): CloudropError;
 
 // @public
 interface RecordBase<R extends string> extends Omit<NewFile, "route"> {
+    confirmRetryUntil?: Date | null;
     // (undocumented)
     createdAt: Date;
     expiresAt: Date;
@@ -826,13 +997,14 @@ export type Result<T> = {
 };
 
 // @public
-export interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = object, TDeleted = unknown, TErased = TDeleted> {
+export interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = object, TDeleted = unknown, TErased = TDeleted, TFileMetadataInput = unknown> {
     readonly "~types"?: {
         readonly metadata: TMetadataInput;
         readonly result: TResult;
         readonly auth: TAuth;
         readonly deleted: TDeleted;
         readonly erased: TErased;
+        readonly fileMetadata: TFileMetadataInput;
     };
     // (undocumented)
     readonly definition: RouteDefinition;
@@ -844,17 +1016,20 @@ export interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = obje
 // Warning: (ae-forgotten-export) The symbol "SchemaInput" needs to be exported by the entry point index.d.ts
 //
 // @public
-export function route<TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted>(policy: RoutePolicy<TAuth, TSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, NoExtra, TDeleted, TErased>): NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased>>;
+export function route<TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted, TFileSchema extends StandardSchema | undefined = undefined>(policy: RoutePolicy<TAuth, TSchema, TFileSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, NoExtra, TDeleted, TErased, SchemaOutput<TFileSchema>>): NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased, SchemaInput<TFileSchema>>>;
 
 // @public
-export interface RouteCallbacks<TAuth extends object, TMetadata, TResult, TExtra extends object = NoExtra, TDeleted = unknown, TErased = TDeleted> {
-    afterComplete?: (context: AfterCompleteContext<TAuth, TMetadata, TResult>) => Awaitable<void>;
-    key?: (context: KeyContext<TAuth, TMetadata>) => string;
+export interface RouteCallbacks<TAuth extends object, TMetadata, TResult, TExtra extends object = NoExtra, TDeleted = unknown, TErased = TDeleted, TFileMetadata = undefined> {
+    admit?: (context: AdmitUploadContext<TAuth, TMetadata, TFileMetadata>) => Awaitable<readonly FileAdmissionVerdict[] | CloudropError>;
+    afterComplete?: (context: AfterCompleteContext<TAuth, TMetadata, TResult, TFileMetadata>) => Awaitable<void>;
+    afterCompleteBatch?: (context: AfterCompleteBatchContext<TAuth, TMetadata, TResult, TFileMetadata>) => Awaitable<void>;
+    key?: (context: KeyContext<TAuth, TMetadata, TFileMetadata>) => string;
     // Warning: (ae-forgotten-export) The symbol "WithExtra" needs to be exported by the entry point index.d.ts
-    onComplete?: (context: WithExtra<CompleteContext<TAuth, TMetadata>, TExtra>) => Awaitable<TResult>;
+    onComplete?: (context: WithExtra<CompleteContext<TAuth, TMetadata, TFileMetadata>, TExtra>) => Awaitable<TResult>;
+    onCompleteBatch?: (context: WithExtra<CompleteBatchContext<TAuth, TMetadata, TFileMetadata>, TExtra>) => Awaitable<readonly BatchItemOutcome<TResult>[]>;
     onDelete?: (context: WithExtra<DeleteContext<TDeleted, TErased>, TExtra>) => Awaitable<void | CloudropError>;
     owner?: (context: OwnerContext<TAuth, TMetadata>) => Awaitable<string | null>;
-    prefix?: (context: KeyContext<TAuth, TMetadata>) => string;
+    prefix?: (context: KeyContext<TAuth, TMetadata, TFileMetadata>) => string;
 }
 
 // @public
@@ -863,45 +1038,76 @@ export interface RouteDefinition {
     // (undocumented)
     accept: string | readonly string[];
     // (undocumented)
-    afterComplete?(context: {
+    admit?(context: AdmitUploadContext<object, unknown, unknown>): Awaitable<unknown>;
+    // (undocumented)
+    afterComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
         data: unknown;
+    }): unknown;
+    // (undocumented)
+    afterCompleteBatch?(context: {
+        request: Request;
+        items: readonly (BatchCompleteItem<object, unknown, unknown> & {
+            data: unknown;
+        })[];
     }): unknown;
     // (undocumented)
     authorize(context: AuthorizeContext<unknown>): Awaitable<unknown>;
     // (undocumented)
-    key?(context: KeyContext<object, unknown>): string;
+    confirmationRetryWindowMs?: number;
+    // (undocumented)
+    deferMultipart?: boolean;
+    // (undocumented)
+    fileMetadata?: StandardSchema;
+    // (undocumented)
+    key?(context: ErasedKeyContext): string;
+    // (undocumented)
+    maxFileMetadataBytes?: number;
     // (undocumented)
     maxFiles?: number;
     // (undocumented)
     maxSize: Size;
     // (undocumented)
     metadata?: StandardSchema;
+    // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point index.d.ts
+    //
     // (undocumented)
-    onComplete?(context: {
+    onComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
+    }): unknown;
+    // (undocumented)
+    onCompleteBatch?(context: {
+        request: Request;
+        items: readonly BatchCompleteItem<object, unknown, unknown>[];
     }): unknown;
     // (undocumented)
     onDelete?(context: DeleteContext): unknown;
     // (undocumented)
     owner?(context: OwnerContext<object, unknown>): Awaitable<string | null>;
+    // Warning: (ae-forgotten-export) The symbol "ErasedKeyContext" needs to be exported by the entry point index.d.ts
+    //
     // (undocumented)
-    prefix?(context: KeyContext<object, unknown>): string;
+    prefix?(context: ErasedKeyContext): string;
     // (undocumented)
     replace?: boolean;
+    // (undocumented)
+    tokenTtlSeconds?: number;
+    // (undocumented)
+    urlTtlSeconds?: number;
     // (undocumented)
     visibility?: "public" | "private";
 }
 
-// @public
-export type RouteFunction<TExtra extends object> = <TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted>(policy: RoutePolicy<TAuth, TSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased>) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased>>;
-
 // Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point index.d.ts
 //
+// @public
+export type RouteFileMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName] extends {
+    fileMetadata: infer TFileMetadata;
+} ? TFileMetadata : undefined;
+
+// @public
+export type RouteFunction<TExtra extends object> = <TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted, TFileSchema extends StandardSchema | undefined = undefined>(policy: RoutePolicy<TAuth, TSchema, TFileSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased, SchemaOutput<TFileSchema>>) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased, SchemaInput<TFileSchema>>>;
+
 // @public
 export type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["metadata"];
 
@@ -909,13 +1115,19 @@ export type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = Route
 export type RouteName<TCloudrop> = keyof RoutesOf<TCloudrop> & string;
 
 // @public
-export interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | undefined> {
+export interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | undefined, TFileSchema extends StandardSchema | undefined = undefined> {
     accept: string | readonly string[];
     authorize: (context: AuthorizeContext<SchemaOutput<TSchema>>) => Awaitable<TAuth | Refusal | CloudropError>;
+    confirmationRetryWindowMs?: number;
+    deferMultipart?: boolean;
+    fileMetadata?: TFileSchema;
+    maxFileMetadataBytes?: number;
     maxFiles?: number;
     maxSize: Size;
     metadata?: TSchema;
     replace?: boolean;
+    tokenTtlSeconds?: number;
+    urlTtlSeconds?: number;
     visibility?: "public" | "private";
 }
 
@@ -926,13 +1138,15 @@ export type RouteResult<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesO
 type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? TRoutes : never;
 
 // @public
-type RouteTypeMap<TRoutes extends Record<string, Route>> = { [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<infer TMetadata, infer TResult> ? {
+type RouteTypeMap<TRoutes extends Record<string, Route>> = { [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<infer TMetadata, infer TResult, infer _TAuth, infer _TDeleted, infer _TErased, infer TFileMetadata> ? {
         metadata: TMetadata;
         result: TResult;
+        fileMetadata: TFileMetadata;
     } : never; };
 
 // @public
 interface RouteTypes {
+    fileMetadata?: unknown;
     // (undocumented)
     metadata: unknown;
     // (undocumented)
@@ -963,12 +1177,13 @@ type SchemaOutput<TSchema> = TSchema extends StandardSchema<unknown, infer Outpu
 
 // @beta
 export interface ServerHooks<TAuth = unknown> {
-    afterVerify?(context: AfterVerifyContext<TAuth>): Awaitable<CloudropError | null | undefined>;
-    beforeUpload?(context: BeforeUploadContext<TAuth>): Awaitable<CloudropError | null | undefined>;
+    afterVerify?(context: AfterVerifyContext<TAuth>): Awaitable<CloudropError | VerifiedFile | null | undefined>;
+    beforeUpload?(context: BeforeUploadContext<TAuth>): Awaitable<CloudropError | ReadonlyMap<string, CloudropError> | null | undefined>;
     extendRoute?(route: {
         name: string;
         definition: RouteDefinition;
     }): void;
+    readonly firstBytes?: number;
     onAbort?(context: AbortContext<TAuth>): Awaitable<void>;
 }
 
@@ -1045,6 +1260,10 @@ export interface StorageDriver {
     }>>;
     // (undocumented)
     listParts(key: string, uploadId: string): Promise<Result<PartInfo[]>>;
+    peek?(key: string, end: number): Promise<Result<{
+        info: ObjectInfo;
+        bytes: Uint8Array;
+    } | null>>;
     presignGet(key: string, options: {
         expiresIn: number;
         signedAt?: Date;
@@ -1096,6 +1315,17 @@ const STORE: unique symbol;
 
 // @public
 export type StoreApiOf<TCloudrop extends Cloudrop<Record<string, Route>, unknown>> = TCloudrop extends Cloudrop<infer TRoutes, unknown> ? StoreFileApi<keyof TRoutes & string, DeletedOf<TRoutes>, ErasedOf<TRoutes>> : never;
+
+// @public
+export interface StoreBatch {
+    claimBatch?(ids: readonly string[], claim: string, now: Date, leaseMs: number): Promise<ClaimOutcome[]>;
+    completeBatch?(items: readonly {
+        id: string;
+        result: string | null;
+    }[], claim: string, now: Date): Promise<Transition[]>;
+    getMany?(ids: readonly string[]): Promise<FileRecord[]>;
+    retryUntil?(id: string, until: Date, now: Date): Promise<boolean>;
+}
 
 // @public
 interface StoreErasure {
@@ -1208,6 +1438,15 @@ export interface UploadedFile {
     // (undocumented)
     type: string;
     url: string | null;
+}
+
+// @public
+export type VerifiedAttributes = Readonly<Record<string, unknown>>;
+
+// @beta
+export interface VerifiedFile {
+    // (undocumented)
+    attributes?: Readonly<Record<string, unknown>>;
 }
 
 // @public

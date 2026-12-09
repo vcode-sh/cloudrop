@@ -58,14 +58,16 @@ function pendingRow(ticket: FileTicket & { id: string; key: string }, file: { na
   };
 }
 
-const quotaReached = {
+/** The refusal of a file of `size` bytes under a quota of `limit`: the details let an app word it (M14-F1). */
+const quotaReached = (limit: number, size: number) => ({
   kind: "rejected",
   error: {
     code: "QUOTA_EXCEEDED",
     message: "Your storage limit is reached. Delete some files or ask for more space, then try again.",
     retryable: false,
+    details: { reason: "quota_exceeded", limit, actual: size, unit: "bytes", scope: "account" },
   },
-};
+});
 
 describe("POST /upload with a store", () => {
   it("writes a pending row per accepted file, reserves its bytes for the owner and marks the token stored", async () => {
@@ -98,7 +100,7 @@ describe("POST /upload with a store", () => {
     const [retried] = await upload(fixture, [png(9 * MiB, "big.png")], key);
     const [other] = await upload(fixture, [png(9 * MiB, "big.png")], "another-key-0000000000");
     if (lost?.kind !== "multipart" || retried?.kind !== "multipart") throw new Error("expected two multipart tickets");
-    expect(other).toEqual(quotaReached);
+    expect(other).toEqual(quotaReached(15 * MiB, 9 * MiB));
     expect(
       (await fixture.store.raw.files()).map(({ id, status, endedAt, cleanedAt, requestKey }) => ({
         id,
@@ -135,7 +137,7 @@ describe("POST /upload with a store", () => {
       },
     );
     const [first, second, third] = await upload(fixture, [png(1000), png(501), png(500)]);
-    expect([first?.kind, second, third?.kind]).toEqual(["single", quotaReached, "single"]);
+    expect([first?.kind, second, third?.kind]).toEqual(["single", quotaReached(1500, 501), "single"]);
     expect(asked).toEqual(["u1"]);
     expect((await fixture.store.raw.files()).map((row) => row.size).toSorted()).toEqual([1000, 500]);
     expect(await fixture.cloudrop.api.usage("u1")).toEqual({

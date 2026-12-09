@@ -6,7 +6,7 @@ import { CloudropError, fail, ok, type Result } from "../errors.ts";
 import { countParts, sizeOfPart } from "../plan.ts";
 import type { ServerConfig } from "./config.ts";
 import { storageFailure } from "./http.ts";
-import { runOnAbort } from "./plugins.ts";
+import { runOnAbort } from "./plugin-hooks.ts";
 import { isMultipart, type MultipartToken, type UploadTokenPayload } from "./token.ts";
 import { tokenAbortContexts } from "./token-request.ts";
 

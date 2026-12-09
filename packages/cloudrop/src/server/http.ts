@@ -3,8 +3,8 @@
 
 import { type ClientErrorCode, CloudropError, type CloudropErrorCode, fail, ok, type Result } from "../errors.ts";
 import { invalidInput } from "../input.ts";
-import { type ErrorBody, isRefusedKind, MAX_BODY_BYTES } from "../protocol/types.ts";
 import { retryAfterOf, retryAfterSeconds, waitAtLeast } from "../retry-after.ts";
+import { errorBody } from "./error-body.ts";
 import type { Logger } from "./plugins.ts";
 
 type ServerErrorCode = Exclude<CloudropErrorCode, ClientErrorCode>;
@@ -43,34 +43,6 @@ const STATUS = {
 } satisfies Record<ServerErrorCode, number>;
 
 export type ResponseHeaders = Record<string, string>;
-
-/** A MIME type's longest form: RFC 6838 §4.2 allows the type and the subtype 127 characters each. */
-const MAX_TYPE_LENGTH = 255;
-const REASONS = ["mismatch", "refused", "not-accepted"] as const;
-const isType = (value: unknown): boolean => typeof value === "string" && value.length <= MAX_TYPE_LENGTH;
-
-/**
- * Only the code, message, retryable flag, part numbers and a type refusal's `content` leave the server: never a cause,
- * stack or storage code. `retryable` is sent as a boolean and the part numbers only with PARTS_MISSING, or the client
- * could not read the body (M12-R34, M12-R31). `content` is sent as two MIME types, one of three reasons and, with
- * "refused", a kind of the closed set, copied field by field, or not at all: a plugin in plain JavaScript can put a
- * file's key or a whole object there (M11-K3, M11-R137, M12-E6). A kind alone that does not fit is dropped and the
- * rest kept.
- */
-export function errorBody(error: CloudropError): ErrorBody {
-  const body: ErrorBody = { code: error.code, message: error.message, retryable: error.retryable === true };
-  if (error.code === "PARTS_MISSING" && Array.isArray(error.parts))
-    body.parts = error.parts.filter((part) => Number.isSafeInteger(part) && part > 0);
-  const { content } = error;
-  // The types say what these fields are; a plugin in plain JavaScript is not held to them.
-  const typed = content && isType(content.declared) && (content.detected === undefined || isType(content.detected));
-  if (typed && REASONS.includes(content.reason)) {
-    const { declared, detected, reason, kind } = content;
-    body.content = { declared, detected, reason };
-    if (reason === "refused" && isRefusedKind(kind)) body.content.kind = kind;
-  }
-  return body;
-}
 
 export function jsonResponse(body: unknown, status: number, headers: ResponseHeaders = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -212,19 +184,22 @@ export function isJsonRequest(request: Request): boolean {
   return /^application\/json\s*(;|$)/i.test(request.headers.get("content-type") ?? "");
 }
 
-const bodyTooLarge = (): CloudropError =>
-  new CloudropError("BODY_TOO_LARGE", "The request is larger than 64 KiB. Send fewer files at once.");
+/** `limit` is the endpoint's own cap (body-limit.ts): the message and the details name it (M14-F4). */
+const bodyTooLarge = (limit: number): CloudropError =>
+  new CloudropError("BODY_TOO_LARGE", `The request is larger than ${limit / 1024} KiB. Send fewer files at once.`, {
+    details: { limit, unit: "bytes" },
+  });
 
-/** The parsed JSON body, read up to MAX_BODY_BYTES; a longer body is cancelled, not read to the end. */
-export async function readJson(request: Request): Promise<Result<unknown>> {
-  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) return fail(bodyTooLarge());
+/** The parsed JSON body, read up to `limit` bytes; a longer body is cancelled, not read to the end. */
+export async function readJson(request: Request, limit: number): Promise<Result<unknown>> {
+  if (Number(request.headers.get("content-length")) > limit) return fail(bodyTooLarge(limit));
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let length = 0;
   try {
     // Leaving the loop early cancels the stream.
     for await (const chunk of request.body ?? []) {
       length += chunk.length;
-      if (length > MAX_BODY_BYTES) return fail(bodyTooLarge());
+      if (length > limit) return fail(bodyTooLarge(limit));
       chunks.push(chunk);
     }
   } catch {

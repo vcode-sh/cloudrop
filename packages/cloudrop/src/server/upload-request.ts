@@ -6,7 +6,8 @@ import { invalidInput, isPlainObject } from "../input.ts";
 import { ACCOUNT_HEADER, type FileDescriptor, MAX_NAME_LENGTH } from "../protocol/types.ts";
 import { formatBytes } from "../storage/validate.ts";
 import { matchAccept, normalizeType } from "./accept.ts";
-import { ROUTE_NAME, type RouteConfig, type ServerConfig } from "./config.ts";
+import type { RouteConfig, ServerConfig } from "./config.ts";
+import { ROUTE_NAME } from "./config-readers.ts";
 import { generatedKey, keyForFile, newFileId } from "./key.ts";
 import type { PluginFile } from "./plugins.ts";
 
@@ -69,7 +70,9 @@ export function readRequest(
   }
   if (files.length > route.maxFiles) {
     return fail(
-      new CloudropError("TOO_MANY_FILES", `This upload takes at most ${route.maxFiles} files at once. Send fewer.`),
+      new CloudropError("TOO_MANY_FILES", `This upload takes at most ${route.maxFiles} files at once. Send fewer.`, {
+        details: { limit: route.maxFiles, actual: files.length, unit: "files" },
+      }),
     );
   }
   const descriptors = files.map(readDescriptor);
@@ -97,7 +100,7 @@ const nameRefused = (problem: string): CloudropError =>
 export function prepareFile(
   route: RouteConfig,
   descriptor: FileDescriptor,
-  context: { request: Request; metadata: unknown; auth: object },
+  context: { request: Request; metadata: unknown; auth: object; fileMetadata?: unknown },
 ): PluginFile | CloudropError {
   const unusable = nameProblem(descriptor.name);
   if (unusable) return nameRefused(unusable);
@@ -109,6 +112,7 @@ export function prepareFile(
     return new CloudropError(
       "FILE_TOO_LARGE",
       `This file is over the ${formatBytes(route.maxSize)} limit. Pick a smaller file.`,
+      { details: { limit: route.maxSize, actual: descriptor.size, unit: "bytes", scope: "file" } },
     );
   }
   const { name } = descriptor;
@@ -120,6 +124,8 @@ export function prepareFile(
     request: context.request,
     metadata: context.metadata,
     file: { id, name, size: descriptor.size, type, ext: match.ext },
+    // Only on a route with the schema: a 1.0 route's prefix gets the keys it always got (M14-F9).
+    ...(route.definition.fileMetadata && { fileMetadata: context.fileMetadata }),
   };
   const { definition } = route;
   // Without a prefix, keys go under the route's name, so no route writes at the bucket root unless its prefix returns ""

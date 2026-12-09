@@ -21,6 +21,7 @@ export type {
   RecordOf,
   RejectedRecord,
   ReserveOutcome,
+  StoreBatch,
   TransactionalStore,
   Transition,
 } from "./server/store.ts";

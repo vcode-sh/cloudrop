@@ -5,7 +5,7 @@
 // members used here; node.test.ts proves real IncomingMessage and ServerResponse values fit them.
 
 import { configError } from "./errors.ts";
-import { type ErrorResponse, MAX_BODY_BYTES, type RequestHandler } from "./protocol/types.ts";
+import { BODY_BYTES_LIMIT, type ErrorResponse, type RequestHandler } from "./protocol/types.ts";
 
 export type { RequestHandler } from "./protocol/types.ts";
 
@@ -40,7 +40,8 @@ async function discardRest(iterator: AsyncIterator<Uint8Array>): Promise<void> {
 }
 
 /**
- * Reads at most one chunk past the cap, so the handler sees an oversized body and answers 413. The iterator is not
+ * Reads at most one chunk past the largest body any endpoint can be set to read (1 MiB, M14-F4), so the handler, which
+ * knows each endpoint's own cap, sees an oversized body and answers 413. The iterator is not
  * closed, since that would destroy the socket before the answer is sent. Node does not drop a body that has an
  * iterator, so the rest is read and dropped here; without that the socket waits paused until Node times it out. A
  * client that never stops sending is cut off by the server's own `requestTimeout` (300 seconds by default in Node).
@@ -49,14 +50,14 @@ async function readBody(request: NodeRequest): Promise<Uint8Array<ArrayBuffer>> 
   const iterator = request[Symbol.asyncIterator]();
   const chunks: Uint8Array[] = [];
   let length = 0;
-  while (length <= MAX_BODY_BYTES) {
+  while (length <= BODY_BYTES_LIMIT) {
     const chunk = await iterator.next();
     if (chunk.done) break;
     chunks.push(chunk.value);
     length += chunk.value.length;
   }
   // A client that hangs up mid-way rejects the iterator: nothing is left to drop then.
-  if (length > MAX_BODY_BYTES) discardRest(iterator).catch(() => undefined);
+  if (length > BODY_BYTES_LIMIT) discardRest(iterator).catch(() => undefined);
   const body = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) {

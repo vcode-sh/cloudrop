@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { CloudropError } from "../errors.ts";
 import { serverFixture } from "../testing/server-fixture.ts";
-import {
-  type BeforeUploadContext,
-  type CloudropPlugin,
-  runAfterVerify,
-  runBeforeUpload,
-  runOnAbort,
-} from "./plugins.ts";
+import { runAfterVerify, runBeforeUpload, runOnAbort } from "./plugin-hooks.ts";
+import type { BeforeUploadContext, CloudropPlugin } from "./plugins.ts";
 import { route } from "./route.ts";
 
 /** Records what the runners log. */
@@ -95,6 +90,7 @@ describe("runAfterVerify", () => {
       accept: context.accept,
       file: { ...file, url: null },
       metadata: undefined,
+      fileMetadata: undefined,
       auth: {},
       storage: {} as never,
     };

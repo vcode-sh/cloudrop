@@ -46,6 +46,11 @@ uses one of these prefixes instead.
 | `M12-P<n>` | 1.0.0: the release policy, the Node and TypeScript floors, the size ceilings, the reference and the freeze guard. | [m12-policy.md](m12-policy.md) |
 | `M12-R<n>` | 1.0.0: the review of every area before release. | [m12-review.md](m12-review.md) |
 | `M13-P<n>` | Patch releases after 1.0.0, from what applications built on the published package reported. | [m13-patches.md](m13-patches.md) |
+| `M14-F<n>` | 1.1.0, the release for bulk uploaders: the contracts its parts share (error `details`, the wire additions, the token, the body caps, `peek`, the store's optional methods, route and plugin typing). | [m14-foundations.md](m14-foundations.md) |
+| `M14-D<n>` | 1.1.0: the database store (the migration, the batch methods, `usageTracking`, `defineMinimalStore`). | [m14-store.md](m14-store.md) |
+| `M14-S<n>` | 1.1.0: the server (per-file metadata, `admit`, `onComplete` refusals, `/complete-batch`, events, expiry, deferred multipart, `contentChecks()` per file). | [m14-server.md](m14-server.md) |
+| `M14-C<n>` | 1.1.0: the client, the React hooks and `cloudrop/persistence`. | [m14-client.md](m14-client.md) |
+| `M14-R<n>` | 1.1.0: integration and the review before release. | [m14-review.md](m14-review.md) |
 
 What the M2 reviews found and what changed: [reviews-m2.md](reviews-m2.md).
 

@@ -29,6 +29,11 @@ export interface NewFile {
   size: number;
   /** The validated metadata as JSON, or null. */
   metadata: string | null;
+  /**
+   * This file's own validated metadata as JSON (the route's `fileMetadata` schema), or null. Optional since 1.1: a
+   * store that does not keep it leaves it out, and the upload token still carries the value to `onComplete`.
+   */
+  fileMetadata?: string | null;
 }
 
 /**
@@ -45,6 +50,11 @@ interface RecordBase<R extends string> extends Omit<NewFile, "route"> {
   /** The upload token's deadline. */
   expiresAt: Date;
   createdAt: Date;
+  /**
+   * When a failed completion may last be tried again (`confirmationRetryWindowMs`), or null while no `/complete` of
+   * the file has failed. Undefined from a store without `retryUntil`.
+   */
+  confirmRetryUntil?: Date | null;
 }
 
 /** Reserved by an `/upload` and not yet claimed by a `/complete`. */

@@ -6,9 +6,10 @@ import type { UploadedFile } from "../protocol/types.ts";
 import { encodeKeyPath } from "../storage/sigv4.ts";
 import type { Verdict } from "./complete-verify.ts";
 import type { RouteConfig, ServerConfig } from "./config.ts";
+import { runAfterVerify } from "./plugin-hooks.ts";
 import type { Logger } from "./plugins.ts";
-import { runAfterVerify } from "./plugins.ts";
 import { completeRefusal } from "./refusal.ts";
+import type { VerifiedAttributes } from "./route-context.ts";
 import type { UploadTokenPayload } from "./token.ts";
 
 /** The object is verified and kept; a retried /complete verifies it again and reruns the hooks (spec §5.4). */
@@ -35,10 +36,11 @@ export async function checkAfterVerify(
   config: ServerConfig,
   { token, route, file }: { token: UploadTokenPayload; route: RouteConfig; file: UploadedFile },
 ): Promise<Verdict> {
-  const { metadata, owner: auth } = token;
+  const { metadata, fileMetadata, owner: auth } = token;
   let refused: CloudropError | undefined;
   try {
-    const context = { request, route: route.name, accept: route.accept, file, metadata, auth, storage: config.storage };
+    const { storage } = config;
+    const context = { request, route: route.name, accept: route.accept, file, metadata, fileMetadata, auth, storage };
     refused = await runAfterVerify(config.plugins, context);
   } catch (error) {
     config.logger.error(`cloudrop: a plugin's afterVerify failed for route "${route.name}".`, error);
@@ -56,11 +58,31 @@ export interface CompletionFields {
   request: Request;
   file: UploadedFile;
   metadata: unknown;
+  fileMetadata?: unknown;
+  verifiedAttributes?: VerifiedAttributes;
 }
 
-export function completeContext(request: Request, token: UploadTokenPayload, file: UploadedFile): CompletionFields {
-  // /upload checked that authorize returned a plain object; the token carries its JSON snapshot.
-  return { ...(token.owner as object), request, file, metadata: token.metadata };
+/**
+ * `verifiedAttributes` is what the plugins' afterVerify reported for this file, when any did. The two fields 1.1 added
+ * are set only when there is a value: a 1.0 route that spreads the rest of its context gets the keys it always got
+ * (M14-F9).
+ */
+export function completeContext(
+  request: Request,
+  token: UploadTokenPayload,
+  file: UploadedFile,
+  verifiedAttributes?: VerifiedAttributes,
+): CompletionFields {
+  const { metadata, fileMetadata } = token;
+  return {
+    // /upload checked that authorize returned a plain object; the token carries its JSON snapshot.
+    ...(token.owner as object),
+    request,
+    file,
+    metadata,
+    ...(fileMetadata !== undefined && { fileMetadata }),
+    ...(verifiedAttributes && { verifiedAttributes }),
+  };
 }
 
 /**

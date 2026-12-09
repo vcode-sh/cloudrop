@@ -2,16 +2,29 @@
 // name and the fix, so a misconfigured server fails at startup instead of on a user's first upload. Settings from the
 // environment are the exception: environment.ts reads them on the first request.
 
-import { CloudropError, configError, fail, type Result } from "../errors.ts";
+import { CloudropError, fail, type Result } from "../errors.ts";
+import type { Endpoint } from "../protocol/types.ts";
 import type { StorageDriver } from "../storage/driver.ts";
-import { r2 } from "../storage/presets.ts";
+import { bodyLimits } from "./body-limit.ts";
+import {
+  readBasePath,
+  readLogger,
+  readMaxBodyBytes,
+  readOnEvent,
+  readPlugins,
+  readRouteEntries,
+  readStorage,
+  readThreshold,
+  readTrustedOrigins,
+  readVerifyConcurrency,
+} from "./config-readers.ts";
 import { environmentReader } from "./environment.ts";
-import { readOrigins } from "./origins.ts";
+import type { OnEvent } from "./events.ts";
 import type { CloudropPlugin, Logger } from "./plugins.ts";
 import type { Route, RouteDefinition } from "./route.ts";
-import { isFunction, readRoute } from "./route-config.ts";
+import { readRoute } from "./route-config.ts";
 import type { AuthOf } from "./route-types.ts";
-import { parseSize, type Size } from "./size.ts";
+import type { Size } from "./size.ts";
 import { readStoreConfig, readStorePaths, type StoreConfig, type StoreOptions, unownedRoutes } from "./store-config.ts";
 import type { StorePaths } from "./store-paths.ts";
 import type { TokenKeys } from "./token.ts";
@@ -44,6 +57,25 @@ export interface CloudropOptions<TRoutes extends Record<string, Route>> extends 
   plugins?: readonly NoInfer<CloudropPlugin<AuthOf<TRoutes>>>[];
   /** Where failures inside the handler and configuration warnings go. Default: console. */
   logger?: Logger;
+  /**
+   * The most bytes `/upload` and `/complete-batch` read of a request body, 65536 (64 KiB) to 1048576 (1 MiB). Default:
+   * 262144 (256 KiB) for `/complete-batch`; for `/upload` 64 KiB, plus room for the per-file metadata of the largest
+   * route that declares `fileMetadata`, up to 256 KiB. Raise it for batches of many files with long tokens or rich
+   * metadata. `/sign`, `/complete` and `/abort` carry one token and always read 64 KiB.
+   */
+  maxBodyBytes?: number;
+  /**
+   * How many files of one `/complete-batch` the server verifies in the storage at once, 1 to 32. Default 8. Each is a
+   * storage request or two, made while no database connection is held.
+   */
+  verifyConcurrency?: number;
+  /**
+   * Told what the server did, as data: an `/upload` answered, a file completed, a completion failed and at which
+   * stage, an upload ended. For metrics, traces and a record of failures. Like `logger`, it cannot break an answer: a
+   * throw or a rejected promise is logged and dropped, and the answer does not wait for it. An event never carries a
+   * token, a signed URL or a credential.
+   */
+  onEvent?: OnEvent;
 }
 
 export interface RouteConfig {
@@ -55,6 +87,13 @@ export interface RouteConfig {
   visibility: "public" | "private";
   /** Each completion deletes the owner's previous files on the route. */
   replace: boolean;
+  /** The most bytes one file's `fileMetadata` may take as JSON; read only on a route with that schema. */
+  fileMetadataBytes: number;
+  tokenTtlSeconds: number;
+  urlTtlSeconds: number;
+  /** Null: a failed completion may be retried for as long as its token lives. */
+  confirmationRetryWindowMs: number | null;
+  deferMultipart: boolean;
 }
 
 export interface ServerConfig extends StoreConfig {
@@ -75,88 +114,11 @@ export interface ServerConfig extends StoreConfig {
   multipartThreshold: number | undefined;
   plugins: readonly CloudropPlugin[];
   logger: Logger;
-}
-
-export const ROUTE_NAME: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
-// No "." or ".." segment: the URL parser resolves them away, so the handler would never match a request.
-const BASE_PATH = /^(\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+$/;
-const PLUGIN_HOOKS = ["beforeUpload", "afterVerify", "onAbort", "extendRoute"] as const;
-
-function readTrustedOrigins(given: unknown): Set<string> {
-  const read = readOrigins(given ?? []);
-  if ("problem" in read) throw configError(`trustedOrigins: ${read.problem}`);
-  return new Set(read.origins);
-}
-
-function readStorage(given: StorageDriver | undefined): StorageDriver {
-  // r2() reads its settings lazily (M4-F17), so a build without secrets can still construct the server (M12-A9).
-  const storage = given ?? r2();
-  if (!isFunction(storage.presignPut) || !Number.isSafeInteger(storage.rules?.maxObjectSize)) {
-    throw configError(
-      "storage must be a storage driver, such as r2({ bucket }) or s3({ ... }). Leave it out to use r2() with the CLOUDROP_R2_* variables.",
-    );
-  }
-  return storage;
-}
-
-function readRouteEntries(routes: unknown): [string, Route][] {
-  const entries = typeof routes === "object" && !Array.isArray(routes) ? Object.entries(routes ?? {}) : [];
-  if (entries.length === 0) throw configError("Pass at least one route: routes: { avatar: route({ ... }) }.");
-  const badName = entries.find(([name]) => !ROUTE_NAME.test(name));
-  if (badName) {
-    throw configError(
-      `Route name ${JSON.stringify(badName[0].slice(0, 64))} may use only letters, digits, - and _ (at most 64), such as avatar or post-image.`,
-    );
-  }
-  return entries;
-}
-
-function readBasePath(given: unknown): string {
-  const basePath = given ?? "/api/cloudrop";
-  if (typeof basePath !== "string" || !BASE_PATH.test(basePath)) {
-    throw configError('basePath must be a path such as "/api/cloudrop": a leading slash, no trailing slash, no query.');
-  }
-  return basePath;
-}
-
-function readThreshold(threshold: Size | undefined): number | undefined {
-  const multipartThreshold = threshold === undefined ? undefined : parseSize(threshold);
-  if (multipartThreshold === null) {
-    throw configError('multipartThreshold must be a whole number of bytes or a size such as "64MB".');
-  }
-  return multipartThreshold;
-}
-
-function readPlugins(given: readonly CloudropPlugin[] | undefined): readonly CloudropPlugin[] {
-  const plugins = given ?? [];
-  if (!Array.isArray(plugins)) throw configError("plugins must be a list, such as plugins: [contentChecks()].");
-  const ids = plugins.map((plugin) => plugin?.id);
-  if (!ids.every((id) => typeof id === "string" && id !== "") || new Set(ids).size !== ids.length) {
-    throw configError("Every plugin needs its own id. Pass each plugin once.");
-  }
-  for (const { id, server } of plugins) {
-    const hooks: Record<string, unknown> = server ?? {};
-    if (
-      typeof hooks !== "object" ||
-      !PLUGIN_HOOKS.every((hook) => hooks[hook] === undefined || isFunction(hooks[hook]))
-    ) {
-      throw configError(
-        `Plugin "${id}": server takes only functions for beforeUpload, afterVerify, onAbort and extendRoute.`,
-      );
-    }
-  }
-  return plugins;
-}
-
-function readLogger(given: Logger | undefined): Logger {
-  const logger = given ?? console;
-  // The handler reports every failure through the logger; a missing method would make it throw instead of answering.
-  if (typeof logger?.error !== "function" || typeof logger.warn !== "function") {
-    throw configError(
-      "logger needs error(message, error) and warn(message) methods, such as console or a pino logger.",
-    );
-  }
-  return logger;
+  /** How many bytes of a request body each endpoint reads. */
+  bodyLimits: Readonly<Record<Endpoint, number>>;
+  verifyConcurrency: number;
+  /** Call it through `emit` (events.ts), which contains it. */
+  onEvent: OnEvent | undefined;
 }
 
 /** A plugin may refuse a route by throwing; anything but a CloudropError becomes INVALID_CONFIG, with it as the cause. */
@@ -213,6 +175,9 @@ export function readConfig<TRoutes extends Record<string, Route>>(given: Cloudro
   const logger = readLogger(options.logger);
   const environment = environmentReader(options.secret, storage);
   const trustedOrigins = readTrustedOrigins(options.trustedOrigins);
+  const maxBodyBytes = readMaxBodyBytes(options.maxBodyBytes);
+  const verifyConcurrency = readVerifyConcurrency(options.verifyConcurrency);
+  const onEvent = readOnEvent(options.onEvent);
   const routes = new Map(entries.map(([name, route]) => [name, readRoute(name, route, storage)]));
   const store = readStoreConfig(options, [...routes.values()]);
   const paths = readStorePaths(store.store);
@@ -227,6 +192,9 @@ export function readConfig<TRoutes extends Record<string, Route>>(given: Cloudro
     multipartThreshold,
     plugins,
     logger,
+    bodyLimits: bodyLimits(maxBodyBytes, [...routes.values()]),
+    verifyConcurrency,
+    onEvent,
     ...store,
     paths: paths.data ?? undefined,
   };

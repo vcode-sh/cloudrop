@@ -191,7 +191,13 @@ export function memoryStore(options?: { transaction?: boolean } | null): Cloudro
   // What withRoute (adapters/transactional.ts) does for the adapters, over the public route().
   const brand = {};
   const storeRoute = ((policy, callbacks) => ({
-    definition: { ...route(policy, callbacks as RouteCallbacks<object, unknown, unknown>).definition, [STORE]: brand },
+    definition: {
+      ...route(
+        policy,
+        callbacks as RouteCallbacks<object, unknown, unknown, Record<never, never>, unknown, unknown, unknown>,
+      ).definition,
+      [STORE]: brand,
+    },
   })) as RouteFunction<{ tx: undefined }>;
   return {
     ...methods,

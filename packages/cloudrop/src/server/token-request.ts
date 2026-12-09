@@ -1,7 +1,8 @@
 import { CloudropError, fail, ok, type Result } from "../errors.ts";
 import { invalidInput, isPlainObject } from "../input.ts";
 import type { EndpointConfig, RouteConfig } from "./config.ts";
-import { type AbortContext, abortContexts } from "./plugins.ts";
+import { abortContexts } from "./plugin-hooks.ts";
+import type { AbortContext } from "./plugins.ts";
 import { nowSeconds } from "./presign.ts";
 import { type UploadTokenPayload, uploadExpired, verifyToken } from "./token.ts";
 

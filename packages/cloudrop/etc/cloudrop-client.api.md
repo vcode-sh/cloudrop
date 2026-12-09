@@ -67,6 +67,7 @@ export class CloudropError extends Error {
     // (undocumented)
     readonly code: CloudropErrorCode;
     readonly content: ContentRefusal | undefined;
+    readonly details: ErrorDetails | undefined;
     readonly file: {
         id: string;
         name: string;
@@ -77,16 +78,42 @@ export class CloudropError extends Error {
     get retryAfter(): number | undefined;
     readonly status: number | undefined;
     readonly storageCode: string | undefined;
+    toJSON(): CloudropErrorJson;
 }
 
 // @public (undocumented)
 export type CloudropErrorCode = "INVALID_INPUT" | "INVALID_CONFIG" | "STORAGE_UNREACHABLE" | "STORAGE_DENIED" | "STORAGE_ERROR" | "RATE_LIMITED" | "NOT_FOUND" | "ALREADY_EXISTS" | "NO_SUCH_UPLOAD" | "INVALID_PART" | "CHECKSUM_MISMATCH" | "UNAUTHORIZED" | "FORBIDDEN" | "ORIGIN_NOT_ALLOWED" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "BODY_TOO_LARGE" | "UNKNOWN_ROUTE" | "INVALID_METADATA" | "TOO_MANY_FILES" | "FILE_TOO_LARGE" | "FILE_TYPE_NOT_ALLOWED" | "ACCOUNT_CHANGED" | "QUOTA_EXCEEDED" | "INVALID_TOKEN" | "UPLOAD_EXPIRED" | "NOT_UPLOADED" | "PARTS_MISSING" | "VERIFICATION_FAILED" | "SERVER_ERROR" | "UPLOAD_REJECTED" | "ABORTED" | "NETWORK_ERROR" | "BUCKET_BLOCKED" | "UPLOAD_IN_USE" | "CLIENT_CLOSED" | "BROWSER_STORAGE_ERROR";
+
+// @public
+export interface CloudropErrorJson {
+    // (undocumented)
+    code: CloudropErrorCode;
+    // (undocumented)
+    content?: ContentRefusal;
+    // (undocumented)
+    details?: ErrorDetails;
+    // (undocumented)
+    file?: {
+        id: string;
+        name: string;
+    };
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: "CloudropError";
+    // (undocumented)
+    parts?: readonly number[];
+    // (undocumented)
+    retryable: boolean;
+    retryAfter?: number;
+}
 
 // @public (undocumented)
 interface CloudropErrorOptions {
     // (undocumented)
     cause?: unknown;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     file?: {
         id: string;
         name: string;
@@ -98,6 +125,27 @@ interface CloudropErrorOptions {
     status?: number;
     // (undocumented)
     storageCode?: string;
+}
+
+// @public
+export type CompleteBatchItemResult<TResult = unknown> = {
+    kind: "completed";
+    file: UploadedFile;
+    data: TResult;
+} | {
+    kind: "failed";
+    error: ErrorBody;
+};
+
+// @public
+export interface CompleteBatchRequest {
+    // (undocumented)
+    tokens: string[];
+}
+
+// @public (undocumented)
+export interface CompleteBatchResponse<TResult = unknown> {
+    results: CompleteBatchItemResult<TResult>[];
 }
 
 // @public (undocumented)
@@ -124,19 +172,40 @@ export interface ContentRefusal {
 // @public (undocumented)
 export function createCloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop>(options?: ClientOptions): CloudropClient<TCloudrop>;
 
+// Warning: (ae-forgotten-export) The symbol "TicketFields" needs to be exported by the entry point client.d.ts
+//
 // @public
-export type Endpoint = "upload" | "sign" | "complete" | "abort";
+export interface DeferredMultipartTicket extends TicketFields {
+    // (undocumented)
+    kind: "multipart-deferred";
+    // (undocumented)
+    partCount: number;
+    partSize: number;
+}
+
+// @public
+export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort";
 
 // @public (undocumented)
 export interface ErrorBody {
     // (undocumented)
     code: CloudropErrorCode;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     // (undocumented)
     message: string;
     parts?: number[];
     // (undocumented)
     retryable: boolean;
+}
+
+// @public
+export interface ErrorDetails {
+    actual?: number;
+    limit?: number;
+    reason?: string;
+    scope?: string;
+    unit?: "bytes" | "files" | "seconds";
 }
 
 // @public
@@ -147,6 +216,7 @@ export interface ErrorResponse {
 
 // @public
 export interface FileDescriptor {
+    metadata?: unknown;
     // (undocumented)
     name: string;
     // (undocumented)
@@ -204,7 +274,7 @@ export interface FileSnapshot<R> {
 export type FileStatus = "queued" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted";
 
 // @public (undocumented)
-export type FileTicket = SingleTicket | MultipartTicket | RejectedFile;
+export type FileTicket = SingleTicket | MultipartTicket | DeferredMultipartTicket | RejectedFile;
 
 // Warning: (ae-forgotten-export) The symbol "RouteTypes" needs to be exported by the entry point client.d.ts
 //
@@ -229,8 +299,6 @@ export interface JobSnapshot<R> {
     };
 }
 
-// Warning: (ae-forgotten-export) The symbol "TicketFields" needs to be exported by the entry point client.d.ts
-//
 // @public (undocumented)
 export interface MultipartTicket extends TicketFields {
     // (undocumented)
@@ -280,6 +348,11 @@ export interface ResumableUpload<TName extends string = string> {
 // Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point client.d.ts
 //
 // @public
+export type RouteFileMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName] extends {
+    fileMetadata: infer TFileMetadata;
+} ? TFileMetadata : undefined;
+
+// @public
 export type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["metadata"];
 
 // @public (undocumented)
@@ -293,6 +366,7 @@ type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? 
 
 // @public
 interface RouteTypes {
+    fileMetadata?: unknown;
     // (undocumented)
     metadata: unknown;
     // (undocumented)

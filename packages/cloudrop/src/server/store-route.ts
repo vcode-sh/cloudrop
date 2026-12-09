@@ -3,17 +3,10 @@
 
 import type { CloudropError } from "../errors.ts";
 import type { Refusal } from "./refusal.ts";
-import {
-  type Authorized,
-  type CallbackAuth,
-  type Route,
-  type RouteCallbacks,
-  type RouteDefinition,
-  type RoutePolicy,
-  STORE,
-  STORE_BRAND,
-} from "./route.ts";
+import { type Route, type RouteDefinition, STORE, STORE_BRAND } from "./route.ts";
+import type { Authorized, CallbackAuth, RouteCallbacks } from "./route-callbacks.ts";
 import type { AuthResult, CompleteData } from "./route-context.ts";
+import type { RoutePolicy } from "./route-policy.ts";
 import type { SchemaInput, SchemaOutput, StandardSchema } from "./schema.ts";
 
 /** route(), typed with a store's extra context for `onComplete` and `onDelete`. */
@@ -24,10 +17,28 @@ export type RouteFunction<TExtra extends object> = <
   TResult = null,
   TDeleted = unknown,
   TErased = TDeleted,
+  TFileSchema extends StandardSchema | undefined = undefined,
 >(
-  policy: RoutePolicy<TAuth, TSchema>,
-  callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased>,
-) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased>>;
+  policy: RoutePolicy<TAuth, TSchema, TFileSchema>,
+  callbacks?: RouteCallbacks<
+    CallbackAuth<TAuth>,
+    SchemaOutput<TSchema>,
+    TResult,
+    TExtra,
+    TDeleted,
+    TErased,
+    SchemaOutput<TFileSchema>
+  >,
+) => NoInfer<
+  Route<
+    SchemaInput<TSchema>,
+    CompleteData<Awaited<TResult>>,
+    Authorized<TAuth>,
+    TDeleted,
+    TErased,
+    SchemaInput<TFileSchema>
+  >
+>;
 
 /** The brand of the store whose route() made the route, if any. */
 export const storeOfRoute = (definition: RouteDefinition): object | undefined => definition[STORE];

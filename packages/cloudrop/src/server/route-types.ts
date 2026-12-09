@@ -3,10 +3,17 @@
 
 import type { Route } from "./route.ts";
 
-/** Each route's metadata input and result, for the client. */
+/** Each route's metadata input, result and per-file metadata input, for the client. */
 export type RouteTypeMap<TRoutes extends Record<string, Route>> = {
-  [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<infer TMetadata, infer TResult>
-    ? { metadata: TMetadata; result: TResult }
+  [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<
+    infer TMetadata,
+    infer TResult,
+    infer _TAuth,
+    infer _TDeleted,
+    infer _TErased,
+    infer TFileMetadata
+  >
+    ? { metadata: TMetadata; result: TResult; fileMetadata: TFileMetadata }
     : never;
 };
 

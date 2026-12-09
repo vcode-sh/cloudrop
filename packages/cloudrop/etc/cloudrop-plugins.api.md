@@ -14,7 +14,7 @@ interface AbortContext<TAuth = unknown> {
     file: PluginFile;
     // (undocumented)
     metadata: unknown;
-    reason: "aborted" | "rejected" | "failed";
+    reason: "aborted" | "rejected" | "failed" | "expired";
     // (undocumented)
     route: string;
 }
@@ -37,6 +37,21 @@ interface AbortedRecord<R extends string = string> extends RecordBase<R> {
     status: "aborted";
 }
 
+// Warning: (ae-forgotten-export) The symbol "OwnFields" needs to be exported by the entry point plugins.d.ts
+// Warning: (ae-forgotten-export) The symbol "AuthorizeContext" needs to be exported by the entry point plugins.d.ts
+//
+// @public
+type AdmitUploadContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "files"> & AuthorizeContext<TMetadata> & {
+    files: readonly {
+        id: string;
+        key: string;
+        name: string;
+        size: number;
+        type: string;
+        fileMetadata: TFileMetadata;
+    }[];
+};
+
 // @beta
 interface AfterVerifyContext<TAuth = unknown> {
     accept: readonly string[];
@@ -45,6 +60,8 @@ interface AfterVerifyContext<TAuth = unknown> {
     //
     // (undocumented)
     file: UploadedFile;
+    fileMetadata: unknown;
+    firstBytes?: Uint8Array;
     // (undocumented)
     metadata: unknown;
     request: Request;
@@ -65,6 +82,14 @@ interface AuthorizeContext<TMetadata> {
 
 // @public (undocumented)
 type Awaitable<T> = T | Promise<T>;
+
+// Warning: (ae-forgotten-export) The symbol "CompletedFile" needs to be exported by the entry point plugins.d.ts
+//
+// @public
+interface BatchCompleteItem<TAuth, TMetadata, TFileMetadata = undefined> extends CompletedFile<TMetadata, TFileMetadata> {
+    // Warning: (ae-forgotten-export) The symbol "ReservedName" needs to be exported by the entry point plugins.d.ts
+    auth: Omit<Jsonified<TAuth>, ReservedName>;
+}
 
 // @beta
 interface BeforeUploadContext<TAuth = unknown> {
@@ -114,6 +139,8 @@ class CloudropError extends Error {
     readonly code: CloudropErrorCode;
     // Warning: (ae-forgotten-export) The symbol "ContentRefusal" needs to be exported by the entry point plugins.d.ts
     readonly content: ContentRefusal | undefined;
+    // Warning: (ae-forgotten-export) The symbol "ErrorDetails" needs to be exported by the entry point plugins.d.ts
+    readonly details: ErrorDetails | undefined;
     readonly file: {
         id: string;
         name: string;
@@ -124,16 +151,43 @@ class CloudropError extends Error {
     get retryAfter(): number | undefined;
     readonly status: number | undefined;
     readonly storageCode: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "CloudropErrorJson" needs to be exported by the entry point plugins.d.ts
+    toJSON(): CloudropErrorJson;
 }
 
 // @public (undocumented)
 type CloudropErrorCode = "INVALID_INPUT" | "INVALID_CONFIG" | "STORAGE_UNREACHABLE" | "STORAGE_DENIED" | "STORAGE_ERROR" | "RATE_LIMITED" | "NOT_FOUND" | "ALREADY_EXISTS" | "NO_SUCH_UPLOAD" | "INVALID_PART" | "CHECKSUM_MISMATCH" | "UNAUTHORIZED" | "FORBIDDEN" | "ORIGIN_NOT_ALLOWED" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "BODY_TOO_LARGE" | "UNKNOWN_ROUTE" | "INVALID_METADATA" | "TOO_MANY_FILES" | "FILE_TOO_LARGE" | "FILE_TYPE_NOT_ALLOWED" | "ACCOUNT_CHANGED" | "QUOTA_EXCEEDED" | "INVALID_TOKEN" | "UPLOAD_EXPIRED" | "NOT_UPLOADED" | "PARTS_MISSING" | "VERIFICATION_FAILED" | "SERVER_ERROR" | "UPLOAD_REJECTED" | "ABORTED" | "NETWORK_ERROR" | "BUCKET_BLOCKED" | "UPLOAD_IN_USE" | "CLIENT_CLOSED" | "BROWSER_STORAGE_ERROR";
+
+// @public
+interface CloudropErrorJson {
+    // (undocumented)
+    code: CloudropErrorCode;
+    // (undocumented)
+    content?: ContentRefusal;
+    // (undocumented)
+    details?: ErrorDetails;
+    // (undocumented)
+    file?: {
+        id: string;
+        name: string;
+    };
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: "CloudropError";
+    // (undocumented)
+    parts?: readonly number[];
+    // (undocumented)
+    retryable: boolean;
+    retryAfter?: number;
+}
 
 // @public (undocumented)
 interface CloudropErrorOptions {
     // (undocumented)
     cause?: unknown;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     file?: {
         id: string;
         name: string;
@@ -156,6 +210,16 @@ interface CloudropPlugin<TAuth = unknown> {
     //
     // (undocumented)
     server?: ServerHooks<TAuth>;
+}
+
+// @public
+interface CompletedFile<TMetadata, TFileMetadata> {
+    // (undocumented)
+    file: UploadedFile;
+    fileMetadata: Jsonified<TFileMetadata> | (undefined extends TFileMetadata ? undefined : never);
+    metadata: Jsonified<TMetadata> | (undefined extends TMetadata ? undefined : never);
+    // Warning: (ae-forgotten-export) The symbol "VerifiedAttributes" needs to be exported by the entry point plugins.d.ts
+    verifiedAttributes?: VerifiedAttributes;
 }
 
 // @public (undocumented)
@@ -256,6 +320,34 @@ interface DeletedRecord<R extends string = string> extends RecordBase<R> {
 }
 
 // @public
+interface ErasedCompletion {
+    // (undocumented)
+    file: UploadedFile;
+    // (undocumented)
+    fileMetadata?: unknown;
+    // (undocumented)
+    metadata: unknown;
+    // (undocumented)
+    verifiedAttributes?: VerifiedAttributes;
+}
+
+// Warning: (ae-forgotten-export) The symbol "KeyContext" needs to be exported by the entry point plugins.d.ts
+//
+// @public
+type ErasedKeyContext = Omit<KeyContext<object, unknown, unknown>, "fileMetadata"> & {
+    fileMetadata?: unknown;
+};
+
+// @public
+interface ErrorDetails {
+    actual?: number;
+    limit?: number;
+    reason?: string;
+    scope?: string;
+    unit?: "bytes" | "files" | "seconds";
+}
+
+// @public
 interface ExpiredRecord<R extends string = string> extends RecordBase<R> {
     // (undocumented)
     claimedAt: null;
@@ -307,10 +399,8 @@ type Jsonified<T> = T extends {
     toJSON(): infer J;
 } ? Jsonified<J> : T extends string | number | boolean | null ? T : T extends void ? never : T extends symbol | bigint | ((...args: never[]) => unknown) ? never : T extends readonly (infer E)[] ? Jsonified<E>[] : T extends object ? Flattened<{ [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? never : K : never]: Jsonified<T[K]>; } & { [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? K : never : never]?: Jsonified<Exclude<T[K], undefined>>; }> : unknown;
 
-// Warning: (ae-forgotten-export) The symbol "OwnerContext" needs to be exported by the entry point plugins.d.ts
-//
 // @public
-type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
+type KeyContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "fileMetadata"> & AuthorizeContext<TMetadata> & {
     file: {
         id: string;
         name: string;
@@ -318,6 +408,7 @@ type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
         type: string;
         ext: string;
     };
+    fileMetadata: TFileMetadata;
 };
 
 // @public (undocumented)
@@ -334,6 +425,7 @@ interface ListedObject {
 
 // @public
 interface NewFile {
+    fileMetadata?: string | null;
     id: string;
     key: string;
     metadata: string | null;
@@ -376,11 +468,11 @@ interface ObjectOptions {
     type?: string;
 }
 
-// Warning: (ae-forgotten-export) The symbol "ReservedName" needs to be exported by the entry point plugins.d.ts
-// Warning: (ae-forgotten-export) The symbol "AuthorizeContext" needs to be exported by the entry point plugins.d.ts
-//
 // @public
-type OwnerContext<TAuth, TMetadata> = Omit<TAuth, ReservedName> & AuthorizeContext<TMetadata>;
+type OwnerContext<TAuth, TMetadata> = OwnFields<TAuth> & AuthorizeContext<TMetadata>;
+
+// @public
+type OwnFields<TAuth, TAdded extends string = never> = Omit<TAuth, ReservedName | TAdded>;
 
 // @public (undocumented)
 interface PartInfo {
@@ -412,6 +504,7 @@ interface PendingRecord<R extends string = string> extends RecordBase<R> {
 
 // @beta
 interface PluginFile {
+    fileMetadata?: unknown;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -440,6 +533,7 @@ interface PresignedRequest {
 //
 // @public
 interface RecordBase<R extends string> extends Omit<NewFile, "route"> {
+    confirmRetryUntil?: Date | null;
     // (undocumented)
     createdAt: Date;
     expiresAt: Date;
@@ -485,19 +579,36 @@ interface RouteDefinition {
     readonly [STORE]?: object;
     // (undocumented)
     accept: string | readonly string[];
+    // Warning: (ae-forgotten-export) The symbol "AdmitUploadContext" needs to be exported by the entry point plugins.d.ts
+    //
     // (undocumented)
-    afterComplete?(context: {
+    admit?(context: AdmitUploadContext<object, unknown, unknown>): Awaitable<unknown>;
+    // (undocumented)
+    afterComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
         data: unknown;
+    }): unknown;
+    // (undocumented)
+    afterCompleteBatch?(context: {
+        request: Request;
+        items: readonly (BatchCompleteItem<object, unknown, unknown> & {
+            data: unknown;
+        })[];
     }): unknown;
     // Warning: (ae-forgotten-export) The symbol "Awaitable" needs to be exported by the entry point plugins.d.ts
     //
     // (undocumented)
     authorize(context: AuthorizeContext<unknown>): Awaitable<unknown>;
     // (undocumented)
-    key?(context: KeyContext<object, unknown>): string;
+    confirmationRetryWindowMs?: number;
+    // (undocumented)
+    deferMultipart?: boolean;
+    // (undocumented)
+    fileMetadata?: StandardSchema;
+    // (undocumented)
+    key?(context: ErasedKeyContext): string;
+    // (undocumented)
+    maxFileMetadataBytes?: number;
     // (undocumented)
     maxFiles?: number;
     // Warning: (ae-forgotten-export) The symbol "Size" needs to be exported by the entry point plugins.d.ts
@@ -508,24 +619,35 @@ interface RouteDefinition {
     //
     // (undocumented)
     metadata?: StandardSchema;
+    // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point plugins.d.ts
+    //
     // (undocumented)
-    onComplete?(context: {
+    onComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
+    }): unknown;
+    // (undocumented)
+    onCompleteBatch?(context: {
+        request: Request;
+        items: readonly BatchCompleteItem<object, unknown, unknown>[];
     }): unknown;
     // Warning: (ae-forgotten-export) The symbol "DeleteContext" needs to be exported by the entry point plugins.d.ts
     //
     // (undocumented)
     onDelete?(context: DeleteContext): unknown;
-    // (undocumented)
-    owner?(context: OwnerContext<object, unknown>): Awaitable<string | null>;
-    // Warning: (ae-forgotten-export) The symbol "KeyContext" needs to be exported by the entry point plugins.d.ts
+    // Warning: (ae-forgotten-export) The symbol "OwnerContext" needs to be exported by the entry point plugins.d.ts
     //
     // (undocumented)
-    prefix?(context: KeyContext<object, unknown>): string;
+    owner?(context: OwnerContext<object, unknown>): Awaitable<string | null>;
+    // Warning: (ae-forgotten-export) The symbol "ErasedKeyContext" needs to be exported by the entry point plugins.d.ts
+    //
+    // (undocumented)
+    prefix?(context: ErasedKeyContext): string;
     // (undocumented)
     replace?: boolean;
+    // (undocumented)
+    tokenTtlSeconds?: number;
+    // (undocumented)
+    urlTtlSeconds?: number;
     // (undocumented)
     visibility?: "public" | "private";
 }
@@ -533,13 +655,15 @@ interface RouteDefinition {
 // @beta
 interface ServerHooks<TAuth = unknown> {
     // Warning: (ae-forgotten-export) The symbol "AfterVerifyContext" needs to be exported by the entry point plugins.d.ts
-    afterVerify?(context: AfterVerifyContext<TAuth>): Awaitable<CloudropError | null | undefined>;
+    // Warning: (ae-forgotten-export) The symbol "VerifiedFile" needs to be exported by the entry point plugins.d.ts
+    afterVerify?(context: AfterVerifyContext<TAuth>): Awaitable<CloudropError | VerifiedFile | null | undefined>;
     // Warning: (ae-forgotten-export) The symbol "BeforeUploadContext" needs to be exported by the entry point plugins.d.ts
-    beforeUpload?(context: BeforeUploadContext<TAuth>): Awaitable<CloudropError | null | undefined>;
+    beforeUpload?(context: BeforeUploadContext<TAuth>): Awaitable<CloudropError | ReadonlyMap<string, CloudropError> | null | undefined>;
     extendRoute?(route: {
         name: string;
         definition: RouteDefinition;
     }): void;
+    readonly firstBytes?: number;
     // Warning: (ae-forgotten-export) The symbol "AbortContext" needs to be exported by the entry point plugins.d.ts
     onAbort?(context: AbortContext<TAuth>): Awaitable<void>;
 }
@@ -626,6 +750,10 @@ interface StorageDriver {
     //
     // (undocumented)
     listParts(key: string, uploadId: string): Promise<Result<PartInfo[]>>;
+    peek?(key: string, end: number): Promise<Result<{
+        info: ObjectInfo;
+        bytes: Uint8Array;
+    } | null>>;
     presignGet(key: string, options: {
         expiresIn: number;
         signedAt?: Date;
@@ -695,6 +823,15 @@ interface UploadedFile {
     url: string | null;
 }
 
+// @public
+type VerifiedAttributes = Readonly<Record<string, unknown>>;
+
+// @beta
+interface VerifiedFile {
+    // (undocumented)
+    attributes?: Readonly<Record<string, unknown>>;
+}
+
 // @public (undocumented)
 interface WriteOptions extends ObjectOptions {
     checksumCrc32c?: string;
@@ -707,6 +844,7 @@ interface WriteOptions extends ObjectOptions {
 // (ae-forgotten-export) The symbol "RouteDefinition" needs to be exported by the entry point plugins.d.ts
 // (ae-forgotten-export) The symbol "StandardResult" needs to be exported by the entry point plugins.d.ts
 // (ae-forgotten-export) The symbol "StandardIssue" needs to be exported by the entry point plugins.d.ts
+// (ae-forgotten-export) The symbol "BatchCompleteItem" needs to be exported by the entry point plugins.d.ts
 // (ae-forgotten-export) The symbol "CloudropError" needs to be exported by the entry point plugins.d.ts
 
 // (No @packageDocumentation comment for this package)

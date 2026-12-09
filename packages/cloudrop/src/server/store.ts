@@ -3,6 +3,7 @@
 // `src/testing/store-contract.ts` proves an implementation keeps every promise written here.
 
 import type { EndedStatus, FileRecord, FileRecordStatus, NewFile } from "./file-record.ts";
+import type { StoreBatch } from "./store-batch.ts";
 import type { OwnerUsage, ReserveOutcome, StoreErasure } from "./store-erasure.ts";
 import type { RouteFunction } from "./store-route.ts";
 
@@ -22,6 +23,7 @@ export type {
   RecordOf,
   RejectedRecord,
 } from "./file-record.ts";
+export type { StoreBatch } from "./store-batch.ts";
 export type { OwnerErasure, OwnerUsage, ReserveOutcome, StoreErasure } from "./store-erasure.ts";
 
 /** What `claim` found. Only `claimed` lets the caller run `onComplete`. */
@@ -67,7 +69,7 @@ type RecordPage = { records: FileRecord[]; cursor: string | null };
  * A change that moves no bytes (an owner-less row, or leaving an ended status) does not write the usage row at all.
  * `TTx` is the transaction handle `onComplete` receives when the store has `transaction`.
  */
-export interface CloudropStore<TTx = never> extends StoreErasure {
+export interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
   /**
    * Writes the accepted files of one `/upload` as `pending` rows of one owner, adding each reserved file's size to the
    * owner's reserved bytes. With an owner and a `limit`, each file in order is reserved only when the owner's
@@ -154,7 +156,8 @@ export interface CloudropStore<TTx = never> extends StoreErasure {
   revoke(owner: string, now: Date): Promise<number>;
   /**
    * One page of sweep work, ordered by its time column, then id. `"expire"`: `pending` rows with `expires_at < before`,
-   * and `completing` rows with `expires_at < before` and `claimed_at < claimedBefore`, by `expires_at`. `"cleanup"`:
+   * and `completing` rows with `expires_at < before` and `claimed_at < claimedBefore`, by `expires_at`; a store with
+   * `retryUntil` also answers, in the same order, `pending` rows with `confirm_retry_until < before`. `"cleanup"`:
    * `aborted`, `rejected`, `failed`, `expired` and `deleted` rows with `cleaned_at` null and `ended_at < before`, by
    * `ended_at`.
    * At most `limit` records; `cursor` continues after the previous page (keyset, so rows that leave the set between

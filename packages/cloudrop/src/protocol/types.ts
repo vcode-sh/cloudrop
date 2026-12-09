@@ -1,13 +1,19 @@
 // The upload protocol (spec §5): the only module the client and the server share. Types, constants and one guard
 // both sides read the wire with, so the client bundle never pulls in server code.
 
-import type { CloudropErrorCode, ContentRefusal, RefusedKind } from "../errors.ts";
+import type { CloudropErrorCode, ContentRefusal, ErrorDetails, RefusedKind } from "../errors.ts";
 
-/** The four JSON endpoints, each at `<basePath>/<endpoint>`, all `POST`. */
-export type Endpoint = "upload" | "sign" | "complete" | "abort";
+/** The JSON endpoints, each at `<basePath>/<endpoint>`, all `POST`. A server older than 1.1 has no `complete-batch`. */
+export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort";
 
-/** The largest request body any endpoint reads, in bytes (spec §7.3). */
+/** The largest request body an endpoint reads unless the server raises it, in bytes (spec §7.3, M14-F4). */
 export const MAX_BODY_BYTES: number = 65_536;
+/** What `/complete-batch` reads by default, and the most `/upload` grows to by itself for per-file metadata. */
+export const LARGE_BODY_BYTES: number = 262_144;
+/** The most `maxBodyBytes` can be: no endpoint ever reads a larger body. */
+export const BODY_BYTES_LIMIT: number = 1_048_576;
+/** The most tokens one `/complete-batch` call takes; a route takes at most its `maxFiles`. */
+export const MAX_BATCH_TOKENS: number = 100;
 /**
  * The header that carries the client's `account` option, percent-encoded, with `/upload` only. On a route with a store
  * and `owner`, the server refuses the upload with ACCOUNT_CHANGED when it names another owner (M10-A).
@@ -23,6 +29,8 @@ export interface FileDescriptor {
   name: string;
   size: number;
   type: string;
+  /** This file's own metadata, validated by the route's `fileMetadata` schema; a route without one takes none. */
+  metadata?: unknown;
 }
 
 export interface UploadRequest {
@@ -76,13 +84,24 @@ export interface MultipartTicket extends TicketFields {
   parts: SignedPart[];
 }
 
+/**
+ * A multipart upload the storage does not have yet, from a route with `deferMultipart`: the first `/sign` creates it.
+ * Ask `/sign` for every part's URL, the first ones included. A client older than 1.1 does not know this ticket.
+ */
+export interface DeferredMultipartTicket extends TicketFields {
+  kind: "multipart-deferred";
+  /** Every part except the last has exactly this many bytes. */
+  partSize: number;
+  partCount: number;
+}
+
 /** A file the server refused (size, type, or a storage failure); the request's other files go on. */
 export interface RejectedFile {
   kind: "rejected";
   error: ErrorBody;
 }
 
-export type FileTicket = SingleTicket | MultipartTicket | RejectedFile;
+export type FileTicket = SingleTicket | MultipartTicket | DeferredMultipartTicket | RejectedFile;
 
 /** One ticket per requested file, in request order. */
 export interface UploadResponse {
@@ -118,6 +137,21 @@ export interface CompleteResponse<TResult = unknown> {
   data: TResult;
 }
 
+/** The tokens of files of one route and one owner, each once: 1 to the route's `maxFiles`, at most MAX_BATCH_TOKENS. */
+export interface CompleteBatchRequest {
+  tokens: string[];
+}
+
+/** One file's outcome in a batch: what `/complete` would have answered for its token. */
+export type CompleteBatchItemResult<TResult = unknown> =
+  | { kind: "completed"; file: UploadedFile; data: TResult }
+  | { kind: "failed"; error: ErrorBody };
+
+export interface CompleteBatchResponse<TResult = unknown> {
+  /** One outcome per requested token, in request order. */
+  results: CompleteBatchItemResult<TResult>[];
+}
+
 export interface AbortRequest {
   token: string;
   /**
@@ -140,6 +174,8 @@ export interface ErrorBody {
   parts?: number[];
   /** FILE_TYPE_NOT_ALLOWED from a type check only: what it found in the file. */
   content?: ContentRefusal;
+  /** What the error is about, as data: each field only when it fits its form. A server older than 1.1 sends none. */
+  details?: ErrorDetails;
 }
 
 // A record, so a kind added to RefusedKind and not here fails to compile.
@@ -162,59 +198,12 @@ export interface ErrorResponse {
   error: ErrorBody;
 }
 
-/**
- * Approximately what a value becomes after JSON.stringify and JSON.parse, for JSON-shaped data such as an authorize
- * result or schema output: a `toJSON` value (a Date) becomes its JSON form, function, symbol and undefined
- * properties vanish, and a property that may be undefined is optional, since JSON leaves out its key. It does not model
- * every JavaScript object: in arrays JSON turns undefined and functions into null, NaN and Infinity become null, and a
- * Map, a Set or a class instance is typed by its own fields while JSON keeps only own enumerable properties (a Map
- * becomes `{}`). Return plain data.
- */
-// T is only ever the type being checked, never the one it is checked against, so TypeScript relates Jsonified<A> to
-// Jsonified<B> whenever A relates to B: a plugin for { userId } is checked against the routes' results (M12-T5).
-// `unknown` reaches the last branch and stays unknown.
-export type Jsonified<T> = T extends { toJSON(): infer J }
-  ? Jsonified<J>
-  : T extends string | number | boolean | null
-    ? T
-    : // void, not undefined: it covers undefined too, and an onComplete that returns nothing has the result void, which
-      // would otherwise reach the `unknown` branch.
-      T extends void
-      ? never
-      : T extends symbol | bigint | ((...args: never[]) => unknown)
-        ? never
-        : T extends readonly (infer E)[]
-          ? Jsonified<E>[]
-          : T extends object
-            ? // Two maps, the keys JSON always keeps and the ones it may leave out, flattened back into one object.
-              Flattened<
-                {
-                  [K in keyof T as K extends string | number
-                    ? Jsonified<T[K]> extends never
-                      ? never
-                      : undefined extends T[K]
-                        ? never
-                        : K
-                    : never]: Jsonified<T[K]>;
-                } & {
-                  [K in keyof T as K extends string | number
-                    ? Jsonified<T[K]> extends never
-                      ? never
-                      : undefined extends T[K]
-                        ? K
-                        : never
-                    : never]?: Jsonified<Exclude<T[K], undefined>>;
-                }
-              >
-            : unknown;
-
-/** An intersection of object types as the one object type it describes, the shape editors and type tests show. */
-type Flattened<T> = { [K in keyof T]: T[K] };
-
 /** The types the client reads from a route. */
 export interface RouteTypes {
   metadata: unknown;
   result: unknown;
+  /** The input of the route's `fileMetadata` schema; absent on a route type from before 1.1. */
+  fileMetadata?: unknown;
 }
 
 /** Implemented by the server's `Cloudrop`. The client reads it through `import type` only. */
@@ -229,6 +218,16 @@ export type RouteName<TCloudrop> = keyof RoutesOf<TCloudrop> & string;
 
 /** The metadata a client sends to the route: the schema's input type, or undefined for a route without a schema. */
 export type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["metadata"];
+
+/**
+ * The metadata a client sends with each file of the route: the input of its `fileMetadata` schema, or undefined for a
+ * route without one.
+ */
+export type RouteFileMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName] extends {
+  fileMetadata: infer TFileMetadata;
+}
+  ? TFileMetadata
+  : undefined;
 
 /** What `/complete` returns as `data` for the route: the JSON form of its `onComplete` result. */
 export type RouteResult<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["result"];

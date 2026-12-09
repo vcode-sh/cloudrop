@@ -25,10 +25,37 @@ interface AbortedRecord<R extends string = string> extends RecordBase<R> {
 // @public
 type Account = string | (() => string | null | undefined | Promise<string | null | undefined>);
 
+// Warning: (ae-forgotten-export) The symbol "OwnFields" needs to be exported by the entry point testing.d.ts
+// Warning: (ae-forgotten-export) The symbol "AuthorizeContext" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type AdmitUploadContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "files"> & AuthorizeContext<TMetadata> & {
+    files: readonly {
+        id: string;
+        key: string;
+        name: string;
+        size: number;
+        type: string;
+        fileMetadata: TFileMetadata;
+    }[];
+};
+
+// @public
+interface AfterCompleteBatchContext<TAuth, TMetadata, TResult, TFileMetadata = undefined> {
+    // Warning: (ae-forgotten-export) The symbol "BatchCompleteItem" needs to be exported by the entry point testing.d.ts
+    //
+    // (undocumented)
+    items: readonly (BatchCompleteItem<TAuth, TMetadata, TFileMetadata> & {
+        data: CompleteData<Awaited<TResult>>;
+    })[];
+    // (undocumented)
+    request: Request;
+}
+
 // Warning: (ae-forgotten-export) The symbol "CompleteContext" needs to be exported by the entry point testing.d.ts
 //
 // @public
-type AfterCompleteContext<TAuth, TMetadata, TResult> = CompleteContext<TAuth, TMetadata> & {
+type AfterCompleteContext<TAuth, TMetadata, TResult, TFileMetadata = undefined> = CompleteContext<TAuth, TMetadata, TFileMetadata> & {
     data: CompleteData<Awaited<TResult>>;
 };
 
@@ -62,6 +89,23 @@ type AuthResult = object & { [K in ReservedName]?: never; };
 
 // @public (undocumented)
 type Awaitable<T> = T | Promise<T>;
+
+// Warning: (ae-forgotten-export) The symbol "CompletedFile" needs to be exported by the entry point testing.d.ts
+//
+// @public
+interface BatchCompleteItem<TAuth, TMetadata, TFileMetadata = undefined> extends CompletedFile<TMetadata, TFileMetadata> {
+    // Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point testing.d.ts
+    auth: Omit<Jsonified<TAuth>, ReservedName>;
+}
+
+// @public
+type BatchItemOutcome<TResult> = {
+    ok: true;
+    data: TResult;
+} | {
+    ok: false;
+    error: CloudropError;
+};
 
 // @public (undocumented)
 interface BucketCheck {
@@ -203,6 +247,8 @@ class CloudropError extends Error {
     readonly code: CloudropErrorCode;
     // Warning: (ae-forgotten-export) The symbol "ContentRefusal" needs to be exported by the entry point testing.d.ts
     readonly content: ContentRefusal | undefined;
+    // Warning: (ae-forgotten-export) The symbol "ErrorDetails" needs to be exported by the entry point testing.d.ts
+    readonly details: ErrorDetails | undefined;
     readonly file: {
         id: string;
         name: string;
@@ -213,16 +259,43 @@ class CloudropError extends Error {
     get retryAfter(): number | undefined;
     readonly status: number | undefined;
     readonly storageCode: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "CloudropErrorJson" needs to be exported by the entry point testing.d.ts
+    toJSON(): CloudropErrorJson;
 }
 
 // @public (undocumented)
 type CloudropErrorCode = "INVALID_INPUT" | "INVALID_CONFIG" | "STORAGE_UNREACHABLE" | "STORAGE_DENIED" | "STORAGE_ERROR" | "RATE_LIMITED" | "NOT_FOUND" | "ALREADY_EXISTS" | "NO_SUCH_UPLOAD" | "INVALID_PART" | "CHECKSUM_MISMATCH" | "UNAUTHORIZED" | "FORBIDDEN" | "ORIGIN_NOT_ALLOWED" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "BODY_TOO_LARGE" | "UNKNOWN_ROUTE" | "INVALID_METADATA" | "TOO_MANY_FILES" | "FILE_TOO_LARGE" | "FILE_TYPE_NOT_ALLOWED" | "ACCOUNT_CHANGED" | "QUOTA_EXCEEDED" | "INVALID_TOKEN" | "UPLOAD_EXPIRED" | "NOT_UPLOADED" | "PARTS_MISSING" | "VERIFICATION_FAILED" | "SERVER_ERROR" | "UPLOAD_REJECTED" | "ABORTED" | "NETWORK_ERROR" | "BUCKET_BLOCKED" | "UPLOAD_IN_USE" | "CLIENT_CLOSED" | "BROWSER_STORAGE_ERROR";
+
+// @public
+interface CloudropErrorJson {
+    // (undocumented)
+    code: CloudropErrorCode;
+    // (undocumented)
+    content?: ContentRefusal;
+    // (undocumented)
+    details?: ErrorDetails;
+    // (undocumented)
+    file?: {
+        id: string;
+        name: string;
+    };
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: "CloudropError";
+    // (undocumented)
+    parts?: readonly number[];
+    // (undocumented)
+    retryable: boolean;
+    retryAfter?: number;
+}
 
 // @public (undocumented)
 interface CloudropErrorOptions {
     // (undocumented)
     cause?: unknown;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     file?: {
         id: string;
         name: string;
@@ -237,9 +310,10 @@ interface CloudropErrorOptions {
 }
 
 // Warning: (ae-forgotten-export) The symbol "StoreErasure" needs to be exported by the entry point testing.d.ts
+// Warning: (ae-forgotten-export) The symbol "StoreBatch" needs to be exported by the entry point testing.d.ts
 //
 // @public
-interface CloudropStore<TTx = never> extends StoreErasure {
+interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
     attach(id: string, uploadId: string, now: Date): Promise<boolean>;
     // Warning: (ae-forgotten-export) The symbol "ClaimOutcome" needs to be exported by the entry point testing.d.ts
     claim(id: string, claim: string, now: Date, leaseMs: number): Promise<ClaimOutcome>;
@@ -292,17 +366,32 @@ interface CloudropStore<TTx = never> extends StoreErasure {
     usage(owner: string): Promise<OwnerUsage>;
 }
 
-// Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point testing.d.ts
-//
 // @public
-type CompleteContext<TAuth, TMetadata> = Omit<Jsonified<TAuth>, ReservedName> & {
+interface CompleteBatchContext<TAuth, TMetadata, TFileMetadata = undefined> {
+    // (undocumented)
+    items: readonly BatchCompleteItem<TAuth, TMetadata, TFileMetadata>[];
     request: Request;
-    file: UploadedFile;
-    metadata: Jsonified<TMetadata> | (undefined extends TMetadata ? undefined : never);
+}
+
+// @public
+type CompleteContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<Jsonified<TAuth>, "fileMetadata" | "verifiedAttributes"> & CompletedFile<TMetadata, TFileMetadata> & {
+    request: Request;
 };
 
 // @public
-type CompleteData<TResult> = Jsonified<TResult> | (undefined extends TResult ? null : never);
+type CompleteData<TResult> = Jsonified<Exclude<TResult, CloudropError>> | (undefined extends TResult ? null : never);
+
+// @public
+interface CompletedFile<TMetadata, TFileMetadata> {
+    // Warning: (ae-forgotten-export) The symbol "UploadedFile" needs to be exported by the entry point testing.d.ts
+    //
+    // (undocumented)
+    file: UploadedFile;
+    fileMetadata: Jsonified<TFileMetadata> | (undefined extends TFileMetadata ? undefined : never);
+    metadata: Jsonified<TMetadata> | (undefined extends TMetadata ? undefined : never);
+    // Warning: (ae-forgotten-export) The symbol "VerifiedAttributes" needs to be exported by the entry point testing.d.ts
+    verifiedAttributes?: VerifiedAttributes;
+}
 
 // @public (undocumented)
 interface CompletedPart {
@@ -436,6 +525,25 @@ const DENIED: unique symbol;
 type EndedStatus = "aborted" | "rejected" | "failed" | "expired" | "deleted";
 
 // @public
+interface ErasedCompletion {
+    // (undocumented)
+    file: UploadedFile;
+    // (undocumented)
+    fileMetadata?: unknown;
+    // (undocumented)
+    metadata: unknown;
+    // (undocumented)
+    verifiedAttributes?: VerifiedAttributes;
+}
+
+// Warning: (ae-forgotten-export) The symbol "KeyContext" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type ErasedKeyContext = Omit<KeyContext<object, unknown, unknown>, "fileMetadata"> & {
+    fileMetadata?: unknown;
+};
+
+// @public
 type ErasedOf<TRoutes extends Record<string, Route>> = ContextOf<TRoutes, "erased">;
 
 // Warning: (ae-forgotten-export) The symbol "EraseRunOptions" needs to be exported by the entry point testing.d.ts
@@ -460,6 +568,15 @@ interface EraseReport {
 interface EraseRunOptions {
     graceMs?: number;
     signal?: AbortSignal;
+}
+
+// @public
+interface ErrorDetails {
+    actual?: number;
+    limit?: number;
+    reason?: string;
+    scope?: string;
+    unit?: "bytes" | "files" | "seconds";
 }
 
 // @public
@@ -494,6 +611,9 @@ type FailedRecord<R extends string = string> = RecordBase<R> & {
 
 // @public (undocumented)
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+// @public
+type FileAdmissionVerdict = "allow" | CloudropError;
 
 // @public
 interface FileApi {
@@ -648,10 +768,8 @@ type Jsonified<T> = T extends {
     toJSON(): infer J;
 } ? Jsonified<J> : T extends string | number | boolean | null ? T : T extends void ? never : T extends symbol | bigint | ((...args: never[]) => unknown) ? never : T extends readonly (infer E)[] ? Jsonified<E>[] : T extends object ? Flattened<{ [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? never : K : never]: Jsonified<T[K]>; } & { [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? K : never : never]?: Jsonified<Exclude<T[K], undefined>>; }> : unknown;
 
-// Warning: (ae-forgotten-export) The symbol "OwnerContext" needs to be exported by the entry point testing.d.ts
-//
 // @public
-type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
+type KeyContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "fileMetadata"> & AuthorizeContext<TMetadata> & {
     file: {
         id: string;
         name: string;
@@ -659,6 +777,7 @@ type KeyContext<TAuth, TMetadata> = OwnerContext<TAuth, TMetadata> & {
         type: string;
         ext: string;
     };
+    fileMetadata: TFileMetadata;
 };
 
 // @public (undocumented)
@@ -708,6 +827,7 @@ export function memoryStore(options?: {
 
 // @public
 interface NewFile {
+    fileMetadata?: string | null;
     id: string;
     key: string;
     metadata: string | null;
@@ -753,10 +873,8 @@ interface ObjectOptions {
     type?: string;
 }
 
-// Warning: (ae-forgotten-export) The symbol "AuthorizeContext" needs to be exported by the entry point testing.d.ts
-//
 // @public
-type OwnerContext<TAuth, TMetadata> = Omit<TAuth, ReservedName> & AuthorizeContext<TMetadata>;
+type OwnerContext<TAuth, TMetadata> = OwnFields<TAuth> & AuthorizeContext<TMetadata>;
 
 // @public
 interface OwnerErasure {
@@ -774,6 +892,9 @@ interface OwnerUsage {
     files: number;
     reservedBytes: number;
 }
+
+// @public
+type OwnFields<TAuth, TAdded extends string = never> = Omit<TAuth, ReservedName | TAdded>;
 
 // @public (undocumented)
 interface PartInfo {
@@ -817,6 +938,7 @@ interface PresignedRequest {
 
 // @public
 interface RecordBase<R extends string> extends Omit<NewFile, "route"> {
+    confirmRetryUntil?: Date | null;
     // (undocumented)
     createdAt: Date;
     expiresAt: Date;
@@ -897,13 +1019,14 @@ interface ResumableUpload<TName extends string = string> {
 }
 
 // @public
-interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = object, TDeleted = unknown, TErased = TDeleted> {
+interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = object, TDeleted = unknown, TErased = TDeleted, TFileMetadataInput = unknown> {
     readonly "~types"?: {
         readonly metadata: TMetadataInput;
         readonly result: TResult;
         readonly auth: TAuth;
         readonly deleted: TDeleted;
         readonly erased: TErased;
+        readonly fileMetadata: TFileMetadataInput;
     };
     // Warning: (ae-forgotten-export) The symbol "RouteDefinition" needs to be exported by the entry point testing.d.ts
     //
@@ -912,18 +1035,26 @@ interface Route<TMetadataInput = unknown, TResult = unknown, TAuth = object, TDe
 }
 
 // @public
-interface RouteCallbacks<TAuth extends object, TMetadata, TResult, TExtra extends object = NoExtra, TDeleted = unknown, TErased = TDeleted> {
-    // Warning: (ae-forgotten-export) The symbol "AfterCompleteContext" needs to be exported by the entry point testing.d.ts
-    afterComplete?: (context: AfterCompleteContext<TAuth, TMetadata, TResult>) => Awaitable<void>;
-    key?: (context: KeyContext<TAuth, TMetadata>) => string;
-    // Warning: (ae-forgotten-export) The symbol "WithExtra" needs to be exported by the entry point testing.d.ts
+interface RouteCallbacks<TAuth extends object, TMetadata, TResult, TExtra extends object = NoExtra, TDeleted = unknown, TErased = TDeleted, TFileMetadata = undefined> {
+    // Warning: (ae-forgotten-export) The symbol "AdmitUploadContext" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "Awaitable" needs to be exported by the entry point testing.d.ts
-    onComplete?: (context: WithExtra<CompleteContext<TAuth, TMetadata>, TExtra>) => Awaitable<TResult>;
+    // Warning: (ae-forgotten-export) The symbol "FileAdmissionVerdict" needs to be exported by the entry point testing.d.ts
+    admit?: (context: AdmitUploadContext<TAuth, TMetadata, TFileMetadata>) => Awaitable<readonly FileAdmissionVerdict[] | CloudropError>;
+    // Warning: (ae-forgotten-export) The symbol "AfterCompleteContext" needs to be exported by the entry point testing.d.ts
+    afterComplete?: (context: AfterCompleteContext<TAuth, TMetadata, TResult, TFileMetadata>) => Awaitable<void>;
+    // Warning: (ae-forgotten-export) The symbol "AfterCompleteBatchContext" needs to be exported by the entry point testing.d.ts
+    afterCompleteBatch?: (context: AfterCompleteBatchContext<TAuth, TMetadata, TResult, TFileMetadata>) => Awaitable<void>;
+    key?: (context: KeyContext<TAuth, TMetadata, TFileMetadata>) => string;
+    // Warning: (ae-forgotten-export) The symbol "WithExtra" needs to be exported by the entry point testing.d.ts
+    onComplete?: (context: WithExtra<CompleteContext<TAuth, TMetadata, TFileMetadata>, TExtra>) => Awaitable<TResult>;
+    // Warning: (ae-forgotten-export) The symbol "CompleteBatchContext" needs to be exported by the entry point testing.d.ts
+    // Warning: (ae-forgotten-export) The symbol "BatchItemOutcome" needs to be exported by the entry point testing.d.ts
+    onCompleteBatch?: (context: WithExtra<CompleteBatchContext<TAuth, TMetadata, TFileMetadata>, TExtra>) => Awaitable<readonly BatchItemOutcome<TResult>[]>;
     // Warning: (ae-forgotten-export) The symbol "DeleteContext" needs to be exported by the entry point testing.d.ts
     onDelete?: (context: WithExtra<DeleteContext<TDeleted, TErased>, TExtra>) => Awaitable<void | CloudropError>;
+    // Warning: (ae-forgotten-export) The symbol "OwnerContext" needs to be exported by the entry point testing.d.ts
     owner?: (context: OwnerContext<TAuth, TMetadata>) => Awaitable<string | null>;
-    // Warning: (ae-forgotten-export) The symbol "KeyContext" needs to be exported by the entry point testing.d.ts
-    prefix?: (context: KeyContext<TAuth, TMetadata>) => string;
+    prefix?: (context: KeyContext<TAuth, TMetadata, TFileMetadata>) => string;
 }
 
 // @public
@@ -932,16 +1063,31 @@ interface RouteDefinition {
     // (undocumented)
     accept: string | readonly string[];
     // (undocumented)
-    afterComplete?(context: {
+    admit?(context: AdmitUploadContext<object, unknown, unknown>): Awaitable<unknown>;
+    // (undocumented)
+    afterComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
         data: unknown;
+    }): unknown;
+    // (undocumented)
+    afterCompleteBatch?(context: {
+        request: Request;
+        items: readonly (BatchCompleteItem<object, unknown, unknown> & {
+            data: unknown;
+        })[];
     }): unknown;
     // (undocumented)
     authorize(context: AuthorizeContext<unknown>): Awaitable<unknown>;
     // (undocumented)
-    key?(context: KeyContext<object, unknown>): string;
+    confirmationRetryWindowMs?: number;
+    // (undocumented)
+    deferMultipart?: boolean;
+    // (undocumented)
+    fileMetadata?: StandardSchema;
+    // (undocumented)
+    key?(context: ErasedKeyContext): string;
+    // (undocumented)
+    maxFileMetadataBytes?: number;
     // (undocumented)
     maxFiles?: number;
     // Warning: (ae-forgotten-export) The symbol "Size" needs to be exported by the entry point testing.d.ts
@@ -952,20 +1098,31 @@ interface RouteDefinition {
     //
     // (undocumented)
     metadata?: StandardSchema;
+    // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point testing.d.ts
+    //
     // (undocumented)
-    onComplete?(context: {
+    onComplete?(context: ErasedCompletion & {
         request: Request;
-        file: UploadedFile;
-        metadata: unknown;
+    }): unknown;
+    // (undocumented)
+    onCompleteBatch?(context: {
+        request: Request;
+        items: readonly BatchCompleteItem<object, unknown, unknown>[];
     }): unknown;
     // (undocumented)
     onDelete?(context: DeleteContext): unknown;
     // (undocumented)
     owner?(context: OwnerContext<object, unknown>): Awaitable<string | null>;
+    // Warning: (ae-forgotten-export) The symbol "ErasedKeyContext" needs to be exported by the entry point testing.d.ts
+    //
     // (undocumented)
-    prefix?(context: KeyContext<object, unknown>): string;
+    prefix?(context: ErasedKeyContext): string;
     // (undocumented)
     replace?: boolean;
+    // (undocumented)
+    tokenTtlSeconds?: number;
+    // (undocumented)
+    urlTtlSeconds?: number;
     // (undocumented)
     visibility?: "public" | "private";
 }
@@ -978,7 +1135,7 @@ interface RouteDefinition {
 // Warning: (ae-forgotten-export) The symbol "SchemaInput" needs to be exported by the entry point testing.d.ts
 //
 // @public
-type RouteFunction<TExtra extends object> = <TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted>(policy: RoutePolicy<TAuth, TSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased>) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased>>;
+type RouteFunction<TExtra extends object> = <TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted, TFileSchema extends StandardSchema | undefined = undefined>(policy: RoutePolicy<TAuth, TSchema, TFileSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased, SchemaOutput<TFileSchema>>) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased, SchemaInput<TFileSchema>>>;
 
 // Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point testing.d.ts
 //
@@ -989,13 +1146,19 @@ type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCl
 type RouteName<TCloudrop> = keyof RoutesOf<TCloudrop> & string;
 
 // @public
-interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | undefined> {
+interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | undefined, TFileSchema extends StandardSchema | undefined = undefined> {
     accept: string | readonly string[];
     authorize: (context: AuthorizeContext<SchemaOutput<TSchema>>) => Awaitable<TAuth | Refusal | CloudropError>;
+    confirmationRetryWindowMs?: number;
+    deferMultipart?: boolean;
+    fileMetadata?: TFileSchema;
+    maxFileMetadataBytes?: number;
     maxFiles?: number;
     maxSize: Size;
     metadata?: TSchema;
     replace?: boolean;
+    tokenTtlSeconds?: number;
+    urlTtlSeconds?: number;
     visibility?: "public" | "private";
 }
 
@@ -1006,13 +1169,15 @@ type RouteResult<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TClou
 type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? TRoutes : never;
 
 // @public
-type RouteTypeMap<TRoutes extends Record<string, Route>> = { [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<infer TMetadata, infer TResult> ? {
+type RouteTypeMap<TRoutes extends Record<string, Route>> = { [TName in keyof TRoutes & string]: TRoutes[TName] extends Route<infer TMetadata, infer TResult, infer _TAuth, infer _TDeleted, infer _TErased, infer TFileMetadata> ? {
         metadata: TMetadata;
         result: TResult;
+        fileMetadata: TFileMetadata;
     } : never; };
 
 // @public
 interface RouteTypes {
+    fileMetadata?: unknown;
     // (undocumented)
     metadata: unknown;
     // (undocumented)
@@ -1107,6 +1272,10 @@ interface StorageDriver {
     //
     // (undocumented)
     listParts(key: string, uploadId: string): Promise<Result<PartInfo[]>>;
+    peek?(key: string, end: number): Promise<Result<{
+        info: ObjectInfo;
+        bytes: Uint8Array;
+    } | null>>;
     presignGet(key: string, options: {
         expiresIn: number;
         signedAt?: Date;
@@ -1160,6 +1329,17 @@ interface StorageRules {
 
 // @public (undocumented)
 const STORE: unique symbol;
+
+// @public
+interface StoreBatch {
+    claimBatch?(ids: readonly string[], claim: string, now: Date, leaseMs: number): Promise<ClaimOutcome[]>;
+    completeBatch?(items: readonly {
+        id: string;
+        result: string | null;
+    }[], claim: string, now: Date): Promise<Transition[]>;
+    getMany?(ids: readonly string[]): Promise<FileRecord[]>;
+    retryUntil?(id: string, until: Date, now: Date): Promise<boolean>;
+}
 
 // @public
 interface StoreErasure {
@@ -1366,6 +1546,9 @@ type UploadResult<R> = {
 };
 
 // @public
+type VerifiedAttributes = Readonly<Record<string, unknown>>;
+
+// @public
 type WithExtra<TContext, TExtra> = [keyof TExtra] extends [never] ? TContext : TContext & TExtra;
 
 // @public (undocumented)
@@ -1377,7 +1560,6 @@ interface WriteOptions extends ObjectOptions {
 // Warnings were encountered during analysis:
 //
 // (ae-forgotten-export) The symbol "ListedObject" needs to be exported by the entry point testing.d.ts
-// (ae-forgotten-export) The symbol "UploadedFile" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "CompleteData" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "StandardResult" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "StandardIssue" needs to be exported by the entry point testing.d.ts

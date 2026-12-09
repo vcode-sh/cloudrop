@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { outcome, request, setup, uploadBody } from "../testing/handler-fixture.ts";
+import type { ErrorResponse } from "../protocol/types.ts";
+import { avatar, outcome, request, setup, uploadBody } from "../testing/handler-fixture.ts";
+import { serverFixture } from "../testing/server-fixture.ts";
+import { allowAnyone, type Route, route } from "./route.ts";
 
 describe("cloudrop.handler routing and request checks", () => {
   it.for<{
@@ -115,6 +118,33 @@ describe("cloudrop.handler body cap (64 KiB)", () => {
   it("refuses 65,537 bytes", async () => {
     const response = await setup().cloudrop.handler(request("/api/cloudrop/upload", { body: sized(65_537) }));
     expect(await outcome(response)).toEqual({ status: 413, code: "BODY_TOO_LARGE" });
+  });
+
+  // Contract: M14-F4. Only /upload and /complete-batch read more than 64 KiB, and each refusal names its own limit.
+  it.for<{ name: string; fileMetadata?: true; maxBodyBytes?: number; path: string; limit: number }>([
+    { name: "by default", path: "/api/cloudrop/upload", limit: 65_536 },
+    // 64 KiB and room for the route's 10 files of 2 KiB of metadata each.
+    { name: "for a route with fileMetadata", fileMetadata: true, path: "/api/cloudrop/upload", limit: 86_016 },
+    { name: "with maxBodyBytes", maxBodyBytes: 131_072, path: "/api/cloudrop/upload", limit: 131_072 },
+    {
+      name: "at /complete, whatever maxBodyBytes",
+      maxBodyBytes: 131_072,
+      path: "/api/cloudrop/complete",
+      limit: 65_536,
+    },
+  ])("reads $limit bytes and not one more $name", async ({ fileMetadata, maxBodyBytes, path, limit }) => {
+    const schema = { "~standard": { version: 1 as const, vendor: "test", validate: (value: unknown) => ({ value }) } };
+    const tagged = route({ accept: "image/png", maxSize: "1MB", fileMetadata: schema, authorize: allowAnyone });
+    const routes: Record<string, Route> = fileMetadata ? { avatar, tagged } : { avatar };
+    const { cloudrop } = serverFixture(routes, { maxBodyBytes });
+    const fits = await cloudrop.handler(request(path, { body: sized(limit) }));
+    const over = await cloudrop.handler(request(path, { body: sized(limit + 1) }));
+    // What fits is read and judged by its endpoint: /complete finds no token in it.
+    expect(fits.status).toBe(path.endsWith("/upload") ? 200 : 400);
+    expect([over.status, ((await over.json()) as ErrorResponse).error]).toEqual([
+      413,
+      expect.objectContaining({ code: "BODY_TOO_LARGE", details: { limit, unit: "bytes" } }),
+    ]);
   });
 
   it("stops reading a stream without a declared length once it passes the cap, and cancels it", async () => {

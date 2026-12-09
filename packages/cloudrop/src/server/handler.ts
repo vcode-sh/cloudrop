@@ -8,6 +8,7 @@ import { handleAbort } from "./abort.ts";
 import { type BucketCheck, type BucketReport, checkBucket, checkBucketCors } from "./bucket-check.ts";
 import { handleComplete } from "./complete.ts";
 import type { EndpointInput, ServerConfig } from "./config.ts";
+import { contain } from "./events.ts";
 import {
   checkOrigin,
   errorResponse,
@@ -32,7 +33,7 @@ const ENDPOINTS = {
   sign: handleSign,
   complete: handleComplete,
   abort: handleAbort,
-} satisfies Record<Endpoint, EndpointHandler>;
+} satisfies Record<Exclude<Endpoint, "complete-batch">, EndpointHandler>;
 
 function endpointOf(request: Request, basePath: string): keyof typeof ENDPOINTS | null {
   const { pathname } = new URL(request.url);
@@ -47,20 +48,10 @@ function endpointOf(request: Request, basePath: string): keyof typeof ENDPOINTS 
  * reporting a failure must not turn the handler's Response into a rejection or an unhandled rejection.
  */
 function contained(logger: Logger): Logger {
-  const call = (log: () => unknown) => {
-    try {
-      const result = log();
-      // Promise.resolve adopts any thenable, so a rejection it forwards is handled too.
-      if (typeof (result as PromiseLike<unknown> | undefined)?.then === "function") {
-        Promise.resolve(result).catch(() => {});
-      }
-    } catch {
-      // There is nowhere left to report a failing logger.
-    }
-  };
+  // No report: there is nowhere left to report a failing logger.
   return {
-    error: (message, error) => call(() => logger.error(message, error)),
-    warn: (message) => call(() => logger.warn(message)),
+    error: (message, error) => contain(() => logger.error(message, error)),
+    warn: (message) => contain(() => logger.warn(message)),
   };
 }
 
@@ -97,7 +88,7 @@ async function answer(request: Request, config: ServerConfig, report: Reporters)
       origin.cors,
     );
   }
-  const body = await readJson(request);
+  const body = await readJson(request, config.bodyLimits[endpoint]);
   if (body.error) return errorResponse(body.error, origin.cors);
   try {
     const ready = await config.ready();

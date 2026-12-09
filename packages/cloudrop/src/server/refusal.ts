@@ -103,7 +103,7 @@ const REFUSALS = {
 
 /**
  * The answer to a request to `endpoint` that `source` refused with `error`: rebuilt from its code, message, retryable
- * flag, content and wait, so its parts, file and cause stay on the server. RATE_LIMITED is always retryable. Any other
+ * flag, content, details and wait, so its parts, file and cause stay on the server. RATE_LIMITED is always retryable. Any other
  * code than the endpoint's is a bug of the app's, answered as the generic 500 and logged with the codes it may use.
  */
 function rebuilt(endpoint: keyof typeof REFUSALS, error: CloudropError, source: string, logger: Logger): CloudropError {
@@ -115,10 +115,10 @@ function rebuilt(endpoint: keyof typeof REFUSALS, error: CloudropError, source: 
     );
     return serverError();
   }
-  const { code, message, content } = error;
+  const { code, message, content, details } = error;
   // RATE_LIMITED always says "try again later": a hand-built one without retryable would never be retried (M12-E1).
   const retryable = error.retryable === true || code === "RATE_LIMITED";
-  return waitAtLeast(new CloudropError(code, message, { retryable, content }), retryAfterOf(error));
+  return waitAtLeast(new CloudropError(code, message, { retryable, content, details }), retryAfterOf(error));
 }
 
 /** The answer to an /upload that `source` (authorize, or a plugin's beforeUpload) refused with `error`. */

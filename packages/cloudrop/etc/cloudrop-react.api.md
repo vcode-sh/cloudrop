@@ -71,6 +71,8 @@ class CloudropError extends Error {
     readonly code: CloudropErrorCode;
     // Warning: (ae-forgotten-export) The symbol "ContentRefusal" needs to be exported by the entry point react.d.ts
     readonly content: ContentRefusal | undefined;
+    // Warning: (ae-forgotten-export) The symbol "ErrorDetails" needs to be exported by the entry point react.d.ts
+    readonly details: ErrorDetails | undefined;
     readonly file: {
         id: string;
         name: string;
@@ -81,16 +83,43 @@ class CloudropError extends Error {
     get retryAfter(): number | undefined;
     readonly status: number | undefined;
     readonly storageCode: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "CloudropErrorJson" needs to be exported by the entry point react.d.ts
+    toJSON(): CloudropErrorJson;
 }
 
 // @public (undocumented)
 type CloudropErrorCode = "INVALID_INPUT" | "INVALID_CONFIG" | "STORAGE_UNREACHABLE" | "STORAGE_DENIED" | "STORAGE_ERROR" | "RATE_LIMITED" | "NOT_FOUND" | "ALREADY_EXISTS" | "NO_SUCH_UPLOAD" | "INVALID_PART" | "CHECKSUM_MISMATCH" | "UNAUTHORIZED" | "FORBIDDEN" | "ORIGIN_NOT_ALLOWED" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "BODY_TOO_LARGE" | "UNKNOWN_ROUTE" | "INVALID_METADATA" | "TOO_MANY_FILES" | "FILE_TOO_LARGE" | "FILE_TYPE_NOT_ALLOWED" | "ACCOUNT_CHANGED" | "QUOTA_EXCEEDED" | "INVALID_TOKEN" | "UPLOAD_EXPIRED" | "NOT_UPLOADED" | "PARTS_MISSING" | "VERIFICATION_FAILED" | "SERVER_ERROR" | "UPLOAD_REJECTED" | "ABORTED" | "NETWORK_ERROR" | "BUCKET_BLOCKED" | "UPLOAD_IN_USE" | "CLIENT_CLOSED" | "BROWSER_STORAGE_ERROR";
+
+// @public
+interface CloudropErrorJson {
+    // (undocumented)
+    code: CloudropErrorCode;
+    // (undocumented)
+    content?: ContentRefusal;
+    // (undocumented)
+    details?: ErrorDetails;
+    // (undocumented)
+    file?: {
+        id: string;
+        name: string;
+    };
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: "CloudropError";
+    // (undocumented)
+    parts?: readonly number[];
+    // (undocumented)
+    retryable: boolean;
+    retryAfter?: number;
+}
 
 // @public (undocumented)
 interface CloudropErrorOptions {
     // (undocumented)
     cause?: unknown;
     content?: ContentRefusal;
+    details?: ErrorDetails;
     file?: {
         id: string;
         name: string;
@@ -135,6 +164,15 @@ export interface DropProps {
     onDragOver(event: DragEvent_2<HTMLElement>): void;
     // (undocumented)
     onDrop(event: DragEvent_2<HTMLElement>): void;
+}
+
+// @public
+interface ErrorDetails {
+    actual?: number;
+    limit?: number;
+    reason?: string;
+    scope?: string;
+    unit?: "bytes" | "files" | "seconds";
 }
 
 // @public
@@ -270,6 +308,7 @@ type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? 
 
 // @public
 interface RouteTypes {
+    fileMetadata?: unknown;
     // (undocumented)
     metadata: unknown;
     // (undocumented)

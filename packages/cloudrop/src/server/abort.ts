@@ -8,7 +8,7 @@ import { invalidInput, isPlainObject } from "../input.ts";
 import type { AbortResponse } from "../protocol/types.ts";
 import type { EndpointConfig, EndpointInput } from "./config.ts";
 import { storageFailure } from "./http.ts";
-import { runOnAbort } from "./plugins.ts";
+import { runOnAbort } from "./plugin-hooks.ts";
 import { nowSeconds } from "./presign.ts";
 import type { FileRecordStatus } from "./store.ts";
 import { isMultipart, type UploadTokenPayload } from "./token.ts";
