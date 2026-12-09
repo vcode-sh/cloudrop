@@ -115,6 +115,24 @@ describe("POST /abort with a store", () => {
     });
     expect((await fixture.storage.head(ticket.key)).data?.size).toBe(5);
   });
+
+  it("does not re-emit upload.aborted or call plugin onAbort when /abort arrives after expired", async () => {
+    const reasons: AbortContext["reason"][] = [];
+    const events: string[] = [];
+    const fixture = storeFixture(
+      { owned },
+      {
+        plugins: [recorder(reasons)],
+        onEvent: (event) => {
+          if (event.type === "upload.aborted") events.push(event.reason);
+        },
+      },
+    );
+    const ticket = await fixture.single("owned", TEXT);
+    await fixture.cloudrop.api.expireUpload(ticket.id);
+    expect((await abort(fixture, ticket.token)).status).toBe(200);
+    expect({ reasons, events }).toEqual({ reasons: ["expired"], events: ["expired"] });
+  });
 });
 
 describe("POST /sign with a store", () => {

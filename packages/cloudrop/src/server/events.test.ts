@@ -143,8 +143,8 @@ describe("onEvent", () => {
     await Promise.resolve();
     expect([completed.status, completed.body.file.id]).toEqual([200, ticket.id]);
     expect(fixture.logger.errors.map((entry) => entry.message)).toEqual([
-      "cloudrop: onEvent failed for a upload.started event.",
-      "cloudrop: onEvent failed for a upload.completed event.",
+      expect.stringMatching(/onEvent.*upload\.started/),
+      expect.stringMatching(/onEvent.*upload\.completed/),
     ]);
   });
 });

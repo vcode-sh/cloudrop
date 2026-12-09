@@ -165,4 +165,32 @@ describe("POST /complete-batch: the request as a whole", () => {
     expect(events.filter((event) => event.type === "upload.complete_failed")).toHaveLength(1);
     expect(events.find((event) => event.type === "batch_complete.finished")?.failedCount).toBe(1);
   });
+
+  it("caps concurrent storage verifications in /complete-batch to verifyConcurrency", async () => {
+    const five = route({ ...policy, maxFiles: 5 });
+    const base = serverFixture({ files: five });
+    const tickets = await Promise.all([1, 2, 3, 4, 5].map(() => base.single("files", TEXT)));
+    for (const ticket of tickets) await base.send(ticket.put, hello);
+    let running = 0;
+    let peak = 0;
+    const metered = {
+      ...base.storage,
+      head: async (key: string) => {
+        peak = Math.max(peak, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        return base.storage.head(key);
+      },
+    };
+    const capped = serverFixture({ files: five }, { storage: metered, verifyConcurrency: 2 });
+    const answer = await completeBatch(
+      capped,
+      tickets.map((t) => t.token),
+    );
+
+    expect({ kinds: answer.results?.map((r) => r.kind), peak }).toEqual({
+      kinds: ["completed", "completed", "completed", "completed", "completed"],
+      peak: 2,
+    });
+  });
 });

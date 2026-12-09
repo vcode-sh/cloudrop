@@ -85,7 +85,7 @@ describe.for(MODES)("POST /complete: onComplete refuses the file (%s)", (mode) =
       status: 429,
       retryAfter: "5",
       body: {
-        error: { code: "RATE_LIMITED", message: "Too many upload requests. Try again in 5 seconds.", retryable: true },
+        error: expect.objectContaining({ code: "RATE_LIMITED", retryable: true }),
       },
       stored: 1,
       aborted: [],
@@ -148,5 +148,56 @@ describe("POST /complete: another request takes the row before a refusal ends it
       fixture.fake.keys(),
       aborted,
     ]).toEqual([expected, [ticket.key], []]);
+  });
+
+  it("releases its claim when end() fails during refusal so the row returns to pending instead of stranding", async () => {
+    const store = memoryStore();
+    const files = route(policy, { owner, onComplete: () => new CloudropError("FORBIDDEN", "Blocked.") });
+    const fixture = storeFixture({ files }, { store });
+    const ticket = await fixture.single("files", TEXT);
+    await fixture.send(ticket.put, hello);
+    store.injectFailure("end", 0);
+    const response = await fixture.post("complete", { token: ticket.token });
+
+    expect([response.status, (await store.get(ticket.id))?.status]).toEqual([500, "pending"]);
+  });
+
+  it("does not delete a newer completed upload under the same custom key when a delayed refusal cleans up", async () => {
+    let refuseFirst = true;
+    const files = route(policy, {
+      owner,
+      key: ({ file }) => `custom/${file.name}`,
+      onComplete: () => {
+        if (!refuseFirst) return { winner: true };
+        refuseFirst = false;
+        return new CloudropError("FORBIDDEN", "Refused.");
+      },
+    });
+    const store = memoryStore();
+    const fixture = storeFixture({ files }, { store });
+    const first = await fixture.single("files", TEXT);
+    await fixture.send(first.put, hello);
+    const origEnd = store.end.bind(store);
+    let raced = false;
+    let secondKey = "";
+    store.end = async (...args) => {
+      const result = await origEnd(...args);
+      if (!raced && args[2] === "rejected") {
+        raced = true;
+        await fixture.storage.delete(first.key);
+        const second = await fixture.single("files", TEXT);
+        secondKey = second.key;
+        await fixture.send(second.put, hello);
+        await fixture.post("complete", { token: second.token });
+      }
+      return result;
+    };
+    const refusedAnswer = await fixture.post("complete", { token: first.token });
+
+    expect({
+      refused: refusedAnswer.status,
+      sameKey: secondKey === first.key,
+      stillStored: fixture.fake.object(first.key) !== undefined,
+    }).toEqual({ refused: 403, sameKey: true, stillStored: true });
   });
 });

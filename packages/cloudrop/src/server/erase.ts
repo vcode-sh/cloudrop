@@ -4,7 +4,7 @@
 // nothing of the owner is left in the bucket or can still arrive. Each run is idempotent; the sweep carries on every
 // marked owner's erasure until it is finished, and never marks one (M12-O4, M12-R3).
 
-import { type CloudropError, fail, ok, type Result } from "../errors.ts";
+import { type CloudropError, configError, fail, ok, type Result } from "../errors.ts";
 import { invalidInput, optionsOf } from "../input.ts";
 import type { ServerConfig } from "./config.ts";
 import type { ContextOption } from "./delete-context.ts";
@@ -179,6 +179,13 @@ export async function eraseOwner(
   given: unknown,
 ): Promise<Result<EraseReport>> {
   if (!isOwnerOrId(owner)) return badOwner();
+  if (store.usageTracking === "external") {
+    return fail(
+      configError(
+        'api.eraseOwner requires a store with usageTracking: "internal" because the erase mark lives in the usage table. Use revokeUploads, files and deleteFile, or keep usageTracking: "internal".',
+      ),
+    );
+  }
   const run = readOptions(given);
   if (run.error) return run;
   const prefixes = readPrefixes(config, owner);

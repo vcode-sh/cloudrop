@@ -93,15 +93,20 @@ export async function keptOpen(completion: Completion, error: CloudropError): Pr
 /**
  * A refusal takes the row first: only a refusal that ended it may delete the object (M5 spec §5.5 step 4). It claims
  * the row as a completion would, so it takes a pending row and one a stopped request left `completing` past its
- * lease, and is told `busy` while another request's claim is live (M11-R138); then it ends the row it holds. Null: the
- * row is rejected, and what the upload left is the caller's to remove. Otherwise the answer of a row it could not end.
+ * lease, and is told `busy` while another request's claim is live (M11-R138); then it ends the row it holds.
+ * If `end` fails transiently, best-effort release returns the row to `pending` instead of stranding it in `completing`.
  */
 export async function endRefused({ calls, config, file }: Completion): Promise<Answer | null> {
-  const claimed = await calls.claim(crypto.randomUUID(), config.completionLeaseMs);
+  const claim = crypto.randomUUID();
+  const claimed = await calls.claim(claim, config.completionLeaseMs);
   if (claimed.error) return claimed;
   if (claimed.data.kind !== "claimed") return claimAnswer(claimed.data, file);
   const ended = await calls.end("completing", "rejected");
-  if (ended.error) return ended;
+  if (ended.error) {
+    // Best-effort release so a transient DB error does not strand a refused upload in `completing` for the full lease.
+    await calls.release(claim);
+    return ended;
+  }
   if (ended.data.changed) return null;
   const answer = settled(ended.data.record, file);
   if (answer.error) noted(answer.error, { stage: "claim" });

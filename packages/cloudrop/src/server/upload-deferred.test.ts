@@ -182,4 +182,21 @@ describe("deferMultipart: the first /sign's attach does not record the upload", 
     });
     expect([refused, open, row?.status]).toEqual([["UPLOAD_EXPIRED", false], 0, "aborted"]);
   });
+
+  it("ends a deferred upload on /abort before any /sign with zero storage calls and frees reserved bytes", async () => {
+    const store = memoryStore();
+    const fixture = storeFixture({ queued }, { store, multipartThreshold: 1024 });
+    const ticket = await deferred(fixture);
+    const callsBefore = fixture.storageCalls.length;
+    const aborted = await fixture.post("abort", { token: ticket.token });
+    const row = (await store.raw.files())[0];
+
+    expect({
+      status: aborted.status,
+      storageCalls: fixture.storageCalls.length - callsBefore,
+      rowStatus: row?.status,
+      uploadId: row?.uploadId,
+      reserved: (await store.usage("u1")).reservedBytes,
+    }).toEqual({ status: 200, storageCalls: 0, rowStatus: "aborted", uploadId: null, reserved: 0 });
+  });
 });

@@ -3,7 +3,7 @@
 // Oracle: what the callbacks were handed, the token's payload, the store's row and each file's ticket.
 
 import { describe, expect, it } from "vitest";
-import { complete } from "../testing/complete-fixture.ts";
+import { complete, completeBatch } from "../testing/complete-fixture.ts";
 import { tokenPayload } from "../testing/server-fixture.ts";
 import { hello, storeFixture } from "../testing/store-fixture.ts";
 import type { CloudropPlugin } from "./plugins.ts";
@@ -138,5 +138,44 @@ describe("POST /upload: per-file metadata", () => {
     const photos = route({ accept: "text/plain", maxSize: "1MB", authorize });
     const fixture = storeFixture({ photos });
     expect(await kinds(fixture, [text("a.txt"), text("b.txt", { width: 1 })])).toEqual(["single", invalid]);
+  });
+
+  it("hands fileMetadata to key(), onCompleteBatch, and afterCompleteBatch", async () => {
+    const seen: unknown[] = [];
+    const photos = route(
+      { accept: "text/plain", maxSize: "1MB", fileMetadata: frame, authorize },
+      {
+        key: ({ fileMetadata, file }) => `${fileMetadata.wide ? "w" : "n"}/${file.name}`,
+        onCompleteBatch: ({ items }) =>
+          items.map(({ fileMetadata }) => ({ ok: true as const, data: fileMetadata.width })),
+        afterCompleteBatch: ({ items }) => void seen.push(items.map((item) => [item.fileMetadata, item.data])),
+      },
+    );
+    const fixture = storeFixture({ photos });
+    const response = await fixture.post("upload", {
+      route: "photos",
+      files: [text("a.txt", { width: 2000 }), text("b.txt", { width: 10 })],
+    });
+    const tickets = ((await response.json()) as { files: { key: string; token: string; put: never }[] }).files;
+    for (const ticket of tickets) await fixture.send(ticket.put, hello);
+    const batch = await completeBatch(
+      fixture,
+      tickets.map((t) => t.token),
+    );
+
+    expect({
+      keys: tickets.map((t) => t.key),
+      results: batch.results?.map((r) => (r.kind === "completed" ? r.data : r.error.code)),
+      seen,
+    }).toEqual({
+      keys: ["w/a.txt", "n/b.txt"],
+      results: [2000, 10],
+      seen: [
+        [
+          [{ width: 2000, wide: true }, 2000],
+          [{ width: 10, wide: false }, 10],
+        ],
+      ],
+    });
   });
 });

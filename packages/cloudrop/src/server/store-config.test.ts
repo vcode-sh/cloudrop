@@ -136,10 +136,13 @@ describe("createCloudrop: the 1.1 route options that need a store", () => {
     }
   });
 
-  it('refuses erase with a store built with usageTracking: "external"', () => {
+  it('refuses erase at construction and api.eraseOwner at runtime with usageTracking: "external"', async () => {
     const store = { ...memoryStore(), usageTracking: "external" as const };
     expect(create({ store, erase: { prefixes: (owner: string) => [`exports/${owner}/`] } })).toThrow(
       expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringContaining("erase") }),
     );
+    const server = createCloudrop({ storage, secret: SECRET, routes: { files }, store });
+    const answer = await server.api.eraseOwner("u1");
+    expect(answer.error?.code).toBe("INVALID_CONFIG");
   });
 });

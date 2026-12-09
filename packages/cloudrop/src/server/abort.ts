@@ -25,8 +25,14 @@ async function abortAndDelete(
   config: EndpointConfig,
   token: UploadTokenPayload,
   keepStored: boolean,
+  notify: boolean,
 ): Promise<Result<AbortResponse>> {
   const { storage, logger } = config;
+  // A deferred multipart upload that never got an uploadId never had any URL signed: zero bucket calls needed.
+  if (token.deferred && !isMultipart(token)) {
+    if (notify) await uploadsEnded(config, tokenAbortContexts(token, "aborted"));
+    return ok({ id: token.id });
+  }
   if (isMultipart(token)) {
     const aborted = await storage.abortMultipart(token.key, token.uploadId);
     if (aborted.error) return fail(storageFailure(aborted.error, logger));
@@ -38,7 +44,7 @@ async function abortAndDelete(
     const removed = await storage.delete(token.key);
     if (removed.error) return fail(storageFailure(removed.error, logger));
   }
-  await uploadsEnded(config, tokenAbortContexts(token, "aborted"));
+  if (notify) await uploadsEnded(config, tokenAbortContexts(token, "aborted"));
   return ok({ id: token.id });
 }
 
@@ -58,7 +64,7 @@ export async function handleAbort({ body, config }: EndpointInput): Promise<Resu
   // whether onComplete ran.
   const { store, paths } = config;
   if (!store || !paths || !token.stored) {
-    return abortAndDelete(config, token, keep === true || nowSeconds() >= token.exp);
+    return abortAndDelete(config, token, keep === true || nowSeconds() >= token.exp, true);
   }
   const ended = await paths.calls.fileCalls(store, config.logger, token).end("pending", "aborted");
   if (ended.error) return ended;
@@ -67,5 +73,15 @@ export async function handleAbort({ body, config }: EndpointInput): Promise<Resu
   // completion it ended as failed keeps its object, which its onComplete may have recorded.
   const unfinished = changed || (record !== null && UNFINISHED.has(record.status) && record.cleanedAt === null);
   // A deferred token carries no upload id: the row has it once a /sign created the upload (M14-S12).
-  return unfinished ? abortAndDelete(config, withRowUpload(token, record), false) : ok({ id: token.id });
+  const resolved = withRowUpload(token, record);
+  if (!unfinished) return ok({ id: token.id });
+  // Rows already ended as rejected/expired/failed emitted their true reason when they ended: never re-emit "aborted".
+  // A revoked row (status === "aborted" without prior plugin call) still notifies onAbort("aborted").
+  const notify = changed || record?.status === "aborted";
+  const done = await abortAndDelete(config, resolved, false, notify);
+  // A never-signed deferred upload can never have a leftover object, so mark it cleaned now to save a future sweep HEAD.
+  if (!done.error && changed && token.deferred && !isMultipart(resolved)) {
+    await store.cleaned(token.id, new Date()).catch(() => {});
+  }
+  return done;
 }

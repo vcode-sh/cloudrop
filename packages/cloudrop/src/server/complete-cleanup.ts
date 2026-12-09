@@ -50,14 +50,35 @@ async function finish(
   return fail(error);
 }
 
+/**
+ * Routes with a custom deterministic `key` function (or routes removed since `/upload`) can reuse a key across uploads:
+ * verify `cloudrop-id` matches `token.id` before deleting so a delayed refusal never deletes a newer completed file.
+ * Default ULID keys are unique per upload and need no extra `HEAD`.
+ */
+async function checkOwnership(
+  config: ServerConfig,
+  token: UploadTokenPayload,
+): Promise<{ owned: boolean; error?: CloudropError }> {
+  const route = config.routes.get(token.route);
+  if (route && route.definition.key === undefined) return { owned: true };
+  const head = await config.storage.head(token.key);
+  if (head.error) return { owned: false, error: head.error };
+  return { owned: head.data?.metadata["cloudrop-id"] === token.id };
+}
+
 /** Ends a refused upload: cleans up after it, then the plugins release what they reserved for it. */
 export async function cleanUpRefused(
   config: ServerConfig,
   refused: Refused,
   { rowEnded = false }: { rowEnded?: boolean } = {},
 ): Promise<Result<never>> {
-  const removed = refused.cleanup === "delete" ? await config.storage.delete(refused.token.key) : null;
-  return finish(config, refused, removed?.error ?? undefined, rowEnded);
+  let failure: CloudropError | undefined;
+  if (refused.cleanup === "delete") {
+    const check = await checkOwnership(config, refused.token);
+    if (check.error) failure = check.error;
+    else if (check.owned) failure = (await config.storage.delete(refused.token.key)).error ?? undefined;
+  }
+  return finish(config, refused, failure, rowEnded);
 }
 
 /** `cleanUpRefused` for the refused files of one batch: one `deleteMany` for their objects, one answer per file. */
@@ -66,16 +87,26 @@ export async function cleanUpRefusedMany(
   refused: readonly Refused[],
   { rowEnded = false }: { rowEnded?: boolean } = {},
 ): Promise<Result<never>[]> {
-  const keys = [...new Set(refused.filter(({ cleanup }) => cleanup === "delete").map(({ token }) => token.key))];
+  const toDelete = refused.filter(({ cleanup }) => cleanup === "delete");
+  const checks = await Promise.all(toDelete.map(({ token }) => checkOwnership(config, token)));
+  const unremoved = new Map<string, CloudropError>();
+  const ownedKeys = new Set<string>();
+  for (const [index, one] of toDelete.entries()) {
+    const check = checks[index];
+    if (check?.error) unremoved.set(one.token.id, check.error);
+    else if (check?.owned) ownedKeys.add(one.token.key);
+  }
+  const keys = [...ownedKeys];
   const removed = keys.length > 0 ? await config.storage.deleteMany(keys) : null;
-  const unremoved = new Map(
+  const deleteFailures = new Map(
     removed?.error
       ? keys.map((key) => [key, removed.error])
       : removed?.data.failed.map(({ key, error }) => [key, error]),
   );
   return Promise.all(
     refused.map((one) => {
-      const failure = one.cleanup === "delete" ? unremoved.get(one.token.key) : undefined;
+      const failure =
+        one.cleanup === "delete" ? (unremoved.get(one.token.id) ?? deleteFailures.get(one.token.key)) : undefined;
       return finish(config, one, failure, rowEnded);
     }),
   );

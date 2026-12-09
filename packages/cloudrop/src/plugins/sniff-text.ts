@@ -33,12 +33,10 @@ export const SCRIPT: Sniffed = {
 };
 
 /**
- * WHATWG MIME Sniffing §7.1, the rules for identifying an unknown MIME type (Living Standard, 19 October 2026): the two
- * rows of its table that are not an element. "<!DOCTYPE HTML" in any case, before a tag-terminating byte: a space or
- * ">" (§3). And "<!--": the standard wants a tag-terminating byte after it too, but Chromium (net/base/mime_sniffer.cc,
- * kSniffableTags) and Firefox (network.mimesniff.non_standard_html_comment, on by default) take it before any byte.
+ * WHATWG MIME Sniffing §7.1 & HTML §13.2.5.53: "<!DOCTYPE" followed by any ASCII whitespace, "html", and a
+ * tag-terminating byte (ASCII whitespace, "/", or ">"), in any case. And "<!--": Chromium and Firefox match before any byte.
  */
-const HTML_START = /^<(?:!doctype html[ >]|!--)/i;
+const HTML_START = /^<(?:!doctype[\t\n\f\r ]+html[\t\n\f\r />]|!--)/i;
 /**
  * The table's fifteen elements, and the element that makes a page an HTML application (Microsoft, HTA:APPLICATION
  * element). Each is matched as the unprefixed root element of a document without an XML

@@ -62,13 +62,13 @@ async function cleanEndedRefusals(
 }
 
 /**
- * Ends each refused file's row in parallel; the objects of those that ended go in one `deleteMany`.
- * Answers each file's outcome by id.
+ * Ends each refused file's row with bounded concurrency (all rows belong to one owner's usage row), then removes the
+ * objects of those that ended in one `deleteMany`. Answers each file's outcome by id.
  */
 async function refuseAll(config: ServerConfig, refused: readonly Refusal[]): Promise<Map<string, Settled>> {
   const answers = new Map<string, Settled>();
   if (refused.length === 0) return answers;
-  const keptList = await Promise.all(refused.map(({ target }) => endRefused(target)));
+  const keptList = await mapBounded(refused, 2, ({ target }) => endRefused(target));
   const ended: Refusal[] = [];
   for (const [index, refusal] of refused.entries()) {
     const kept = keptList[index];
@@ -125,9 +125,9 @@ async function settleTogether(batch: BatchInput, store: Store, ready: readonly C
   }
   const { settledById, toKeepOpen, refused, alreadyEnded } = buckets;
   await Promise.all([
-    Promise.all(
-      toKeepOpen.map(async ({ target, error }) => settledById.set(target.token.id, await keptOpen(target, error))),
-    ),
+    mapBounded(toKeepOpen, 4, async ({ target, error }) => {
+      settledById.set(target.token.id, await keptOpen(target, error));
+    }),
     cleanEndedRefusals(batch.config, alreadyEnded, settledById),
     refuseAll(batch.config, refused).then((ended) => {
       for (const [id, result] of ended) settledById.set(id, result);
@@ -137,7 +137,11 @@ async function settleTogether(batch: BatchInput, store: Store, ready: readonly C
 }
 
 /** Runs `task` over `items` with at most `limit` in flight, preserving order. */
-async function mapBounded<T, R>(items: readonly T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
   const results: R[] = [];
   let next = 0;
   const worker = async () => {
@@ -192,9 +196,9 @@ export async function completeBatchStored(batch: BatchInput, store: Store): Prom
   // Storage and plugins run outside any transaction: no network call while a row lock is held.
   const { verified, failed, refused } = await verifyFiles(config, open);
   await Promise.all([
-    Promise.all(
-      failed.map(async ({ target, error }) => settledById.set(target.token.id, await keptOpen(target, error))),
-    ),
+    mapBounded(failed, 4, async ({ target, error }) => {
+      settledById.set(target.token.id, await keptOpen(target, error));
+    }),
     refuseAll(config, refused).then((ended) => {
       for (const [id, result] of ended) settledById.set(id, result);
     }),

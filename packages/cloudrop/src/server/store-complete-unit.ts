@@ -102,11 +102,22 @@ async function evaluate({ config, route, request }: Together, held: readonly Com
 
 type Declined = { completion: Completion; one: Exclude<Ran, { kind: "done" }> };
 
+/** Releases up to 4 claims at a time under a lease so a 100-file batch refusal never saturates a small DB pool. */
+async function releaseBounded(targets: readonly Completion[], claim: string): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < targets.length) await targets[next++]?.calls.release(claim);
+  };
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+}
+
 /** Ends refused rows inside a committing transaction (under our FOR UPDATE lock), or releases all declined rows under a lease. */
 async function settleDeclined(unit: Unit, scoped: Scoped, declined: readonly Declined[], claim: string, inTx: boolean) {
   if (!inTx) {
-    // Lease mode: best-effort parallel releases so a transient store failure never strands sibling claims or masks errors.
-    await Promise.all(declined.map(({ completion }) => completion.calls.release(claim)));
+    await releaseBounded(
+      declined.map(({ completion }) => completion),
+      claim,
+    );
     for (const { completion, one } of declined) unit.states.set(completion.token.id, one);
     return;
   }
@@ -195,7 +206,7 @@ export async function completeTogether(batch: Together, store: Store): Promise<M
   if (!store.transaction) {
     try {
       const unit = await runUnit(batch, store, {}, false);
-      if (unit.threw) await Promise.all(unit.held.map((completion) => completion.calls.release(claim)));
+      if (unit.threw) await releaseBounded(unit.held, claim);
       return unit.states;
     } catch (error) {
       return storeFailed(error);

@@ -114,6 +114,17 @@ describe("sniff: the root element behind a doctype an XML parser reads to its en
   it("still reads an HTML doctype that does not end as a web page", () => {
     expect(typeOf('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN')).toBe("text/html");
   });
+
+  it("reads HTML5 doctypes with tabs, newlines, or extra spaces before or after html as text/html", () => {
+    for (const sample of [
+      "<!DOCTYPE html\n><img src=x onerror=alert(1)>",
+      "<!DOCTYPE html\r\n><span><script>alert(1)</script></span>",
+      "<!DOCTYPE\thtml><details open ontoggle=alert(1)>",
+      "<!DOCTYPE  html><section><script>alert(1)</script></section>",
+    ]) {
+      expect(typeOf(sample)).toBe("text/html");
+    }
+  });
 });
 
 // One rule for a root the 4 KiB read does not reach (M11-R258): text that has shown a doctype is a document, and one
