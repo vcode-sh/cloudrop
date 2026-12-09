@@ -69,6 +69,9 @@ interface AllFilesOptions<R extends string = string, S extends FileRecordStatus 
     status?: S;
 }
 
+// @public
+type Answer<T> = T | undefined | void | Promise<T | undefined | void>;
+
 // @public (undocumented)
 interface AuthorizeContext<TMetadata> {
     // (undocumented)
@@ -96,6 +99,14 @@ type Awaitable<T> = T | Promise<T>;
 interface BatchCompleteItem<TAuth, TMetadata, TFileMetadata = undefined> extends CompletedFile<TMetadata, TFileMetadata> {
     // Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point testing.d.ts
     auth: Omit<Jsonified<TAuth>, ReservedName>;
+}
+
+// @public (undocumented)
+interface BatchCompleteOptions {
+    firstFlushDelayMs?: number;
+    firstFlushSize?: number;
+    flushDelayMs?: number;
+    maxBatchSize?: number;
 }
 
 // @public
@@ -181,14 +192,21 @@ interface ClientOptions {
     // Warning: (ae-forgotten-export) The symbol "Account" needs to be exported by the entry point testing.d.ts
     account?: Account;
     basePath?: string;
-    concurrency?: number | "auto";
+    // Warning: (ae-forgotten-export) The symbol "BatchCompleteOptions" needs to be exported by the entry point testing.d.ts
+    batchComplete?: boolean | BatchCompleteOptions;
+    concurrency?: number | "auto" | {
+        start?: number;
+        max?: number;
+    };
+    credentials?: RequestCredentials;
     // Warning: (ae-forgotten-export) The symbol "ClientFetch" needs to be exported by the entry point testing.d.ts
     fetch?: ClientFetch;
     // Warning: (ae-forgotten-export) The symbol "ServerHeaders" needs to be exported by the entry point testing.d.ts
     headers?: ServerHeaders;
     namespace?: string;
     order?: "added" | "smallest-first";
-    persist?: boolean;
+    // Warning: (ae-forgotten-export) The symbol "PersistOptions" needs to be exported by the entry point testing.d.ts
+    persist?: boolean | PersistOptions;
 }
 
 // Warning: (ae-forgotten-export) The symbol "Route" needs to be exported by the entry point testing.d.ts
@@ -211,7 +229,7 @@ interface CloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop
     close(options?: {
         abort: true;
     }): Promise<void>;
-    discard(upload: ResumableUpload<RouteName<TCloudrop>>): Promise<Result<{
+    discard(upload: ListedUpload<RouteName<TCloudrop>>): Promise<Result<{
         aborted: boolean;
     }>>;
     forget(options?: {
@@ -219,22 +237,26 @@ interface CloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop
     }): Promise<Result<{
         forgotten: number;
     }>>;
-    // Warning: (ae-forgotten-export) The symbol "ResumableUpload" needs to be exported by the entry point testing.d.ts
-    resumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName): Promise<Result<ResumableUpload<TName>[]>>;
-    resume<TName extends RouteName<TCloudrop>>(upload: ResumableUpload<TName>, file: File, options?: {
+    // Warning: (ae-forgotten-export) The symbol "ResumableFilter" needs to be exported by the entry point testing.d.ts
+    // Warning: (ae-forgotten-export) The symbol "RouteResumable" needs to be exported by the entry point testing.d.ts
+    resumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName, filter?: ResumableFilter<RouteResumable<TCloudrop, TName>>): Promise<Result<RouteResumable<TCloudrop, TName>[]>>;
+    // Warning: (ae-forgotten-export) The symbol "ListedUpload" needs to be exported by the entry point testing.d.ts
+    resume<TName extends RouteName<TCloudrop>>(upload: ListedUpload<TName>, file?: File, options?: {
         signal?: AbortSignal;
     }): UploadJob<RouteResult<TCloudrop, TName>>;
     // Warning: (ae-forgotten-export) The symbol "RouteName" needs to be exported by the entry point testing.d.ts
+    // Warning: (ae-forgotten-export) The symbol "Files" needs to be exported by the entry point testing.d.ts
+    // Warning: (ae-forgotten-export) The symbol "FileMetadataOf" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "UploadArguments" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "RouteMetadata" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "UploadJob" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "RouteResult" needs to be exported by the entry point testing.d.ts
-    start<TName extends RouteName<TCloudrop>>(route: TName, files: File | ArrayLike<File>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): UploadJob<RouteResult<TCloudrop, TName>>;
+    start<TName extends RouteName<TCloudrop>>(route: TName, files: File | Files<FileMetadataOf<TCloudrop, TName>>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): UploadJob<RouteResult<TCloudrop, TName>>;
     // Warning: (ae-forgotten-export) The symbol "UploadResult" needs to be exported by the entry point testing.d.ts
-    upload<TName extends RouteName<TCloudrop>>(route: TName, files: ArrayLike<File>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): Promise<UploadResult<RouteResult<TCloudrop, TName>>>;
+    upload<TName extends RouteName<TCloudrop>>(route: TName, files: Files<FileMetadataOf<TCloudrop, TName>>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): Promise<UploadResult<RouteResult<TCloudrop, TName>>>;
     // Warning: (ae-forgotten-export) The symbol "Result" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "CompleteResponse" needs to be exported by the entry point testing.d.ts
-    upload<TName extends RouteName<TCloudrop>>(route: TName, file: File, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): Promise<Result<CompleteResponse<RouteResult<TCloudrop, TName>>>>;
+    upload<TName extends RouteName<TCloudrop>>(route: TName, file: File, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): Promise<Result<CompleteResponse<RouteResult<TCloudrop, TName>>>>;
 }
 
 // @public (undocumented)
@@ -655,13 +677,24 @@ interface FileApi {
 interface FileHandle<R = unknown> {
     abort(): void;
     readonly id: string;
-    // (undocumented)
     readonly name: string;
     pause(): void;
     resume(): void;
     // Warning: (ae-forgotten-export) The symbol "FileOutcome" needs to be exported by the entry point testing.d.ts
     retry(): Promise<FileOutcome<R>>;
 }
+
+// @public
+interface FileInput<TFileMetadata = unknown> {
+    // (undocumented)
+    file: File;
+    metadata?: TFileMetadata;
+}
+
+// Warning: (ae-forgotten-export) The symbol "RouteFileMetadata" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type FileMetadataOf<TCloudrop, TName extends RouteName<TCloudrop>> = string extends RouteName<TCloudrop> ? unknown : RouteFileMetadata<TCloudrop, TName>;
 
 // @public
 type FileOutcome<R> = {
@@ -674,6 +707,12 @@ type FileOutcome<R> = {
     name: string;
     status: "failed" | "aborted";
     error: CloudropError;
+} | {
+    id: string;
+    name: string;
+    status: "skipped";
+    error: CloudropError;
+    skip: FileSkip;
 };
 
 // Warning: (ae-forgotten-export) The symbol "PendingRecord" needs to be exported by the entry point testing.d.ts
@@ -691,6 +730,19 @@ type FileRecord<R extends string = string> = PendingRecord<R> | CompletingRecord
 // @public
 type FileRecordStatus = "pending" | "completing" | "completed" | "aborted" | "rejected" | "failed" | "expired" | "deleted";
 
+// Warning: (ae-forgotten-export) The symbol "FileInput" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type Files<TFileMetadata> = ArrayLike<File | FileInput<TFileMetadata>>;
+
+// @public
+interface FileSkip {
+    // (undocumented)
+    data?: unknown;
+    // (undocumented)
+    reason: string;
+}
+
 // @public
 interface FileSnapshot<R> {
     bytes: number;
@@ -705,6 +757,7 @@ interface FileSnapshot<R> {
     result: CompleteResponse<R> | null;
     // (undocumented)
     size: number;
+    skip?: FileSkip;
     speed: number;
     // Warning: (ae-forgotten-export) The symbol "FileStatus" needs to be exported by the entry point testing.d.ts
     //
@@ -726,13 +779,29 @@ interface FilesOptions<R extends string = string> {
 }
 
 // @public
+interface FileSourceStore {
+    clear(namespace: string | null): Promise<void>;
+    get(id: string, context: {
+        namespace: string;
+    }): Promise<File | null>;
+    put(id: string, file: File, context: {
+        namespace: string;
+        route: string;
+        metadata?: unknown;
+    }): Promise<void>;
+    remove(id: string, context: {
+        namespace: string;
+    }): Promise<void>;
+}
+
+// @public
 interface FilesPage<TRecord extends FileRecord = FileRecord> {
     cursor: string | null;
     items: TRecord[];
 }
 
 // @public
-type FileStatus = "queued" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted";
+type FileStatus = "queued" | "preparing" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted" | "skipped";
 
 // @public
 type Flattened<T> = { [K in keyof T]: T[K]; };
@@ -757,6 +826,7 @@ interface JobSnapshot<R> {
         done: number;
         failed: number;
         aborted: number;
+        skipped: number;
         count: number;
     };
 }
@@ -767,6 +837,9 @@ interface JobSnapshot<R> {
 type Jsonified<T> = T extends {
     toJSON(): infer J;
 } ? Jsonified<J> : T extends string | number | boolean | null ? T : T extends void ? never : T extends symbol | bigint | ((...args: never[]) => unknown) ? never : T extends readonly (infer E)[] ? Jsonified<E>[] : T extends object ? Flattened<{ [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? never : K : never]: Jsonified<T[K]>; } & { [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? K : never : never]?: Jsonified<Exclude<T[K], undefined>>; }> : unknown;
+
+// @public
+type Kept<T> = Jsonified<T> | (undefined extends T ? undefined : never);
 
 // @public
 type KeyContext<TAuth, TMetadata, TFileMetadata = undefined> = OwnFields<TAuth, "fileMetadata"> & AuthorizeContext<TMetadata> & {
@@ -791,6 +864,13 @@ interface ListedObject {
     // (undocumented)
     uploadedAt: Date;
 }
+
+// Warning: (ae-forgotten-export) The symbol "ResumableUpload" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type ListedUpload<TName extends string = string> = Omit<ResumableUpload<TName>, "metadata"> & {
+    metadata?: unknown;
+};
 
 // @public
 interface ListQuery {
@@ -925,6 +1005,21 @@ interface PendingRecord<R extends string = string> extends RecordBase<R> {
 }
 
 // @public
+interface PersistOptions {
+    enabled?: boolean;
+    includeSingle?: boolean;
+    // Warning: (ae-forgotten-export) The symbol "FileSourceStore" needs to be exported by the entry point testing.d.ts
+    sources?: FileSourceStore;
+}
+
+// @public
+interface PreparedFile<TFileMetadata = unknown> {
+    file?: File;
+    metadata?: TFileMetadata;
+    skip?: FileSkip;
+}
+
+// @public
 interface PresignedRequest {
     // (undocumented)
     expiresAt: Date;
@@ -1003,11 +1098,19 @@ type Result<T> = {
 };
 
 // @public
-interface ResumableUpload<TName extends string = string> {
+interface ResumableFilter<TUpload = ResumableUpload> {
+    where?: (upload: TUpload) => boolean;
+}
+
+// @public
+interface ResumableUpload<TName extends string = string, TMetadata = unknown, TFileMetadata = unknown> {
     expiresAt: string;
+    fileMetadata?: TFileMetadata;
+    hasLocalSource?: boolean;
     id: string;
     // (undocumented)
     lastModified: number;
+    metadata: TMetadata;
     // (undocumented)
     name: string;
     // (undocumented)
@@ -1127,6 +1230,13 @@ interface RouteDefinition {
     visibility?: "public" | "private";
 }
 
+// Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type RouteFileMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName] extends {
+    fileMetadata: infer TFileMetadata;
+} ? TFileMetadata : undefined;
+
 // Warning: (ae-forgotten-export) The symbol "AuthResult" needs to be exported by the entry point testing.d.ts
 // Warning: (ae-forgotten-export) The symbol "RoutePolicy" needs to be exported by the entry point testing.d.ts
 // Warning: (ae-forgotten-export) The symbol "RouteCallbacks" needs to be exported by the entry point testing.d.ts
@@ -1137,8 +1247,6 @@ interface RouteDefinition {
 // @public
 type RouteFunction<TExtra extends object> = <TAuth extends AuthResult | Refusal | CloudropError, TSchema extends StandardSchema | undefined = undefined, TResult = null, TDeleted = unknown, TErased = TDeleted, TFileSchema extends StandardSchema | undefined = undefined>(policy: RoutePolicy<TAuth, TSchema, TFileSchema>, callbacks?: RouteCallbacks<CallbackAuth<TAuth>, SchemaOutput<TSchema>, TResult, TExtra, TDeleted, TErased, SchemaOutput<TFileSchema>>) => NoInfer<Route<SchemaInput<TSchema>, CompleteData<Awaited<TResult>>, Authorized<TAuth>, TDeleted, TErased, SchemaInput<TFileSchema>>>;
 
-// Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point testing.d.ts
-//
 // @public
 type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["metadata"];
 
@@ -1164,6 +1272,11 @@ interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | und
 
 // @public
 type RouteResult<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["result"];
+
+// Warning: (ae-forgotten-export) The symbol "Kept" needs to be exported by the entry point testing.d.ts
+//
+// @public
+type RouteResumable<TCloudrop, TName extends RouteName<TCloudrop>> = ResumableUpload<TName, Kept<RouteMetadata<TCloudrop, TName>>, Kept<FileMetadataOf<TCloudrop, TName>>>;
 
 // @public (undocumented)
 type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? TRoutes : never;
@@ -1376,6 +1489,10 @@ interface StoreFileApi<R extends string = string, TDeleted = unknown, TErased = 
     // Warning: (ae-forgotten-export) The symbol "EraseOptions" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "EraseReport" needs to be exported by the entry point testing.d.ts
     eraseOwner(owner: string, ...options: undefined extends TErased ? [EraseOptions<TErased>?] : [EraseOptions<TErased>]): Promise<Result<EraseReport>>;
+    expireUpload(id: string): Promise<Result<{
+        id: string;
+        expired: boolean;
+    }>>;
     file(id: string): Promise<Result<FileRecord<R> | null>>;
     // Warning: (ae-forgotten-export) The symbol "FilesPage" needs to be exported by the entry point testing.d.ts
     files(options: FilesOptions<R>): Promise<Result<FilesPage<CompletedRecord<R>>>>;
@@ -1491,7 +1608,7 @@ type Transition = {
 // Warning: (ae-forgotten-export) The symbol "UploadOptions" needs to be exported by the entry point testing.d.ts
 //
 // @public
-type UploadArguments<TMetadata> = undefined extends TMetadata ? [options?: UploadOptions<TMetadata>] : [options: UploadOptions<TMetadata> & {
+type UploadArguments<TMetadata, TFileMetadata = unknown> = undefined extends TMetadata ? [options?: UploadOptions<TMetadata, TFileMetadata>] : [options: UploadOptions<TMetadata, TFileMetadata> & {
     metadata: TMetadata;
 }];
 
@@ -1524,8 +1641,22 @@ interface UploadJob<R> {
 }
 
 // @public (undocumented)
-interface UploadOptions<TMetadata = unknown> {
+interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
+    beforeStart?: (context: {
+        files: readonly FileInput<TFileMetadata>[];
+        signal: AbortSignal;
+    }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
+    chunkConcurrency?: number;
+    chunkSize?: number;
     metadata?: TMetadata;
+    prepareConcurrency?: number;
+    // Warning: (ae-forgotten-export) The symbol "Answer" needs to be exported by the entry point testing.d.ts
+    // Warning: (ae-forgotten-export) The symbol "PreparedFile" needs to be exported by the entry point testing.d.ts
+    prepareFile?: (file: File, context: {
+        index: number;
+        total: number;
+        signal: AbortSignal;
+    }) => Answer<PreparedFile<TFileMetadata>>;
     signal?: AbortSignal;
 }
 
@@ -1559,6 +1690,7 @@ interface WriteOptions extends ObjectOptions {
 
 // Warnings were encountered during analysis:
 //
+// (ae-forgotten-export) The symbol "FileSkip" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "ListedObject" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "CompleteData" needs to be exported by the entry point testing.d.ts
 // (ae-forgotten-export) The symbol "StandardResult" needs to be exported by the entry point testing.d.ts

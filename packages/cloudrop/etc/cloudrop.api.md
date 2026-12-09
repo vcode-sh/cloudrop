@@ -7,7 +7,7 @@
 // @beta
 export interface AbortContext<TAuth = unknown> {
     // Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point index.d.ts
-    auth: Jsonified<TAuth>;
+    auth: Jsonified<TAuth> | null;
     // (undocumented)
     file: PluginFile;
     // (undocumented)
@@ -1356,6 +1356,10 @@ export interface StoreFileApi<R extends string = string, TDeleted = unknown, TEr
     allFiles<S extends FileRecordStatus = FileRecordStatus>(options?: AllFilesOptions<R, S>): Promise<Result<FilesPage<RecordOf<S, R>>>>;
     deleteFile(id: string, ...options: undefined extends TDeleted ? [DeleteFileOptions<TDeleted>?] : [DeleteFileOptions<TDeleted>]): Promise<Result<DeletedFile>>;
     eraseOwner(owner: string, ...options: undefined extends TErased ? [EraseOptions<TErased>?] : [EraseOptions<TErased>]): Promise<Result<EraseReport>>;
+    expireUpload(id: string): Promise<Result<{
+        id: string;
+        expired: boolean;
+    }>>;
     file(id: string): Promise<Result<FileRecord<R> | null>>;
     files(options: FilesOptions<R>): Promise<Result<FilesPage<CompletedRecord<R>>>>;
     reconcile(options?: {

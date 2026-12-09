@@ -11,6 +11,17 @@ import { DragEvent as DragEvent_2 } from 'react';
 type Account = string | (() => string | null | undefined | Promise<string | null | undefined>);
 
 // @public
+type Answer<T> = T | undefined | void | Promise<T | undefined | void>;
+
+// @public (undocumented)
+interface BatchCompleteOptions {
+    firstFlushDelayMs?: number;
+    firstFlushSize?: number;
+    flushDelayMs?: number;
+    maxBatchSize?: number;
+}
+
+// @public
 type ClientFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 // @public (undocumented)
@@ -18,14 +29,21 @@ interface ClientOptions {
     // Warning: (ae-forgotten-export) The symbol "Account" needs to be exported by the entry point react.d.ts
     account?: Account;
     basePath?: string;
-    concurrency?: number | "auto";
+    // Warning: (ae-forgotten-export) The symbol "BatchCompleteOptions" needs to be exported by the entry point react.d.ts
+    batchComplete?: boolean | BatchCompleteOptions;
+    concurrency?: number | "auto" | {
+        start?: number;
+        max?: number;
+    };
+    credentials?: RequestCredentials;
     // Warning: (ae-forgotten-export) The symbol "ClientFetch" needs to be exported by the entry point react.d.ts
     fetch?: ClientFetch;
     // Warning: (ae-forgotten-export) The symbol "ServerHeaders" needs to be exported by the entry point react.d.ts
     headers?: ServerHeaders;
     namespace?: string;
     order?: "added" | "smallest-first";
-    persist?: boolean;
+    // Warning: (ae-forgotten-export) The symbol "PersistOptions" needs to be exported by the entry point react.d.ts
+    persist?: boolean | PersistOptions;
 }
 
 // Warning: (ae-forgotten-export) The symbol "InferableCloudrop" needs to be exported by the entry point react.d.ts
@@ -35,7 +53,7 @@ interface CloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop
     close(options?: {
         abort: true;
     }): Promise<void>;
-    discard(upload: ResumableUpload<RouteName<TCloudrop>>): Promise<Result<{
+    discard(upload: ListedUpload<RouteName<TCloudrop>>): Promise<Result<{
         aborted: boolean;
     }>>;
     forget(options?: {
@@ -43,22 +61,26 @@ interface CloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop
     }): Promise<Result<{
         forgotten: number;
     }>>;
-    // Warning: (ae-forgotten-export) The symbol "ResumableUpload" needs to be exported by the entry point react.d.ts
-    resumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName): Promise<Result<ResumableUpload<TName>[]>>;
-    resume<TName extends RouteName<TCloudrop>>(upload: ResumableUpload<TName>, file: File, options?: {
+    // Warning: (ae-forgotten-export) The symbol "ResumableFilter" needs to be exported by the entry point react.d.ts
+    // Warning: (ae-forgotten-export) The symbol "RouteResumable" needs to be exported by the entry point react.d.ts
+    resumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName, filter?: ResumableFilter<RouteResumable<TCloudrop, TName>>): Promise<Result<RouteResumable<TCloudrop, TName>[]>>;
+    // Warning: (ae-forgotten-export) The symbol "ListedUpload" needs to be exported by the entry point react.d.ts
+    resume<TName extends RouteName<TCloudrop>>(upload: ListedUpload<TName>, file?: File, options?: {
         signal?: AbortSignal;
     }): UploadJob<RouteResult<TCloudrop, TName>>;
     // Warning: (ae-forgotten-export) The symbol "RouteName" needs to be exported by the entry point react.d.ts
+    // Warning: (ae-forgotten-export) The symbol "Files" needs to be exported by the entry point react.d.ts
+    // Warning: (ae-forgotten-export) The symbol "FileMetadataOf" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "UploadArguments" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "RouteMetadata" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "UploadJob" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "RouteResult" needs to be exported by the entry point react.d.ts
-    start<TName extends RouteName<TCloudrop>>(route: TName, files: File | ArrayLike<File>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): UploadJob<RouteResult<TCloudrop, TName>>;
+    start<TName extends RouteName<TCloudrop>>(route: TName, files: File | Files<FileMetadataOf<TCloudrop, TName>>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): UploadJob<RouteResult<TCloudrop, TName>>;
     // Warning: (ae-forgotten-export) The symbol "UploadResult" needs to be exported by the entry point react.d.ts
-    upload<TName extends RouteName<TCloudrop>>(route: TName, files: ArrayLike<File>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): Promise<UploadResult<RouteResult<TCloudrop, TName>>>;
+    upload<TName extends RouteName<TCloudrop>>(route: TName, files: Files<FileMetadataOf<TCloudrop, TName>>, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): Promise<UploadResult<RouteResult<TCloudrop, TName>>>;
     // Warning: (ae-forgotten-export) The symbol "Result" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "CompleteResponse" needs to be exported by the entry point react.d.ts
-    upload<TName extends RouteName<TCloudrop>>(route: TName, file: File, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>): Promise<Result<CompleteResponse<RouteResult<TCloudrop, TName>>>>;
+    upload<TName extends RouteName<TCloudrop>>(route: TName, file: File, ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): Promise<Result<CompleteResponse<RouteResult<TCloudrop, TName>>>>;
 }
 
 // @public (undocumented)
@@ -179,13 +201,24 @@ interface ErrorDetails {
 interface FileHandle<R = unknown> {
     abort(): void;
     readonly id: string;
-    // (undocumented)
     readonly name: string;
     pause(): void;
     resume(): void;
     // Warning: (ae-forgotten-export) The symbol "FileOutcome" needs to be exported by the entry point react.d.ts
     retry(): Promise<FileOutcome<R>>;
 }
+
+// @public
+interface FileInput<TFileMetadata = unknown> {
+    // (undocumented)
+    file: File;
+    metadata?: TFileMetadata;
+}
+
+// Warning: (ae-forgotten-export) The symbol "RouteFileMetadata" needs to be exported by the entry point react.d.ts
+//
+// @public
+type FileMetadataOf<TCloudrop, TName extends RouteName<TCloudrop>> = string extends RouteName<TCloudrop> ? unknown : RouteFileMetadata<TCloudrop, TName>;
 
 // @public
 type FileOutcome<R> = {
@@ -198,7 +231,26 @@ type FileOutcome<R> = {
     name: string;
     status: "failed" | "aborted";
     error: CloudropError;
+} | {
+    id: string;
+    name: string;
+    status: "skipped";
+    error: CloudropError;
+    skip: FileSkip;
 };
+
+// Warning: (ae-forgotten-export) The symbol "FileInput" needs to be exported by the entry point react.d.ts
+//
+// @public
+type Files<TFileMetadata> = ArrayLike<File | FileInput<TFileMetadata>>;
+
+// @public
+interface FileSkip {
+    // (undocumented)
+    data?: unknown;
+    // (undocumented)
+    reason: string;
+}
 
 // @public
 interface FileSnapshot<R> {
@@ -214,6 +266,7 @@ interface FileSnapshot<R> {
     result: CompleteResponse<R> | null;
     // (undocumented)
     size: number;
+    skip?: FileSkip;
     speed: number;
     // Warning: (ae-forgotten-export) The symbol "FileStatus" needs to be exported by the entry point react.d.ts
     //
@@ -224,7 +277,26 @@ interface FileSnapshot<R> {
 }
 
 // @public
-type FileStatus = "queued" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted";
+interface FileSourceStore {
+    clear(namespace: string | null): Promise<void>;
+    get(id: string, context: {
+        namespace: string;
+    }): Promise<File | null>;
+    put(id: string, file: File, context: {
+        namespace: string;
+        route: string;
+        metadata?: unknown;
+    }): Promise<void>;
+    remove(id: string, context: {
+        namespace: string;
+    }): Promise<void>;
+}
+
+// @public
+type FileStatus = "queued" | "preparing" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted" | "skipped";
+
+// @public
+type Flattened<T> = { [K in keyof T]: T[K]; };
 
 // Warning: (ae-forgotten-export) The symbol "RouteTypes" needs to be exported by the entry point react.d.ts
 //
@@ -257,8 +329,48 @@ interface JobSnapshot<R> {
         done: number;
         failed: number;
         aborted: number;
+        skipped: number;
         count: number;
     };
+}
+
+// Warning: (ae-forgotten-export) The symbol "Flattened" needs to be exported by the entry point react.d.ts
+//
+// @public
+type Jsonified<T> = T extends {
+    toJSON(): infer J;
+} ? Jsonified<J> : T extends string | number | boolean | null ? T : T extends void ? never : T extends symbol | bigint | ((...args: never[]) => unknown) ? never : T extends readonly (infer E)[] ? Jsonified<E>[] : T extends object ? Flattened<{ [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? never : K : never]: Jsonified<T[K]>; } & { [K in keyof T as K extends string | number ? Jsonified<T[K]> extends never ? never : undefined extends T[K] ? K : never : never]?: Jsonified<Exclude<T[K], undefined>>; }> : unknown;
+
+// Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point react.d.ts
+//
+// @public
+type Kept<T> = Jsonified<T> | (undefined extends T ? undefined : never);
+
+// Warning: (ae-forgotten-export) The symbol "ResumableUpload" needs to be exported by the entry point react.d.ts
+//
+// @public
+type ListedUpload<TName extends string = string> = Omit<ResumableUpload<TName>, "metadata"> & {
+    metadata?: unknown;
+};
+
+// @public
+interface PersistOptions {
+    enabled?: boolean;
+    includeSingle?: boolean;
+    // Warning: (ae-forgotten-export) The symbol "FileSourceStore" needs to be exported by the entry point react.d.ts
+    sources?: FileSourceStore;
+}
+
+// Warning: (ae-forgotten-export) The symbol "UploadOptions" needs to be exported by the entry point react.d.ts
+//
+// @public
+type PipelineOptions<TFileMetadata> = Pick<UploadOptions<unknown, TFileMetadata>, "prepareFile" | "prepareConcurrency" | "beforeStart" | "chunkSize" | "chunkConcurrency">;
+
+// @public
+interface PreparedFile<TFileMetadata = unknown> {
+    file?: File;
+    metadata?: TFileMetadata;
+    skip?: FileSkip;
 }
 
 // @public
@@ -274,14 +386,22 @@ type Result<T> = {
 };
 
 // @public
-type ResumableOf<TName extends string> = TName extends string ? ResumableUpload<TName> : never;
+interface ResumableFilter<TUpload = ResumableUpload> {
+    where?: (upload: TUpload) => boolean;
+}
 
 // @public
-interface ResumableUpload<TName extends string = string> {
+type ResumableOf<TName extends string, TCloudrop extends InferableCloudrop> = TName extends RouteName<TCloudrop> ? RouteResumable<TCloudrop, TName> : never;
+
+// @public
+interface ResumableUpload<TName extends string = string, TMetadata = unknown, TFileMetadata = unknown> {
     expiresAt: string;
+    fileMetadata?: TFileMetadata;
+    hasLocalSource?: boolean;
     id: string;
     // (undocumented)
     lastModified: number;
+    metadata: TMetadata;
     // (undocumented)
     name: string;
     // (undocumented)
@@ -295,6 +415,11 @@ interface ResumableUpload<TName extends string = string> {
 // Warning: (ae-forgotten-export) The symbol "RoutesOf" needs to be exported by the entry point react.d.ts
 //
 // @public
+type RouteFileMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName] extends {
+    fileMetadata: infer TFileMetadata;
+} ? TFileMetadata : undefined;
+
+// @public
 type RouteMetadata<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["metadata"];
 
 // @public (undocumented)
@@ -302,6 +427,11 @@ type RouteName<TCloudrop> = keyof RoutesOf<TCloudrop> & string;
 
 // @public
 type RouteResult<TCloudrop, TName extends RouteName<TCloudrop>> = RoutesOf<TCloudrop>[TName]["result"];
+
+// Warning: (ae-forgotten-export) The symbol "Kept" needs to be exported by the entry point react.d.ts
+//
+// @public
+type RouteResumable<TCloudrop, TName extends RouteName<TCloudrop>> = ResumableUpload<TName, Kept<RouteMetadata<TCloudrop, TName>>, Kept<FileMetadataOf<TCloudrop, TName>>>;
 
 // @public (undocumented)
 type RoutesOf<TCloudrop> = TCloudrop extends InferableCloudrop<infer TRoutes> ? TRoutes : never;
@@ -318,10 +448,8 @@ interface RouteTypes {
 // @public
 type ServerHeaders = HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
 
-// Warning: (ae-forgotten-export) The symbol "UploadOptions" needs to be exported by the entry point react.d.ts
-//
 // @public
-type UploadArguments<TMetadata> = undefined extends TMetadata ? [options?: UploadOptions<TMetadata>] : [options: UploadOptions<TMetadata> & {
+type UploadArguments<TMetadata, TFileMetadata = unknown> = undefined extends TMetadata ? [options?: UploadOptions<TMetadata, TFileMetadata>] : [options: UploadOptions<TMetadata, TFileMetadata> & {
     metadata: TMetadata;
 }];
 
@@ -344,9 +472,10 @@ export interface UploadHooks<TCloudrop extends InferableCloudrop> {
     close(options?: {
         abort: true;
     }): Promise<void>;
-    useResumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName): UseResumableResult<TName>;
+    // Warning: (ae-forgotten-export) The symbol "ResumableOf" needs to be exported by the entry point react.d.ts
+    useResumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(route?: TName, options?: ResumableFilter<ResumableOf<TName, TCloudrop>>): UseResumableResult<TName, TCloudrop>;
     // Warning: (ae-forgotten-export) The symbol "UseUploadArguments" needs to be exported by the entry point react.d.ts
-    useUpload<TName extends RouteName<TCloudrop>>(route: TName, ...options: UseUploadArguments<RouteMetadata<TCloudrop, TName>, RouteResult<TCloudrop, TName>>): UseUploadResult<RouteResult<TCloudrop, TName>, TName, RouteMetadata<TCloudrop, TName>>;
+    useUpload<TName extends RouteName<TCloudrop>>(route: TName, ...options: UseUploadArguments<RouteMetadata<TCloudrop, TName>, RouteResult<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>): UseUploadResult<RouteResult<TCloudrop, TName>, TName, RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>;
 }
 
 // Warning: (ae-forgotten-export) The symbol "ClientOptions" needs to be exported by the entry point react.d.ts
@@ -385,8 +514,22 @@ interface UploadJob<R> {
 }
 
 // @public (undocumented)
-interface UploadOptions<TMetadata = unknown> {
+interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
+    beforeStart?: (context: {
+        files: readonly FileInput<TFileMetadata>[];
+        signal: AbortSignal;
+    }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
+    chunkConcurrency?: number;
+    chunkSize?: number;
     metadata?: TMetadata;
+    prepareConcurrency?: number;
+    // Warning: (ae-forgotten-export) The symbol "Answer" needs to be exported by the entry point react.d.ts
+    // Warning: (ae-forgotten-export) The symbol "PreparedFile" needs to be exported by the entry point react.d.ts
+    prepareFile?: (file: File, context: {
+        index: number;
+        total: number;
+        signal: AbortSignal;
+    }) => Answer<PreparedFile<TFileMetadata>>;
     signal?: AbortSignal;
 }
 
@@ -407,26 +550,27 @@ type UploadResult<R> = {
 };
 
 // @public (undocumented)
-export interface UseResumableResult<TName extends string> {
-    discard(upload: ResumableOf<TName>): Promise<Result<{
+export interface UseResumableResult<TName extends string, TCloudrop extends InferableCloudrop = InferableCloudrop> {
+    discard(upload: ListedUpload<TName>): Promise<Result<{
         aborted: boolean;
     }>>;
     discardingIds: ReadonlySet<string>;
     forget(): Promise<Result<{
         forgotten: number;
     }>>;
-    refresh(): Promise<Result<ResumableOf<TName>[]>>;
-    // Warning: (ae-forgotten-export) The symbol "ResumableOf" needs to be exported by the entry point react.d.ts
-    uploads: readonly ResumableOf<TName>[];
+    refresh(): Promise<Result<ResumableOf<TName, TCloudrop>[]>>;
+    uploads: readonly ResumableOf<TName, TCloudrop>[];
 }
 
 // @public
-type UseUploadArguments<TMetadata, R = unknown> = undefined extends TMetadata ? [options?: UseUploadOptions<TMetadata, R>] : [options: UseUploadOptions<TMetadata, R> & {
+type UseUploadArguments<TMetadata, R = unknown, TFileMetadata = unknown> = undefined extends TMetadata ? [options?: UseUploadOptions<TMetadata, R, TFileMetadata>] : [options: UseUploadOptions<TMetadata, R, TFileMetadata> & {
     metadata: TMetadata;
 }];
 
+// Warning: (ae-forgotten-export) The symbol "PipelineOptions" needs to be exported by the entry point react.d.ts
+//
 // @public (undocumented)
-export interface UseUploadOptions<TMetadata, R = unknown> {
+export interface UseUploadOptions<TMetadata, R = unknown, TFileMetadata = unknown> extends PipelineOptions<TFileMetadata> {
     accept?: string;
     metadata?: TMetadata;
     multiple?: boolean;
@@ -437,7 +581,7 @@ export interface UseUploadOptions<TMetadata, R = unknown> {
 }
 
 // @public (undocumented)
-export interface UseUploadResult<R, TName extends string, TMetadata> {
+export interface UseUploadResult<R, TName extends string, TMetadata, TFileMetadata = unknown> {
     abort(): void;
     clear(): void;
     files: readonly UploadItem<R>[];
@@ -449,11 +593,11 @@ export interface UseUploadResult<R, TName extends string, TMetadata> {
     isUploading: boolean;
     pause(): void;
     resume(): void;
-    resumeUpload(upload: ResumableUpload<TName>, file: File): Promise<UploadResult<R>>;
+    resumeUpload(upload: ListedUpload<TName>, file?: File): Promise<UploadResult<R>>;
     retry(): Promise<void>;
     startError: CloudropError | null;
     totals: JobSnapshot<R>["totals"];
-    upload(files: File | ArrayLike<File> | null, options?: {
+    upload(files: File | ArrayLike<File | FileInput<TFileMetadata>> | null, options?: {
         metadata?: TMetadata;
     }): Promise<UploadResult<R> | null>;
 }
@@ -461,6 +605,7 @@ export interface UseUploadResult<R, TName extends string, TMetadata> {
 // Warnings were encountered during analysis:
 //
 // (ae-forgotten-export) The symbol "CloudropError" needs to be exported by the entry point react.d.ts
+// (ae-forgotten-export) The symbol "FileSkip" needs to be exported by the entry point react.d.ts
 // (ae-forgotten-export) The symbol "CloudropClient" needs to be exported by the entry point react.d.ts
 
 // (No @packageDocumentation comment for this package)

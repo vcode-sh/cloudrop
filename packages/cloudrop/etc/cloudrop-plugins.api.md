@@ -7,7 +7,7 @@
 // @beta
 interface AbortContext<TAuth = unknown> {
     // Warning: (ae-forgotten-export) The symbol "Jsonified" needs to be exported by the entry point plugins.d.ts
-    auth: Jsonified<TAuth>;
+    auth: Jsonified<TAuth> | null;
     // Warning: (ae-forgotten-export) The symbol "PluginFile" needs to be exported by the entry point plugins.d.ts
     //
     // (undocumented)

@@ -461,6 +461,7 @@ export interface DrizzleSqliteQueryable {
     run(query: SQL): unknown;
 }
 
+// Warning: (ae-forgotten-export) The symbol "UsageOptions" needs to be exported by the entry point drizzle.d.ts
 // Warning: (ae-forgotten-export) The symbol "TransactionalStore" needs to be exported by the entry point drizzle.d.ts
 //
 // @public
@@ -468,7 +469,7 @@ export function drizzleStore<TDb extends DrizzlePostgres>(db: TDb, options: {
     dialect: "postgres";
     tables?: StoreTables;
     transaction: true;
-}): TransactionalStore<DrizzleTransaction<TDb>>;
+} & UsageOptions): TransactionalStore<DrizzleTransaction<TDb>>;
 
 // Warning: (ae-forgotten-export) The symbol "CloudropStore" needs to be exported by the entry point drizzle.d.ts
 //
@@ -477,13 +478,13 @@ export function drizzleStore(db: DrizzlePostgres, options: {
     dialect: "postgres";
     tables?: StoreTables;
     transaction?: false;
-}): CloudropStore;
+} & UsageOptions): CloudropStore;
 
 // @public (undocumented)
 export function drizzleStore(db: DrizzleSqlite | DrizzleAsyncSqlite, options: {
     dialect: "sqlite";
     tables?: Omit<StoreTables, "schema">;
-}): CloudropStore;
+} & UsageOptions): CloudropStore;
 
 // @public
 export type DrizzleTransaction<TDb extends DrizzlePostgres> = Parameters<Parameters<TDb["transaction"]>[0]>[0];
@@ -574,6 +575,8 @@ type FileColumns$1 = {
     endedAt: Time$1;
     cleanedAt: Time$1;
     requestKey: Text$1;
+    fileMetadata: Text$1;
+    confirmRetryUntil: Time$1;
 };
 
 // @public (undocumented)
@@ -598,6 +601,8 @@ type FileColumns = {
     endedAt: Time;
     cleanedAt: Time;
     requestKey: Text_2;
+    fileMetadata: Text_2;
+    confirmRetryUntil: Time;
 };
 
 // Warning: (ae-forgotten-export) The symbol "PendingRecord" needs to be exported by the entry point drizzle.d.ts
@@ -932,6 +937,13 @@ type Size = number | `${number}${"B" | "KB" | "MB" | "GB" | "TB" | "KiB" | "MiB"
 type SqlRow = Record<string, unknown>;
 
 // @public (undocumented)
+interface SqlStoreOptions {
+    tables?: StoreTables;
+    transaction?: boolean;
+    usageTracking?: "internal" | "external";
+}
+
+// @public (undocumented)
 interface StandardIssue {
     // (undocumented)
     readonly message: string;
@@ -1092,6 +1104,11 @@ type UsageColumns = {
     eraseRequestedAt: Time;
     erasedAt: Time;
 };
+
+// Warning: (ae-forgotten-export) The symbol "SqlStoreOptions" needs to be exported by the entry point drizzle.d.ts
+//
+// @public
+type UsageOptions = Pick<SqlStoreOptions, "usageTracking">;
 
 // @public
 type VerifiedAttributes = Readonly<Record<string, unknown>>;

@@ -310,6 +310,9 @@ interface ContentRefusal {
 }
 
 // @public
+export function defineMinimalStore<TTx = never>(store: MinimalStore<TTx>): CloudropStore<TTx>;
+
+// @public
 export function defineStore<TStore extends CloudropStore<unknown>>(store: TStore): TStore;
 
 // @public
@@ -459,6 +462,9 @@ interface ListQuery {
     // (undocumented)
     type: string | null;
 }
+
+// @public
+export type MinimalStore<TTx = never> = Pick<CloudropStore<TTx>, "reserve" | "attach" | "get" | "claim" | "release" | "complete" | "end" | "stale" | "cleaned"> & Partial<CloudropStore<TTx>>;
 
 // @public
 export interface NewFile {

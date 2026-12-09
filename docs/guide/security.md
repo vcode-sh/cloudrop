@@ -50,8 +50,10 @@ preflight, and it checks `Origin`. A request without `Origin` is taken for a ser
 trusted: behind a proxy that terminates TLS, list your public origin in `trustedOrigins`
 ([Deployment](deployment.md)).
 
-**Input bounds.** A body is at most 64 KiB, a request has at most `maxFiles` files (10 by default, 100 at most), a
-file name 1 to 255 characters, and metadata is validated by the route's schema and at most 2 KiB of JSON.
+**Input bounds.** A body is at most 64 KiB; `/complete-batch`, and `/upload` on a server with a `fileMetadata` route,
+read up to 256 KiB, and `maxBodyBytes` can raise those two to 1 MiB at most. A request has at most `maxFiles` files
+(10 by default, 100 at most), a file name 1 to 255 characters, and metadata is validated by the route's schema and at
+most 2 KiB of JSON, a file's own metadata at most `maxFileMetadataBytes` (2 KiB by default, 4 KiB at most).
 
 **Policy before signing.** Each file's size and type are checked against the route's `maxSize` and `accept` before
 its URL is signed, and the type must agree with the file's extension.
@@ -60,8 +62,9 @@ its URL is signed, and the type must agree with the file's extension.
 can never overwrite an object, and the upload's id. Each multipart part URL signs that part's exact size. HTML, SVG,
 XML and every other non-media type are stored as `attachment`, so they never run as a page on a public bucket domain.
 
-**Verified completion.** `/complete` reads the stored object back: a `HEAD` for a single `PUT`, the bucket's part list
-for multipart. A wrong size or type deletes the object and answers `VERIFICATION_FAILED`; a multipart completion uses
+**Verified completion.** `/complete` and `/complete-batch` read each stored object back: a `HEAD` for a single `PUT`
+(one ranged `GET` instead when a plugin such as `contentChecks()` reads the first bytes), the bucket's part list for
+multipart. A wrong size or type deletes the object and answers `VERIFICATION_FAILED`; a multipart completion uses
 the server's part list, never the client's. An object another upload wrote under the same key is never deleted.
 
 **The upload token.** Signed with HMAC-SHA-256, valid for 24 hours, readable by the browser and carrying no secret.

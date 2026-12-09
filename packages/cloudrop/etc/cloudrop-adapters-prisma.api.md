@@ -853,6 +853,7 @@ interface StoreErasure {
 interface StoreOptionsBase {
     dialect: "postgres" | "sqlite";
     tables?: StoreTables;
+    usageTracking?: "internal" | "external";
 }
 
 // @public

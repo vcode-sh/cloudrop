@@ -8,15 +8,15 @@ supports.
 
 A change to any of these is a major release, unless the next section allows it in a minor:
 
-- **The entries and their exports:** `cloudrop`, `cloudrop/client`, `cloudrop/react`, `cloudrop/next`,
-  `cloudrop/node`, `cloudrop/store`, `cloudrop/plugins`, `cloudrop/testing`, `cloudrop/adapters/sql`,
+- **The entries and their exports:** `cloudrop`, `cloudrop/client`, `cloudrop/react`, `cloudrop/persistence`,
+  `cloudrop/next`, `cloudrop/node`, `cloudrop/store`, `cloudrop/plugins`, `cloudrop/testing`, `cloudrop/adapters/sql`,
   `cloudrop/adapters/drizzle` and `cloudrop/adapters/prisma`, and every function, class and type each one exports.
 - **Documented behaviour:** what the guides and the doc comments say a call does, answers or refuses.
 - **Error codes and their HTTP statuses:** `error.code`, the status the handler answers it with, and whether it is
   `retryable`. [Errors](errors.md) lists them.
-- **The wire protocol:** the four endpoints (`/upload`, `/sign`, `/complete`, `/abort`), their request and response
-  bodies and the headers the client and server exchange, including what a client may receive from an error
-  (`code`, `message`, `retryable`, `parts` and `content`).
+- **The wire protocol:** the endpoints (`/upload`, `/sign`, `/complete`, `/abort` and, since 1.1, `/complete-batch`),
+  their request and response bodies and the headers the client and server exchange, including what a client may
+  receive from an error (`code`, `message`, `retryable`, `parts`, `content` and, since 1.1, `details`).
 - **The upload token's format** (`v: 1`) and **the format of the records the browser keeps in IndexedDB** for resuming
   after a reload.
 - **The guaranteed columns** of `cloudrop_files` and `cloudrop_usage`, with their meaning per status, as the
@@ -42,11 +42,15 @@ A minor release adds; it never removes or renames. It may add:
   `FileRecordStatus` or a file `status`. Keep a `default` branch in every `switch` over one: a new code must reach
   your generic handling, not fall through silently.
 - **New options**, always optional, whose default keeps today's behaviour.
-- **New fields** in what a call answers, such as one more count in a report.
+- **New fields** in what a call answers, such as one more count in a report, and in what a callback receives, such as
+  one more field of `onComplete`'s context.
+- **New endpoints, and new fields in a request or an answer.** A client falls back when a server does not know an
+  endpoint (it answers `404 NOT_FOUND`), as the 1.1 client does for `/complete-batch`.
 - **New exports and entries.**
 - **Additive database migrations**, such as a new column or index. The changelog gives the SQL for Postgres, SQLite and
-  D1 and what Drizzle and Prisma need, and until the migration runs, the store's first call answers `INVALID_CONFIG`
-  with that SQL.
+  D1 and what Drizzle and Prisma need. Until the migration runs, a call that needs what it adds answers
+  `INVALID_CONFIG` with that SQL; since 1.1 everything else keeps working on the older tables, so you can deploy first
+  and migrate before you turn the new option on.
 - **A more precise error classification**, such as a failure that used to answer a generic code now answering a more
   specific one, when the old code's advice was wrong for it.
 
@@ -69,16 +73,24 @@ What semver promises depends on who writes the code on each side of a type.
 The wire types `cloudrop/client` exports (`UploadRequest`, `UploadResponse`, `FileTicket`, `SingleTicket`,
 `MultipartTicket`, `RejectedFile`, `FileDescriptor`, `SignRequest`, `SignResponse`, `SignedRequest`, `SignedPart`,
 `CompleteRequest`, `CompleteResponse`, `UploadedFile`, `AbortRequest`, `AbortResponse`, `ErrorBody`, `ErrorResponse`,
-`Endpoint` and `ContentRefusal`) change only with the protocol, under the rules of the next section.
+`Endpoint`, `ContentRefusal` and, since 1.1, `DeferredMultipartTicket`, `CompleteBatchRequest`,
+`CompleteBatchResponse`, `CompleteBatchItemResult` and `ErrorDetails`) change only with the protocol, under the rules
+of the next section.
 
 ## Client and server of different versions
 
 Any client and any server of one major version work together, in both directions. A page can run a cached bundle of an
-older or newer client during a rolling deploy, and an upload started before a deploy finishes after it, with a token
-of up to 24 hours. A client ignores fields it does not know; a server ignores request fields it does not know.
+older or newer client during a rolling deploy, and an upload started before a deploy finishes after it, for as long as
+its token lives (24 hours unless a route's `tokenTtlSeconds` says otherwise). A client ignores fields it does not know;
+a server ignores request fields it does not know.
 
-A major release that changes the token format still accepts the previous version's tokens for their 24-hour lifetime,
-so uploads in flight during the upgrade finish.
+What a release adds is off until you turn it on, so an older peer never meets it by surprise. Turn an option on once
+both sides run the release that knows it: per-file metadata (`fileMetadata`) once every server instance runs 1.1, since
+an older instance refuses the longer token; `deferMultipart` once no page runs a client older than 1.1, since an older
+client does not know the ticket it answers.
+
+A major release that changes the token format still accepts the previous version's tokens for their lifetime, so
+uploads in flight during the upgrade finish.
 
 ## Deprecation
 

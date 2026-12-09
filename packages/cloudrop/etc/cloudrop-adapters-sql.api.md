@@ -849,6 +849,7 @@ export function sqlStore(executor: SqlExecutor<unknown>, options?: SqlStoreOptio
 export interface SqlStoreOptions {
     tables?: StoreTables;
     transaction?: boolean;
+    usageTracking?: "internal" | "external";
 }
 
 // @public (undocumented)
