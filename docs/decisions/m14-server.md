@@ -98,7 +98,7 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   transaction, with writes through `tx`, no run that recorded the file is followed by another.
 - **Status:** in force.
 - **Visible in:** `src/server/complete-callbacks.ts`, `src/server/store-complete-attempt.ts`,
-  `src/server/store-complete-row.ts`, `src/server/complete-refuse.test.ts`.
+  `src/server/store-complete.ts`, `src/server/complete-refuse.test.ts`.
 
 ### M14-S6: `POST /complete-batch`
 
@@ -110,22 +110,27 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   response's `Retry-After` is the longest wait of its items. Rows are read with `getMany` (else `get` per id, one after
   another), files are verified `verifyConcurrency` at a time with no connection held, and a storage driver that throws
   fails its file alone. On a route with `onCompleteBatch` the verified files complete in one transaction or lease:
-  `claimBatch` (else `claim` per id in byte order), the callback once, `completeBatch` (else `complete` per item); the
-  rows of files it did not accept are released, and a refused one is then ended as in `M14-S5`, their objects going in
-  one `deleteMany`. An outcome `{ ok: true }` without `data` is a result of `undefined`, sent as `null`, as when `onComplete`
-  returns nothing. A throw, a wrong answer or a result over 16 KiB rolls the whole unit back and answers each claimed
-  file a retryable `SERVER_ERROR`; so does a claim lost inside a transaction. When no file is left to complete (every
-  one was settled by its row or its verification) no transaction is opened and no row claimed. A `busy` row answers that file the busy
-  error. Without `onCompleteBatch`, and on a `replace` route, each verified file completes as `/complete` does, in
-  request order. Tokens without rows run the same pipeline on the bucket alone.
+  `claimBatch` (else `claim` per id in byte order), the callback once, `completeBatch` (else `complete` per item). In a
+  transaction, when at least one file is accepted, refused items are ended `rejected` directly inside the committing
+  transaction under the held claim so no post-commit release/re-claim race exists; when every claimed item is refused,
+  the transaction rolls back so any writes the callback made through `tx` are undone, and the refused rows are then
+  ended as in `M14-S5`. Refused objects are deleted in one deduplicated `deleteMany`. An outcome `{ ok: true }` without
+  `data` is a result of `undefined`, sent as `null`, as when `onComplete` returns nothing. A throw, a wrong answer or a
+  result over 16 KiB rolls the whole unit back and answers each claimed file a retryable `SERVER_ERROR`; so does a claim
+  lost inside a transaction (leaving refused siblings' objects untouched). When no file is left to complete (every one
+  was settled by its row or its verification) no transaction is opened and no row claimed. A `busy` row answers that
+  file the busy error. Routes with neither `onComplete` nor `onCompleteBatch` (and not `replace`) also take this single
+  batch unit (`claimBatch` + `completeBatch` in one transaction). Routes with only `onComplete`, and `replace` routes,
+  complete each verified file as `/complete` does, in request order. Tokens without rows run the same pipeline on the
+  bucket alone.
 - **Why:** 50 round trips, transactions and container locks become one, and one file's refusal must not undo its 49
   siblings. `completeBatch` has no `replace`, so a replacing route keeps the single path, which deletes the previous
   file.
 - **If wrong:** A client that batches more tokens than the route's `maxFiles` gets the limit as data and must split.
-  A refused file's row is ended after the unit commits, not in it.
 - **Status:** in force.
 - **Visible in:** `src/server/complete-batch.ts`, `src/server/store-complete-batch.ts`,
-  `src/server/store-complete-unit.ts`, `src/server/complete-batch.test.ts`, `src/server/store-complete-batch.test.ts`.
+  `src/server/store-complete-unit.ts`, `src/server/complete-batch.test.ts`, `src/server/store-complete-batch.test.ts`,
+  `src/server/store-complete-unit.test.ts`.
 
 ### M14-S7: each endpoint calls its own callback when a route has both
 
@@ -137,7 +142,7 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   working on that route.
 - **If wrong:** A route with both must keep them equivalent: which one runs depends on the client's endpoint.
 - **Status:** in force.
-- **Visible in:** `src/server/complete-callbacks.ts`, `src/server/store-complete-row.ts`.
+- **Visible in:** `src/server/complete-callbacks.ts`, `src/server/store-complete.ts`.
 
 ### M14-S8: where events come from
 
@@ -179,17 +184,18 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
 - **Decision:** On a route with `confirmationRetryWindowMs`, every failed completion attempt that leaves the row open
   records `store.retryUntil(id, now + window, now)`; the store keeps the first. All failures count, `NOT_UPLOADED` and
   `PARTS_MISSING` included, except `busy`. A replay and a failure before the row is read record nothing. A
-  `/complete` or `/complete-batch` that finds a `pending` row whose deadline is strictly past ends it `expired`,
-  aborts its multipart upload, deletes its own object, tells the plugins `onAbort("expired")` with the token's
-  authorize snapshot and answers `UPLOAD_EXPIRED`. The sweep ends the overdue rows `stale` answers, one grace after
+  `/complete`, `/complete-batch`, or `/sign` that finds a `pending` row whose deadline is strictly past refuses it
+  with `UPLOAD_EXPIRED` (`/complete` and `/complete-batch` also end it `expired`, abort its multipart upload, delete
+  its own object, and tell plugins `onAbort("expired")` with the token's authorize snapshot). The sweep ends the
+  overdue rows `stale` answers, one grace after
   the deadline, and tells the plugins with `auth: null`; at a token's own expiry it tells no plugin, as in 1.0.
 - **Why:** The window bounds how long a file that cannot be confirmed holds quota. Counting every failure matches the
   option's words and what the pilot app recorded by hand.
 - **If wrong:** A window shorter than a parts repair expires an upload the client was still fixing. A `completing`
   row past its lease is not expired by a request: it is claimed again, and expires once that attempt hands it back.
 - **Status:** in force.
-- **Visible in:** `src/server/store-complete-row.ts`, `src/server/store-expire.ts`, `src/server/sweep.ts`,
-  `src/server/store-expire.test.ts`.
+- **Visible in:** `src/server/store-complete.ts`, `src/server/store-expire.ts`, `src/server/sign.ts`,
+  `src/server/sweep.ts`, `src/server/store-expire.test.ts`.
 
 ### M14-S11: `api.expireUpload(id)`, and `onAbort` without a token
 
@@ -221,5 +227,5 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
 - **If wrong:** An upload created by a `/sign` whose abort after a lost race also fails stays open until the bucket's
   lifecycle rule removes it; the failure is logged.
 - **Status:** in force.
-- **Visible in:** `src/server/upload-start.ts`, `src/server/store-upload.ts`, `src/server/sign.ts`,
+- **Visible in:** `src/server/upload.ts`, `src/server/store-upload.ts`, `src/server/sign.ts`,
   `src/server/upload-deferred.test.ts`.

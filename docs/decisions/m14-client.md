@@ -83,15 +83,16 @@ they were.
   is aborted. A `prepareFile` that builds a new `File` without the original's `lastModified` makes the upload
   impossible to resume with a picked file.
 - **Status:** in force.
-- **Visible in:** `src/client/prepare.ts`, `src/client/gate.ts`, `src/client/entry.ts`, `src/client/prepare.test.ts`.
+- **Visible in:** `src/client/prepare.ts`, `src/client/entry.ts`, `src/client/prepare.test.ts`.
 
 ### M14-C5: `chunkSize` streams a job, and `beforeStart` runs once per chunk
 
 - **Decision:** With `chunkSize`, a job's files go in chunks, each through `prepareFile`, `beforeStart` and its own
   `/upload`, inside one `UploadJob`. `chunkConcurrency` (1 to 6, default 2) chunks are at a time between their first
   `prepareFile` and their `/upload`'s answer; their `PUT`s are the pool's. `beforeStart({ files, signal })` gets the
-  files of the chunk that are still to be sent and answers one entry per file or nothing; its throw, or an answer of
-  another length, fails every file of the chunk. A retry of several files goes through the same chunks. `done` answers
+  files of the chunk that are still to be sent and answers one entry per file or nothing; its throw, an answer of
+  another length, or an invalid entry (including an empty `skip.reason`) fails every file of the chunk without
+  mutating earlier files. A retry of several files goes through the same chunks. `done` answers
   `data: null` only when one `/upload` asked for every file of the job and was refused. When a chunk's `/upload` is
   refused as a whole with an error that is not retryable and is not about that request's size (`TOO_MANY_FILES`,
   `BODY_TOO_LARGE`), the refusal holds for the job: the files of the chunks not yet asked, of that `start()` or
@@ -157,7 +158,7 @@ they were.
   left is not cut off. On `404 NOT_FOUND` the files of that call, those cancelled meanwhile left out, the files
   waiting in any buffer, at once, and every later file of the client go through `/complete`. When the server is on
   another origin than the page, and until some `/complete-batch` call of the client has had an HTTP answer, a call
-  that ends `NETWORK_ERROR` is read as that 404
+  that was actually sent and ends `NETWORK_ERROR` (not a local `headers()` or `account()` throw) is read as that 404
   for its own files: each asks `/complete`, keeping the doubt that the call completed it, and the first of those
   `/complete` calls that gets an HTTP answer switches the client to `/complete` for good, as the 404 does. On `400
   INVALID_INPUT` without a limit for a call of several files, which the server answers before anything ran (tokens of
@@ -190,8 +191,9 @@ they were.
 
 - **Decision:** A batch's JSON body stays under 256 KiB (`LARGE_BODY_BYTES`), counted from the tokens' lengths; one
   token alone is always sent. When the server answers `BODY_TOO_LARGE` the budget becomes `details.limit`, or half the
-  refused body without one; when a failed call's `details` name a limit in `files` below what was sent, as the server
-  does for a route's `maxFiles`, that becomes the route's batch size. Either way the same files are sent again at once
+  refused body without one; when an `INVALID_INPUT` or `TOO_MANY_FILES` refusal's `details` name a limit in `files`
+  below what was sent, as the server does for a route's `maxFiles`, that becomes the route's batch size (domain errors
+  such as `QUOTA_EXCEEDED` never trigger shrinking). Either way the same files are sent again at once
   in calls that fit, and only when the limit makes the call smaller.
 - **Why:** Tokens carry the route's and the file's metadata and reach several KiB, so 32 of them can pass a cap that
   100 small ones do not. `maxBatchSize` defaults to 32 and a route's `maxFiles` to 10: the client cannot know the
@@ -241,13 +243,14 @@ they were.
 
 ### M14-C13: a source store keeps the files, and never fails an upload
 
-- **Decision:** `persist.sources` takes a `FileSourceStore` (`put`, `get`, `remove`, `clear`, each scoped by the
-  client's namespace). The client calls `put` once an upload's record is made, `remove` when the page gives the upload
+- **Decision:** `persist.sources` takes a `FileSourceStore` (`put`, `get`, `remove`, `clear`, and optional `has`, each
+  scoped by the client's namespace). The client calls `put` once an upload's record is made, `remove` when the page gives the upload
   up (done, cancelled, replaced), on `discard()` and when a record is deleted as expired, and `clear` on `forget()`
   and at the end of `close({ abort: true })`. Calls run one after another, so a `remove` never passes its `put`, and a
   call that throws or rejects is dropped. A call that has not settled after 10 seconds is no longer waited for: the
   next one runs, and the late call ends by itself, its failure dropped too. An upload that ends while its `put` still
-  waits in the queue is never written, and gets no `remove`. `resumable()` sets `hasLocalSource` from `get`.
+  waits in the queue is never written, and gets no `remove`. `resumable()` sets `hasLocalSource` from `has` when the
+  store provides it (avoiding full Blob reads) and falls back to `get`.
   `resume(upload)` without a file reads the kept one, which passes `isSameFile` like a picked file; without one it
   fails `INVALID_INPUT` with `details.reason` `"no_local_source"` before any request, and a kept file that fails the
   check is removed from the store and answers the same error, so the page asks for a pick. Without records
@@ -338,16 +341,20 @@ they were.
 
 - **Decision:** The new entry `cloudrop/persistence` exports `indexedDbBlobStore({ maxTotalBytes, maxFileBytes,
   maxFiles })`, a `FileSourceStore`, with the types `BlobStoreOptions` and `FileSourceStore`. It keeps files in its
-  own database `cloudrop-files` (version 1, store `files`), keyed by namespace and upload id. Defaults: 256 MiB in
+  own database `cloudrop-files` (version 1, split into two stores: `meta` for `{ key, namespace, size, order }` and
+  `blobs` for the `File` objects), keyed by namespace and upload id. Defaults: 256 MiB in
   total, no smaller limit per file, 500 files; the limits are for the database, across namespaces. When a new file
   would pass a limit, the files kept longest are dropped first, by a counter that rises with every `put`, until it
-  fits; a file over `maxFileBytes` or `maxTotalBytes` is not kept and drops nothing. Each call opens its own
-  connection and one transaction, and rejects when the browser refuses. A limit that is not a number of 1 or more is
+  fits; a file over `maxFileBytes` or `maxTotalBytes` is not kept and drops nothing. Because `meta` holds only small
+  records, `put`, `has` (via `meta.count()`), and `clear` never deserialize stored `File` Blobs. The store caches its
+  IndexedDB connection (resetting on `close`/`versionchange` and retrying once if closed), uses `"readonly"`
+  transactions for `get` and `has`, and rejects when the browser refuses. A limit that is not a number of 1 or more is
   `INVALID_CONFIG`. No OPFS (`M3-U65`).
 - **Why:** Bytes on disk without a bound are a support problem on phones. A counter orders two files kept in the same
-  millisecond. The client's own database stays version 1 and untouched.
+  millisecond. Separating `meta` and `blobs` avoids O(N²) Blob deserialization across large mobile queues, and caching
+  the connection avoids opening/closing the DB on every file. The client's own database stays version 1 and untouched.
 - **If wrong:** A `get` does not refresh a file's age: a file read often is dropped as early as one never read.
-  Reading every row to count bytes costs one `getAll` per `put`, of at most `maxFiles` rows.
+  Reading every metadata row to count bytes costs one `getAll` on `meta` per `put`, of at most `maxFiles` tiny rows.
 - **Status:** in force.
 - **Visible in:** `src/persistence.ts`, `src/persistence.test.ts`.
 

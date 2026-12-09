@@ -785,6 +785,9 @@ interface FileSourceStore {
     get(id: string, context: {
         namespace: string;
     }): Promise<File | null>;
+    has?(id: string, context: {
+        namespace: string;
+    }): Promise<boolean>;
     put(id: string, file: File, context: {
         namespace: string;
         route: string;

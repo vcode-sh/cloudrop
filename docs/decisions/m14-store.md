@@ -66,10 +66,12 @@ made them, behaves as it did.
 
 ### M14-D4: `claimBatch` never waits for a row
 
-- **Decision:** On Postgres `claimBatch` is one statement that locks its rows in byte order of id with
-  `FOR UPDATE SKIP LOCKED` and takes those `claim` would take. A row another transaction holds is passed over and
+- **Decision:** On Postgres `claimBatch` is one statement that filters to claimable rows (`pending`, or `completing`
+  with an expired lease) and locks only those in byte order of id with `FOR UPDATE SKIP LOCKED`, leaving already
+  completed, ended, or live-completing rows unlocked. A claimable row another transaction holds is passed over and
   judged from the statement's snapshot, where a `pending` or `completing` row answers `busy`. It needs no
-  `lock_timeout` inside `transaction()`. On SQLite and D1 it is one batch: an update and a read of every row.
+  `lock_timeout` inside `transaction()`. On SQLite and D1 it is one batch: an update and a read of every row, using
+  unary `+status` so SQLite probes the primary key index instead of scanning every `pending` row.
 - **Why:** With `transaction: true` a completion holds its rows while `onCompleteBatch` runs. A batch that waited
   for one of them would hold its other 99 files behind it, and the cap a single `claim` uses cannot be applied to a
   batch: a lock timeout fails the statement, so every row would answer `busy` and the transaction would be lost. A
@@ -102,8 +104,8 @@ made them, behaves as it did.
 - **Decision:** `sqlStore`, `drizzleStore` and `prismaStore` take `usageTracking?: "internal" | "external"`, default
   `"internal"`. With `"external"` no statement of the store names the usage table, the schema check reads the files
   table alone, and the table need not exist. The store carries the value as the optional readonly property
-  `usageTracking` of `CloudropStore`, and `createCloudrop` refuses `quota` with a store that says `"external"`, at
-  construction, with an `INVALID_CONFIG` naming both options. As the second line, `reserve` with an owner and a
+  `usageTracking` of `CloudropStore`, and `createCloudrop` refuses both `quota` and `erase` with a store that says
+  `"external"`, at construction, with an `INVALID_CONFIG` naming both options. As the second line, `reserve` with an owner and a
   non-null `limit` throws `INVALID_CONFIG` and writes nothing. `usage(owner)` answers the counters counted from the owner's rows at the time of the call, with
   no erase mark. `reconcile` answers false and `owners` an empty page. Any other value throws `INVALID_CONFIG` at
   construction.
