@@ -6,13 +6,13 @@
 import { CloudropError, fail, type Result } from "../errors.ts";
 import { retryAfterOf } from "../retry-after.ts";
 import { counted } from "./close.ts";
+import type { UploadContext } from "./context.ts";
 import type { Ticket } from "./endpoints.ts";
 import { type Entry, held, settle } from "./entry.ts";
 import { aborted, unreadableAnswer, withFile } from "./failures.ts";
 import type { Job } from "./job-run.ts";
 import { uploadOf } from "./persist.ts";
 import { MAX_ATTEMPTS, pause, retryDelay, waitsTooLong, withRetry } from "./retry.ts";
-import type { UploadContext } from "./upload.ts";
 
 type Answer = Result<(Ticket | CloudropError)[]>;
 
@@ -139,7 +139,6 @@ export async function launch(
   { first, waitMs = 0, after }: { first?: number; waitMs?: number; after?: Promise<unknown> } = {},
 ): Promise<CloudropError | null> {
   const { context, args } = job;
-  const files = entries.map((entry) => entry.file);
   const own = first === undefined ? undefined : entries[0];
   // job.abort() and the caller's signal cancel every file, so a file's own signal hears them too.
   const signal = own ? own.cancel.signal : job.signal;
@@ -154,7 +153,7 @@ export async function launch(
   const ask = (at: number) => {
     attempt = at;
     const start = () =>
-      unlessCancelled(context, signal, context.endpoints.start(args.route, files, args.metadata, key, signal));
+      unlessCancelled(context, signal, context.endpoints.start(args.route, entries, args.metadata, key, signal));
     // Without `after` the request leaves in this step, as before.
     return after ? after.then(start) : start();
   };

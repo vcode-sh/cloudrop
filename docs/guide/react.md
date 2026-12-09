@@ -154,10 +154,11 @@ into an input inside the zone.
 
 `upload(files, { metadata })` starts one upload and resolves with its
 [`UploadResult`](client.md#jobs-progress-pause-and-retry) once every file has first settled. It takes a `File`, an array
-or a `FileList`, checked as the client checks them: anything that is not a `File` of this page, such as one from
-another frame, resolves `INVALID_INPUT`. `null` or an empty list resolves `null` and starts nothing. The call's
-metadata replaces the hook's; options that are not an object, such as `upload(file, null)`, resolve `INVALID_INPUT`,
-as the client's `upload()` does.
+or a `FileList`, or a list of `{ file, metadata }` for a route with
+[per-file metadata](client.md#metadata-of-each-file), checked as the client checks them: anything that is not a `File`
+of this page, such as one from another frame, resolves `INVALID_INPUT`. `null` or an empty list resolves `null` and
+starts nothing. The call's metadata replaces the hook's; options that are not an object, such as `upload(file, null)`,
+resolve `INVALID_INPUT`, as the client's `upload()` does.
 
 ```tsx
 "use client";
@@ -272,8 +273,8 @@ export function Unfinished() {
 }
 ```
 
-`useResumable(route?)` returns `{ uploads, discardingIds, refresh, discard, forget }`. `uploads` is the client's
-`resumable()` list, of one route or of every route, newest first. It leaves out the uploads this page holds: a file that
+`useResumable(route?, { where }?)` returns `{ uploads, discardingIds, refresh, discard, forget }`. `uploads` is the
+client's `resumable()` list, of one route or of every route, newest first. It leaves out the uploads this page holds: a file that
 is running, paused, or failed and kept for `retry()`, and an upload while its resume runs. A failed file is continued
 with `files[n].retry()`, never `resumeUpload()`, which would be refused. A listed upload leaves the list as soon as its
 resume starts.
@@ -292,9 +293,22 @@ when it settles, so a record the client deletes, for a file that ends done or is
 is `[]` on the server, before the first read and when the read failed. An upload started on a shared client directly,
 not through the hooks, is not followed: call `refresh()` after it.
 
+Each listed upload carries the `metadata` it started with, and `where` lists only the uploads it answers true for, so
+a page shows the unfinished uploads of what it displays:
+
+```tsx
+const { uploads } = useResumable("photos", { where: (upload) => upload.metadata.postId === postId });
+```
+
+The filter runs on the list already read, with the latest render's function: when `postId` changes, the list changes
+in the same render, without another read. An upload for which `where` throws is left out. `refresh()` answers the
+client's list before `where`.
+
 `resumeUpload(upload, file)` continues a record with the file the user picked again, as one more upload in the hook's
 `files`, which every component on the hook's route shows. A browser never gives a page a file back after a reload, so
-the user has to pick it. What counts as the same file, and what the server is asked first:
+the user has to pick it, unless the client keeps the files itself
+([`persist.sources`](client.md#keep-the-files-for-a-resume)): then `upload.hasLocalSource` says whether the file is
+there, and `resumeUpload(upload)` needs none. What counts as the same file, and what the server is asked first:
 [Resume after reload](resume.md).
 
 `discard(upload)` drops a listed upload without its file: the client's
@@ -620,13 +634,16 @@ Every other code and what it means: [Errors](errors.md).
 ## What the hooks return
 
 `useUpload(route, options?)`. Options: `metadata`, `multiple` (default `false`), `accept`, `onUploaded(file)` and
-`onError(error)` ([When a file ends](#when-a-file-ends-and-refused-starts)).
+`onError(error)` ([When a file ends](#when-a-file-ends-and-refused-starts)), and the client's steps before the upload,
+used by every upload of the hook: `prepareFile`, `prepareConcurrency`, `beforeStart`, `chunkSize` and
+`chunkConcurrency` ([Before the upload](client.md#before-the-upload-prepare-skip-and-chunk)). A file they skip shows
+`status: "skipped"` with its `skip`, and calls neither `onUploaded` nor `onError`.
 
 | Field | What it is |
 | --- | --- |
 | `files` | Every file of the route's uploads, in start order, with its own `pause`, `resume`, `abort` and `retry`. |
-| `totals` | `bytes`, `size`, `progress`, `speed`, `eta`, `done`, `failed`, `aborted` and `count` across those uploads. |
-| `isUploading` | True while a file is queued, uploading or completing. A paused file is not uploading. |
+| `totals` | `bytes`, `size`, `progress`, `speed`, `eta`, `done`, `failed`, `aborted`, `skipped` and `count` across those uploads. |
+| `isUploading` | True while a file is preparing, queued, uploading or completing. A paused file is not uploading. |
 | `isDragOver` | True while files are dragged over the element that has `getDropProps()`. |
 | `startError` | The route's last start refused before it had a file row, or `null`; cleared by its next start and by `clear()`. |
 | `upload(files, { metadata }?)` | Starts one upload; resolves with its `UploadResult`, or `null` for no file. |
@@ -634,14 +651,14 @@ Every other code and what it means: [Errors](errors.md).
 | `getDropProps()` | `onDragEnter`, `onDragOver`, `onDragLeave` and `onDrop` for any element. |
 | `pause()`, `resume()`, `abort()` | Pause, un-pause or cancel every file in `files`, as each file's own control does. |
 | `retry()` | Sends every failed file again; resolves once they have settled. |
-| `resumeUpload(upload, file)` | Continues a record from `useResumable`; resolves with its `UploadResult`. |
-| `clear()` | Removes the uploads whose every file ended done or cancelled, for every component on the route. |
+| `resumeUpload(upload, file?)` | Continues a record from `useResumable`, without a file when its `hasLocalSource` is true; resolves with its `UploadResult`. |
+| `clear()` | Removes the uploads whose every file ended done, cancelled or skipped, for every component on the route. |
 
-`useResumable(route?)`:
+`useResumable(route?, { where }?)`:
 
 | Field | What it is |
 | --- | --- |
-| `uploads` | The unfinished uploads this browser can continue, newest first, without those this page holds. |
+| `uploads` | The unfinished uploads this browser can continue, newest first, without those this page holds, each with its `metadata`; with `where`, those it answers true for. |
 | `discardingIds` | The ids of the listed uploads this hook's `discard()` is dropping: disable their buttons meanwhile. |
 | `refresh()` | Reads the list again; resolves with the client's `Result`. |
 | `discard(upload)` | Aborts one listed upload without its file and deletes its record; resolves `{ aborted }` or the error. |
@@ -670,7 +687,8 @@ Every other code and what it means: [Errors](errors.md).
 ## Types
 
 The hooks infer everything from the route name: `useUpload("avatar")` has `files[n].result` typed by the avatar route's
-`onComplete`, and `metadata` typed by its schema, required when the schema requires it. A record from
+`onComplete`, and `metadata` typed by its schema, required when the schema requires it. A record's `metadata` and
+`fileMetadata` are typed by the route's schemas, as JSON keeps them. A record from
 `useResumable("documents")` resumes only into a `documents` hook; records of every route narrow by `upload.route`.
 
 For a component that takes a file as a prop, `UploadItem<R>` is the type of one `files` entry, where `R` is the route's

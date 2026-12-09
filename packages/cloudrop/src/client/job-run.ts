@@ -4,14 +4,16 @@
 
 import { fail } from "../errors.ts";
 import type { Arguments } from "./arguments.ts";
-import { type Entry, outcomeOf, pauseFile, resumeFile } from "./entry.ts";
+import type { UploadContext } from "./context.ts";
+import { type Entry, isSettled, outcomeOf, pauseFile, resumeFile } from "./entry.ts";
 import { abortFile, drop, runFile } from "./file-run.ts";
 import { launch } from "./launch.ts";
 import { watchConnectivity } from "./lifecycle.ts";
 import { letGo } from "./persist.ts";
+import { startFiles } from "./prepare.ts";
 import { createProgress } from "./progress.ts";
 import type { FileOutcome, UploadResult } from "./types.ts";
-import type { Upload, UploadContext } from "./upload.ts";
+import type { Upload } from "./upload.ts";
 
 /** What a job's runs and retries share. */
 export interface Job {
@@ -34,15 +36,13 @@ export interface Job {
   idle(): void;
 }
 
-const settledStatus = ({ status }: Entry) => status === "done" || status === "failed" || status === "aborted";
-
-/** No file can send again: each ended done or aborted, or failed where no retry() can send it again (M3-U29). */
+/** No file can send again: each ended done, aborted or skipped, or failed where no retry() can send it again (M3-U29). */
 const ended = (entries: readonly Entry[], keepFailed: boolean) =>
-  entries.every(({ status }) => status === "done" || status === "aborted" || (status === "failed" && !keepFailed));
+  entries.every((entry) => isSettled(entry) && !(entry.status === "failed" && keepFailed));
 
 /** Still sending, or failed and holding a ticket whose /abort the caller's signal would send. */
 const busy = (entry: Entry) =>
-  !settledStatus(entry) ||
+  !isSettled(entry) ||
   (entry.status === "failed" && !!entry.upload && !entry.upload.dropped && !entry.upload.mayBeComplete);
 
 export function createJob(context: UploadContext, args: Arguments, entries: readonly Entry[]): Job {
@@ -133,20 +133,26 @@ async function startOver(job: Job, entry: Entry): Promise<void> {
  * read in the step that sees every file settled: another retry may start a file again before the caller resumes.
  */
 export async function allSettled(entries: readonly Entry[]): Promise<FileOutcome<unknown>[]> {
-  while (!entries.every(settledStatus)) await Promise.all(entries.map((entry) => entry.run));
+  while (!entries.every(isSettled)) await Promise.all(entries.map((entry) => entry.run));
   return entries.map(outcomeOf);
 }
 
-/** The job's result over `files`: the first file, in the order passed, that did not end done (ruling M3-U3). */
+/**
+ * The job's result over `files`: the first file, in the order passed, that ended failed or aborted (ruling M3-U3). A
+ * file the app skipped is no error of the job (M14-C6).
+ */
 export function resultOf(files: FileOutcome<unknown>[]): UploadResult<unknown> {
-  return { data: { files }, error: files.find((outcome) => outcome.status !== "done")?.error ?? null };
+  for (const outcome of files) {
+    if (outcome.status === "failed" || outcome.status === "aborted") return { data: { files }, error: outcome.error };
+  }
+  return { data: { files }, error: null };
 }
 
 /** The first run: `done` settles once every file first settled, with those outcomes, whatever a retry did (M3-U35). */
 export function firstRun(job: Job): Promise<UploadResult<unknown>> {
   const { entries } = job;
   job.listen();
-  const refused = launch(job, entries);
+  const refused = startFiles(job, entries);
   const runs = entries.map((entry) => entry.run);
   return Promise.all([refused, ...runs]).then(([error]) =>
     // Every file has settled once its first run ended, which recorded its outcome.

@@ -175,6 +175,7 @@ failure never throws: `error.code` is for your code to branch on (`UNAUTHORIZED`
 | `cloudrop/node` | `toNodeHandler`: the handler for Node's `http` server, Express and other Node frameworks |
 | `cloudrop/client` | `createCloudropClient`: the browser client, with `upload()`, `start()`, progress, pause, retry and resume |
 | `cloudrop/react` | `createUploadHooks`: the `useUpload` and `useResumable` hooks (needs React 18 or 19) |
+| `cloudrop/persistence` | `indexedDbBlobStore`: keeps picked files in the browser, so an upload resumes after a reload without picking them again |
 | `cloudrop/adapters/sql` | `sqlStore` with node-postgres, postgres.js, `node:sqlite` and Cloudflare D1 executors |
 | `cloudrop/adapters/drizzle` | `drizzleStore` and the table definitions for Drizzle on Postgres and SQLite (drizzle-orm 0.45 or later) |
 | `cloudrop/adapters/prisma` | `prismaStore` for Prisma 7 |

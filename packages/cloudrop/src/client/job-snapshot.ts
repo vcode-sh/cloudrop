@@ -10,14 +10,29 @@ const fraction = (part: number, whole: number, finished: boolean) => (whole > 0 
 const etaOf = (left: number, speed: number) => (speed > 0 ? left / speed : null);
 
 function fileSnapshot(entry: Entry, now: number): FileSnapshot<unknown> {
-  const { id, file, status, result, error } = entry;
+  const { id, file, status, result, error, skip } = entry;
   const { name, size, type } = file;
   // A file is done only once every part was stored, and a stored part counts its whole size: done means bytes = size.
   const bytes = entry.progress.bytes;
   const speed = status === "uploading" ? entry.meter.speed(now) : 0;
   const progress = fraction(bytes, size, status === "done");
-  return { id, name, size, type, status, bytes, progress, speed, eta: etaOf(size - bytes, speed), error, result };
+  const snapshot = {
+    id,
+    name,
+    size,
+    type,
+    status,
+    bytes,
+    progress,
+    speed,
+    eta: etaOf(size - bytes, speed),
+    error,
+    result,
+  };
+  return skip ? { ...snapshot, skip } : snapshot;
 }
+
+const UNCOUNTED: ReadonlySet<FileStatus> = new Set(["failed", "aborted", "skipped"]);
 
 const sum = (files: readonly FileSnapshot<unknown>[], key: "bytes" | "size" | "speed") =>
   files.reduce((total, file) => total + file[key], 0);
@@ -26,8 +41,8 @@ export function snapshotOf(entries: readonly Entry[]): JobSnapshot<unknown> {
   const now = Date.now();
   const files = entries.map((entry) => fileSnapshot(entry, now));
   const counting = (status: FileStatus) => files.filter((file) => file.status === status).length;
-  // A failed or aborted file sends no more: counting it would hold the job below 1 and its bytes in the ETA.
-  const counted = files.filter((file) => file.status !== "failed" && file.status !== "aborted");
+  // A failed, aborted or skipped file sends no more: counting it would hold the job below 1 and its bytes in the ETA.
+  const counted = files.filter(({ status }) => !UNCOUNTED.has(status));
   const bytes = sum(counted, "bytes");
   const size = sum(counted, "size");
   const speed = sum(counted, "speed");
@@ -44,6 +59,7 @@ export function snapshotOf(entries: readonly Entry[]): JobSnapshot<unknown> {
       done,
       failed: counting("failed"),
       aborted: counting("aborted"),
+      skipped: counting("skipped"),
       count: files.length,
     },
   };

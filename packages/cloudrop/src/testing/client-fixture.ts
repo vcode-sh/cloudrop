@@ -111,5 +111,22 @@ export const unfinished = (): Response =>
     { status: 500 },
   );
 
+/** /complete answered by the server: the multipart upload is gone and nothing of it is stored. */
+export const noSuchUpload = (): Response =>
+  Response.json(
+    {
+      error: {
+        code: "NO_SUCH_UPLOAD",
+        message: "This upload was aborted or has expired. Start it again.",
+        retryable: false,
+      },
+    },
+    { status: 410 },
+  );
+
+/** The server's error answer, as server/http.ts writes it. */
+export const serverError = (status: number, code: string, message: string): Response =>
+  Response.json({ error: { code, message, retryable: false } }, { status });
+
 /** Each file's status, in the order the files were passed. */
 export const statuses = (job: UploadJob<unknown>): FileStatus[] => job.getSnapshot().files.map((file) => file.status);

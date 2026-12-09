@@ -18,7 +18,7 @@ import { offsetBytes } from "./storage-contract.ts";
 export const lockOf = (id: string | undefined): string => `cloudrop:upload:${id}`;
 
 /** Takes any JSON metadata as it is. */
-const anyMetadata: StandardSchema = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } };
+const anyJson: StandardSchema = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } };
 
 /** Every ticket /upload answered, in order. */
 export interface Issued {
@@ -53,23 +53,6 @@ export function edgeHash(size: number): string {
     .update(bytes.subarray(size - 64 * 1024))
     .digest("hex");
 }
-
-/** /complete answered by the server: the multipart upload is gone and nothing of it is stored. */
-export const noSuchUpload = (): Response =>
-  Response.json(
-    {
-      error: {
-        code: "NO_SUCH_UPLOAD",
-        message: "This upload was aborted or has expired. Start it again.",
-        retryable: false,
-      },
-    },
-    { status: 410 },
-  );
-
-/** The server's error answer, as server/http.ts writes it. */
-export const serverError = (status: number, code: string, message: string): Response =>
-  Response.json({ error: { code, message, retryable: false } }, { status });
 
 /** The first answer of `faults`, tried in order. */
 export const firstOf =
@@ -137,13 +120,15 @@ export function persistFixture({ hash, fault = () => undefined, options, noIndex
   // Node 24 has a real navigator.locks (audit M5): every test holds the fake's instead.
   vi.stubGlobal("navigator", webLocks === "missing" ? {} : { locks: locks.locks });
   if (webLocks === "refused") locks.refuse();
+  // A client that keeps single PUTs hashes smallFile() too, whole: 1000 bytes.
+  const keepsSingle = typeof options?.persist === "object" && options.persist.includeSingle === true;
   const subtle = crypto.subtle;
   const digest = subtle.digest.bind(subtle);
   // Every hash started and every request the fault let through, for drained().
   const pending: Promise<unknown>[] = [];
   let hashedFiles = 0;
   vi.spyOn(subtle, "digest").mockImplementation((algorithm, data) => {
-    const isFile = (data as ArrayBuffer).byteLength === EDGES;
+    const isFile = [EDGES, keepsSingle ? 1000 : EDGES].includes((data as ArrayBuffer).byteLength);
     if (isFile) hashedFiles += 1;
     const answer = (isFile ? hash?.() : undefined) ?? digest(algorithm, data);
     pending.push(answer);
@@ -153,7 +138,7 @@ export function persistFixture({ hash, fault = () => undefined, options, noIndex
   // The ids of the files whose onComplete ran, in order: a probe of a finished upload runs it again (audit M8).
   const completed: string[] = [];
   const files = route(
-    { accept: "*/*", maxSize: "100MB", metadata: anyMetadata, authorize: allowAnyone },
+    { accept: "*/*", maxSize: "100MB", metadata: anyJson, fileMetadata: anyJson, authorize: allowAnyone },
     {
       onComplete: ({ file }) => {
         completed.push(file.id);
@@ -177,9 +162,9 @@ export function persistFixture({ hash, fault = () => undefined, options, noIndex
       },
     },
   );
-  // Each multipart ticket of a persisting client hashes its file exactly once, once locked (audit C1, M3-U80, M3-U88).
+  // Each ticket a persisting client keeps hashes its file exactly once, once locked (audit C1, M3-U80, M3-U88).
   const persisting = options?.persist !== false && !noIndexedDb && !webLocks;
-  const expectedHashes = () => (persisting ? issued.filter((ticket) => ticket.kind === "multipart").length : 0);
+  const expectedHashes = () => issued.filter(({ kind }) => persisting && (kind === "multipart" || keepsSingle)).length;
   return {
     db,
     locks,

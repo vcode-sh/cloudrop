@@ -43,6 +43,14 @@ export const notSameFile = (): CloudropError =>
     "This is not the file the upload started with. Pick the same file again to resume it.",
   );
 
+/** resume() without a file, when the source store has none for the upload (M14-C13). */
+export const noSource = (): CloudropError =>
+  new CloudropError(
+    "INVALID_INPUT",
+    "This browser no longer keeps this upload's file. Ask for the file again and pass it to resume().",
+    { details: { reason: "no_local_source" } },
+  );
+
 // The next two end a discard() before any request (M3-U93); uploadInUse above does too.
 export const notListed = (): CloudropError =>
   new CloudropError(

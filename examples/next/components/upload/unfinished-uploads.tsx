@@ -38,7 +38,7 @@ export function UnfinishedUploads() {
   const discardEach = async (chosen: readonly ResumableUpload<"files">[]) => {
     // A discarded row unmounts, and the whole panel with the last one: focus first moves to what stays, the next row's
     // Discard or else the drop zone, so a keyboard user is not sent back to the top of the page.
-    const at = uploads.indexOf(chosen[0] as ResumableUpload<"files">);
+    const at = uploads.findIndex((upload) => upload.id === chosen[0]?.id);
     const stays = chosen.length === 1 ? (uploads[at + 1] ?? uploads[at - 1]) : undefined;
     document.getElementById(stays ? discardId(stays) : FILES_INPUT_ID)?.focus();
     setProblem(null);

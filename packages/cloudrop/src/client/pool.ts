@@ -21,9 +21,20 @@ interface Waiter {
   grant(release: Release): void;
 }
 
+/** How many slots a pool has: a fixed number, or one that sizes itself between `start` and `max`. */
+export type PoolSize = number | "auto" | { start?: number; max?: number };
+
 /** Measured on R2 on 2026-11-16: 4 connections sent 60 MiB/s and 16 sent 71 MiB/s (spec §4.4). */
 const AUTO_START = 4;
-const AUTO_MAX = 8;
+/** Many small files gain from more connections than a few large ones: each PUT is mostly its round trip (M14-C10). */
+const AUTO_MAX = 12;
+/** Where "auto" stopped before 1.1. Above it, it grows only on a link that feeds every slot it has (M14-C10). */
+const CAUTIOUS_ABOVE = 8;
+/**
+ * Bytes per millisecond per slot, about 1 Mbit/s each: a slower link is already shared thinner than that, and another
+ * connection would only make each PUT longer. Chosen, not measured.
+ */
+const FED_SLOT_RATE = 128;
 const WINDOW_MS = 2000;
 /** A longer window means PUTs held their slots without sending: it says nothing about speed and is not compared. */
 const LONGEST_WINDOW_MS = 4000;
@@ -36,9 +47,19 @@ const before = (a: readonly number[], b: readonly number[]): boolean => {
   return false;
 };
 
-export function createPool(size: number | "auto", now: () => number = () => Date.now()): Pool {
-  const auto = size === "auto";
-  let slots = auto ? AUTO_START : size;
+/** Where a pool starts, how far it grows, and from how many slots on it grows only on a fed link. */
+function boundsOf(size: PoolSize): { start: number; most: number; cautiousAbove: number } {
+  if (typeof size === "number") return { start: size, most: size, cautiousAbove: size };
+  if (size === "auto") return { start: AUTO_START, most: AUTO_MAX, cautiousAbove: CAUTIOUS_ABOVE };
+  // An app that names its own bounds gets them as they are; one bound alone moves the other only when it must.
+  const most = size.max ?? Math.max(AUTO_MAX, size.start ?? 0);
+  return { start: Math.min(size.start ?? AUTO_START, most), most, cautiousAbove: Infinity };
+}
+
+export function createPool(size: PoolSize, now: () => number = () => Date.now()): Pool {
+  const auto = typeof size !== "number";
+  const { start, most, cautiousAbove } = boundsOf(size);
+  let slots = start;
   let inUse = 0;
   const waiting: Waiter[] = [];
   // The window being measured; the first acquire starts the first one. `lastRate` is the previous window's bytes per
@@ -56,13 +77,20 @@ export function createPool(size: number | "auto", now: () => number = () => Date
     windowBytes = 0;
   };
 
-  /** Closes a window that is due, one slot more when work waits and bytes per ms rose; then fills the free slots. */
+  /** Whether a window that closed at `rate` bytes per ms earns one more slot: work waits and the rate rose. */
+  const grows = (rate: number): boolean => {
+    if (hold || waiting.length === 0 || slots >= most) return false;
+    // `lastRate > 0` also keeps a pool that sends nothing from reading 0 after 0 as a rise.
+    const rose = lastRate > 0 && rate >= lastRate * RISE;
+    return rose && (slots < cautiousAbove || rate >= slots * FED_SLOT_RATE);
+  };
+
+  /** Closes a window that is due, one slot more when it earned one; then fills the free slots. */
   const update = () => {
     const elapsed = now() - windowStart;
     if (auto && elapsed >= WINDOW_MS) {
       const rate = elapsed > LONGEST_WINDOW_MS ? 0 : windowBytes / elapsed;
-      // `lastRate > 0` also keeps a pool that sends nothing from reading 0 after 0 as a rise.
-      if (!hold && waiting.length > 0 && lastRate > 0 && rate >= lastRate * RISE && slots < AUTO_MAX) slots++;
+      if (grows(rate)) slots++;
       restart(rate);
       hold = false;
     }

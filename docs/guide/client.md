@@ -23,17 +23,19 @@ each route's `onComplete` returns.
 | Option | What it does | Default |
 | --- | --- | --- |
 | `basePath` | Where the server's handler is mounted: a path on this page's origin, or an absolute URL such as `"https://api.example.com/api/cloudrop"`. No trailing slash, query or fragment. For a handler on another origin, list the page's origin in the server's `trustedOrigins`, or every call gets `ORIGIN_NOT_ALLOWED`. | `"/api/cloudrop"` |
-| `headers` | Headers for the requests to your server (`/upload`, `/sign`, `/complete`, `/abort`), never for bucket `PUT`s: an object, or a function, possibly async, called before each request (see [Send a bearer token](#send-a-bearer-token)). | none |
+| `headers` | Headers for the requests to your server (`/upload`, `/sign`, `/complete`, `/complete-batch`, `/abort`), never for bucket `PUT`s: an object, or a function, possibly async, called before each request (see [Send a bearer token](#send-a-bearer-token)). | none |
 | `account` | The signed-in user this page shows, as the route's `owner` returns it, sent with `/upload` only: a string, `""` for nobody, or a function, possibly async, called before each `/upload` (see [Guard against a changed account](#guard-against-a-changed-account)). | none |
 | `fetch` | Replaces the global `fetch`, for tests and runtimes that bring their own. Passing it also sends bucket `PUT`s through it (see [Transports](#transports-xhr-or-fetch)). | global `fetch` |
-| `concurrency` | How many bucket `PUT`s the client sends at once, across all its uploads: `"auto"` or a whole number from 1 to 16 (see [Concurrency and order](#concurrency-and-order)). | `"auto"` |
+| `credentials` | Whether the browser sends its cookies with the requests to your server: `"include"`, `"same-origin"` or `"omit"`. An app that signs in with `headers` alone, such as one in a web view or behind a QR-code session, passes `"omit"` and needs no `Access-Control-Allow-Credentials`. Bucket `PUT`s never send cookies. | `"include"` |
+| `concurrency` | How many bucket `PUT`s the client sends at once, across all its uploads: `"auto"`, a whole number from 1 to 32, or `{ start, max }` (see [Concurrency and order](#concurrency-and-order)). | `"auto"` |
 | `order` | Which `PUT`s go first when they wait for a connection: `"added"` or `"smallest-first"`. | `"added"` |
-| `persist` | Keeps unfinished multipart uploads in IndexedDB so they can resume after a reload. `false` keeps nothing on disk. | `true` |
+| `persist` | Keeps unfinished multipart uploads in IndexedDB so they can resume after a reload. `false` keeps nothing on disk. An object also keeps single `PUT`s and the files themselves (see [Keep the files for a resume](#keep-the-files-for-a-resume)). | `true` |
+| `batchComplete` | Confirms finished files several at a time through `/complete-batch`: `true`, or its settings (see [Confirm files in batches](#confirm-files-in-batches)). | `false` |
 | `namespace` | Keeps one signed-in user's unfinished uploads apart from another's: pass the user's id. At most 256 characters. | `account` when it is a string, otherwise `""` |
 
 A wrong option throws `INVALID_CONFIG` when the client is created. Wire types (`UploadRequest`, `FileTicket`,
-`ErrorBody` and the rest) and the route inference types (`RouteName`, `RouteMetadata`, `RouteResult`,
-`InferableCloudrop`) are imported from `cloudrop/client`, never from `cloudrop`.
+`ErrorBody` and the rest) and the route inference types (`RouteName`, `RouteMetadata`, `RouteFileMetadata`,
+`RouteResult`, `InferableCloudrop`) are imported from `cloudrop/client`, never from `cloudrop`.
 
 In React, [`cloudrop/react`](react.md) creates the client for you and gives you hooks for inputs, drop zones and
 progress.
@@ -173,6 +175,21 @@ for (const outcome of data?.files ?? []) {
   `{ declared, detected?, reason }`: what the check found, for wording the refusal yourself.
 - A value typed `File | File[]` fits neither `upload()` signature: pass it to `start()` and await `start(...).done`.
 
+### Metadata of each file
+
+`options.metadata` is the same for every file of the call. On a route that declares `fileMetadata`, each file can
+carry its own, such as an image's size or the time it was taken: pass `{ file, metadata }` objects in the list.
+
+```ts
+const files = picked.map((file) => ({ file, metadata: { width: 4032, height: 3024 } }));
+await client.upload("photos", files, { metadata: { albumId } });
+```
+
+The route's `fileMetadata` schema validates each one, and its type is what TypeScript asks for here. A file whose
+metadata it refuses fails alone with `INVALID_METADATA`; the others go on. It is signed into the file's upload token,
+so keep it small and never put a secret in it. [`prepareFile`](#before-the-upload-prepare-skip-and-chunk) can compute
+it from the file.
+
 ### Reset the file input
 
 A browser fires no `change` event when the user picks the same file again, so clear the input after each pick. Copy the
@@ -215,6 +232,41 @@ const again = await job.retry(); // or job.files[0].retry(): the failed files ag
   that is unique per client.
 - `job.done` resolves to the same `UploadResult` as `upload()` with a list, and never rejects.
 
+### Before the upload: prepare, skip and chunk
+
+Three options of `start()` and `upload()` run on the files before `/upload` is asked:
+
+```ts
+const job = client.start("photos", files, {
+  metadata: { albumId },
+  // Per file, 4 at a time (prepareConcurrency): another File, the file's own metadata, or a skip.
+  prepareFile: async (file, { signal }) => ({
+    file: file.type === "" ? new File([file], file.name, { type: "image/heic" }) : undefined,
+    metadata: await readDimensions(file, signal), // your code
+  }),
+  // Per chunk, with the files prepareFile left: one entry per file, such as a skip for each duplicate.
+  beforeStart: async ({ files }) => {
+    const known = await findDuplicates(files.map(({ file }) => file.name)); // your server
+    return files.map(({ file }) => (known.has(file.name) ? { skip: { reason: "duplicate" } } : undefined));
+  },
+  chunkSize: 50, // at most the route's maxFiles
+});
+```
+
+- **A file is `preparing`** from `start()` until its chunk's `/upload` is asked. `pause()` holds it before its first
+  `PUT`; `abort()` ends it at once and fires the `signal` its `prepareFile` got.
+- **`prepareFile` that throws or rejects** fails that file only: a `CloudropError` as thrown, anything else as
+  `INVALID_INPUT` with the thrown value as its `cause`. `retry()` of that file calls it again; a file that passed is
+  not prepared twice. A `beforeStart` that throws fails every file of its chunk.
+- **A skipped file** ends `skipped`, a final status: it is never sent, its snapshot and its outcome carry `skip`
+  (`{ reason, data }` as you gave it), and its outcome's `error` is `ABORTED` with `details.reason` `"skipped"`. A
+  skip is no error of the job: `error` of the result stays `null` when every other file ended done. `upload()` of one
+  file that is skipped answers that `ABORTED` error.
+- **`chunkSize`** sends the files in chunks of that many, each through its own `prepareFile` calls, `beforeStart`
+  and `/upload`, inside the one job: the first files upload while later chunks are still prepared. Two chunks are
+  prepared and asked for at a time (`chunkConcurrency`, 1 to 6). Without it every file goes through one `/upload`,
+  which the route's `maxFiles` limits.
+
 ### Snapshots and React
 
 `getSnapshot()` returns the same object until something changes, so React's `useSyncExternalStore` works directly:
@@ -233,16 +285,20 @@ Each file in `snapshot.files` has:
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `queued`, `uploading`, `paused`, `completing`, `done`, `failed` or `aborted`. The last three are final. |
+| `status` | `preparing`, `queued`, `uploading`, `paused`, `completing`, `done`, `failed`, `aborted` or `skipped`. The last four are final. `preparing` and `skipped` occur only with [`prepareFile` or `beforeStart`](#before-the-upload-prepare-skip-and-chunk). |
 | `bytes`, `size` | Bytes sent and the file's size. |
 | `progress` | From 0 to 1. |
 | `speed` | Bytes per second, averaged over about 3 s. 0 unless uploading. |
 | `eta` | Seconds left at the current speed; `null` while nothing moves. |
 | `error`, `result` | The file's error, or its `/complete` result. |
+| `skip` | Only on a skipped file: the `{ reason, data }` its skip gave. |
 
-`snapshot.totals` adds up `bytes`, `size`, `progress`, `speed` and `eta` over the files that did not fail or abort, so
-a failed file never holds the job below 1. It also counts the `done`, `failed` and `aborted` files, and `count` is every
-file of the job.
+`snapshot.totals` adds up `bytes`, `size`, `progress`, `speed` and `eta` over the files that did not fail, abort or get
+skipped, so a failed file never holds the job below 1. It also counts the `done`, `failed`, `aborted` and `skipped`
+files, and `count` is every file of the job.
+
+`eta` follows the speed of the last 3 seconds, so it jumps between two files. For a calm "about 2 minutes left", see
+[Helpers for a calm page](#helpers-for-a-calm-page).
 
 Listeners are called at once on a status change, at most every 100 ms while bytes flow, and every second while a file
 uploads.
@@ -250,6 +306,8 @@ uploads.
 ### Statuses
 
 ```text
+preparing -> queued                          (only with prepareFile or beforeStart)
+preparing -> skipped
 queued -> uploading -> completing -> done
 completing -> uploading                     (/complete reported parts missing)
 queued or uploading -> paused -> (resume) -> queued
@@ -380,11 +438,45 @@ server has answered which parts the bucket lacks: the page before the reload may
   ```
 - An expired upload URL is renewed once.
 - Parts that `/complete` reports missing are sent again, at most twice.
-- Calls to your server send cookies (`credentials: "include"`), so `authorize` can read the session. Uploads to the
-  bucket send none.
+- Calls to your server send cookies (`credentials: "include"`, unless the `credentials` option says otherwise), so
+  `authorize` can read the session. Uploads to the bucket send none.
+- A route with `deferMultipart` answers a multipart ticket without URLs: the client asks `/sign` for every part, and
+  for the first one only when a connection is free for the file, so a queue of large files opens few uploads in the
+  bucket ahead of their bytes.
 
 A browser hides every answer header the bucket's CORS rule does not expose. Expose `Retry-After` in the rule, or the
 client cannot read it and waits its own backoff alone. See [Bucket setup](bucket-setup.md).
+
+### Confirm files in batches
+
+By default each file ends with its own `/complete`. With hundreds of small files that is hundreds of requests and, on
+your server, as many transactions. `batchComplete` collects the files of one route that finish around the same time and
+confirms them in one `/complete-batch` call:
+
+```ts
+const client = createCloudropClient<typeof cloudrop>({
+  batchComplete: { maxBatchSize: 32, firstFlushSize: 4, firstFlushDelayMs: 500 },
+});
+```
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `maxBatchSize` | The most files one call confirms, 1 to 100. | 32 |
+| `flushDelayMs` | How long a finished file waits for others before its batch is sent anyway. | 1500 |
+| `firstFlushSize`, `firstFlushDelayMs` | The size and the wait of a job's first batch, so its first files show as done early. | as the two above |
+
+- A batch is sent when it is full, when a file has waited its time, and at once when every file of a job has finished
+  its `PUT`s, so the last files of a job never wait.
+- Each file gets its own answer, what `/complete` would have said: one file's `PARTS_MISSING` sends only that file's
+  parts again, one file's refusal fails only that file. A call that fails as a whole (the network, a `5xx`) is every
+  file's failure, and each retries as after its own `/complete`.
+- A file cancelled while it waits leaves its batch and is aborted. One whose call already left ends with that call's
+  answer, as a file in the middle of `/complete` does ([Cancel](#cancel)).
+- A route takes at most its `maxFiles` tokens per call, and the server reads at most 256 KiB per call (`maxBodyBytes`
+  on the server). The client keeps to both: it counts each call's bytes, and when the server answers a smaller limit,
+  it sends the same files again in calls that fit.
+- A server older than 1.1 has no `/complete-batch` and answers `404`: the client then confirms every file through
+  `/complete`, for as long as it lives. During a rolling deploy, either kind of server works.
 
 ### When /upload refuses one file
 
@@ -399,15 +491,23 @@ server started it) asks `/upload` again for itself alone, with the backoff above
   brings waits paused.
 - A refusal that is not retryable, such as a file over the size limit, fails the file at once.
 
+An `/upload` whose body the server finds too large (`413 BODY_TOO_LARGE`, as many files with large metadata can be) is
+asked again in pieces that fit the limit the answer names. Nothing was reserved for the refused request, and the files
+of each piece go on as if the job had asked for them that way. One file whose own request is too large fails with
+`BODY_TOO_LARGE`. `chunkSize` avoids the extra round trip.
+
 ## Concurrency and order
 
 One client shares its connection slots between all its uploads. Each bucket `PUT` holds one slot, and one file has at
 most four parts in flight. Calls to your server take no slot.
 
 - **`concurrency: "auto"`** (the default) starts with 4 slots. After each 2 s in which the bytes sent rose by 10 % or
-  more while `PUT`s waited, it adds one, up to 8. A network error, a stall, or a `429` or `503` from the bucket halves
-  the slots.
-- **A number from 1 to 16** fixes the slots.
+  more while `PUT`s waited, it adds one, up to 12. Past 8 it adds one only while the link carries about 1 Mbit/s per
+  slot, so a slow connection is never split thinner than before. A network error, a stall, or a `429` or `503` from the
+  bucket halves the slots.
+- **A number from 1 to 32** fixes the slots.
+- **`{ start, max }`**, each from 1 to 32, sizes itself the same way between your own bounds, on any link: many small
+  files gain from more connections, since each `PUT` is mostly its round trip.
 - **`order: "added"`** (the default) sends files added earlier first. **`order: "smallest-first"`** sends smaller files
   first, across every job of the client.
 
@@ -465,6 +565,70 @@ the bucket's lifecycle rule cleans up.
 - **[`close()`](#close-the-client)** cancels every file, or, without `abort`, keeps each multipart upload's record for
   its user's next client.
 
+## Keep the files for a resume
+
+`persist: true` keeps a record of each unfinished multipart upload, and the user picks the file again to
+[resume](resume.md) it. Two settings go further, for pages where picking again is a burden, such as a phone's browser
+that reloaded the tab:
+
+```ts
+import { indexedDbBlobStore } from "cloudrop/persistence";
+
+const client = createCloudropClient<typeof cloudrop>({
+  namespace: userId,
+  persist: { includeSingle: true, sources: indexedDbBlobStore({ maxTotalBytes: 256 * 1024 * 1024 }) },
+});
+
+const { data: unfinished } = await client.resumable("photos", {
+  where: (upload) => upload.metadata.albumId === albumId, // only this page's
+});
+for (const upload of unfinished ?? []) {
+  if (upload.hasLocalSource) void client.resume(upload).done; // no file needed
+}
+```
+
+- **`includeSingle`** also keeps the uploads sent in one `PUT`. After a reload, `resume()` sends such a file again
+  under its own ticket, without a new `/upload`.
+- **`sources`** is a store for the files themselves, anything with the `put`, `get`, `remove` and `clear` of
+  `FileSourceStore`. `indexedDbBlobStore()` from `cloudrop/persistence` keeps them in IndexedDB within `maxTotalBytes`
+  (256 MiB), `maxFileBytes` and `maxFiles` (500), dropping the files kept longest first. With a source store,
+  `resumable()` says for each upload whether its file is there (`hasLocalSource`), and `resume(upload)` needs no file.
+  The kept file passes the same check as a picked one before a byte is sent.
+- **A kept file goes** when its upload is done, cancelled, discarded or expired, on `forget()`, and on
+  `close({ abort: true })`, which drops every kept file of the namespace. A source store that fails (no room, private
+  browsing) never fails an upload: that upload resumes with the file picked again.
+- **`resumable(route, { where })`** lists only the uploads `where` answers true for. Each listed upload carries the
+  `metadata` and `fileMetadata` it started with, as copies; never its token or key.
+- **A page still running cloudrop 1.0** in another tab deletes the records of single `PUT`s when it reads the store,
+  as it deletes any record it does not know: those uploads then need a new `upload()`. Records of multipart uploads are
+  read by both versions.
+
+## Helpers for a calm page
+
+Two exports of `cloudrop/client` that the client itself does not use, so an app that leaves them out ships neither:
+
+```ts
+import { createInvalidationCoalescer, createStableEtaEstimator } from "cloudrop/client";
+
+const eta = createStableEtaEstimator(); // one per job
+job.subscribe(() => {
+  const { etaSeconds, stalled } = eta.update(job.getSnapshot());
+  render(stalled ? "Slow connection…" : etaSeconds === null ? "Estimating…" : `About ${Math.ceil(etaSeconds / 60)} min left`);
+});
+
+const refresh = createInvalidationCoalescer({ delayMs: 5000, run: (keys) => refetch(keys) }); // your refetch
+// For each file that ends: one refetch per 5 seconds, however many files end in them.
+refresh.schedule("photos", "quota");
+await refresh.flush(); // at the end of the upload
+```
+
+- **`createStableEtaEstimator()`** answers `etaSeconds` only after 3.5 seconds and 2 % of the bytes, changes it at most
+  every 1.8 seconds, and raises it only when the new estimate has been over 1.35 times the shown one for 6 seconds.
+  `stalled` is true when a file is being sent and no byte has moved for 6 seconds. It takes a job's snapshot or what
+  `useUpload` returns. The wording is yours.
+- **`createInvalidationCoalescer({ delayMs, run })`** calls `run` at most once per `delayMs` with every key scheduled
+  since the last run, and never starts a run while one is in flight. `flush()` runs now; `cancel()` drops what waits.
+
 ## Close the client
 
 `close()` stops a client for good, which an app with signed-in users needs when the user changes:
@@ -481,14 +645,15 @@ await client.forget(); // then delete the user's unfinished uploads
   waiting for its ticket ends `aborted` at once; its `/upload`, if in flight, is left to answer, and the ticket it
   brings is aborted, with or without `abort` (see [Cancel](#cancel)).
 - **`close({ abort: true })`,** at sign-out, cancels each file as `abort()` does: its `/abort` goes with its own
-  upload token and `keepalive`, so a reload right after does not stop it, and the records of those uploads go. A
+  upload token and `keepalive`, so a reload right after does not stop it, and the records of those uploads go, with
+  every file a [source store](#keep-the-files-for-a-resume) kept for the namespace. A
   browser lets a page have 64 KiB of `keepalive` request bodies in flight and refuses the rest unsent, so the client
   sends about the first 56 KiB of `/abort`s that way (some 130 to 200 files) and the others as ordinary requests,
   which a reload can stop: await `close()` before you navigate.
 - **`close()` without options,** when another user signed in in another tab, stops each file as closing the tab would.
   A multipart upload sends no `/abort` and keeps its record, which the same user [resumes](resume.md) on a new client
-  after signing in again, in this page or after a reload. A single `PUT`, which cannot resume, is cancelled, and so is
-  every file when persistence is off or unavailable.
+  after signing in again, in this page or after a reload. A single `PUT` is cancelled unless the client keeps it
+  (`includeSingle`), and so is every file when persistence is off or unavailable.
 - **A file whose `/complete` may have finished** is kept, never deleted, either way.
 - **It resolves** once every file it stopped has ended and each `/abort` it sent was answered; it never rejects. A file
   in the middle of `/complete` waits for that answer, at most 2 minutes, and an `/upload` in flight for its own, at
@@ -526,4 +691,5 @@ Every other code, and what to do about it: [Errors](errors.md).
 
 Why the client behaves as it does: the [M3-S decisions](../decisions/m3-slice.md), the
 [M3-U decisions](../decisions/m3-uploader.md), for `close()` and `headers`, the
-[M8-L decisions](../decisions/m8-client.md), and for `account`, the [M10-A decisions](../decisions/m10-account.md).
+[M8-L decisions](../decisions/m8-client.md), for `account`, the [M10-A decisions](../decisions/m10-account.md), and for
+what 1.1 added, the [M14-C decisions](../decisions/m14-client.md).

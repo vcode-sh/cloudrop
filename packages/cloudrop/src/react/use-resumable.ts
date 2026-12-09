@@ -4,7 +4,7 @@
 // factory and the route it was read for (M11-R5).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CloudropClient, Result, ResumableUpload } from "../client.ts";
+import type { CloudropClient, Result, ResumableFilter, ResumableUpload } from "../client.ts";
 import type { UseResumableResult } from "./types.ts";
 import type { HookSource } from "./use-upload.ts";
 
@@ -20,8 +20,27 @@ interface Listed {
 }
 const NOT_READ: Listed = { source: null, route: undefined, uploads: NO_UPLOADS };
 
-export function useResumableWith(source: HookSource, route?: string): UseResumableResult<string> {
+/** The listed uploads `where` answers true for; one for which it throws is left out, as the client's filter does. */
+function pick(uploads: readonly ResumableUpload[], where: ResumableFilter["where"]): readonly ResumableUpload[] {
+  if (typeof where !== "function") return uploads;
+  return uploads.filter((upload) => {
+    try {
+      return where(upload);
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function useResumableWith(
+  source: HookSource,
+  route?: string,
+  options?: ResumableFilter,
+): UseResumableResult<string> {
   const [listed, setListed] = useState(NOT_READ);
+  // The list this hook last returned: an inline `where` is a new function on every render, and must not make a new
+  // array of the same uploads each time.
+  const returned = useRef(NO_UPLOADS);
   const [discardingIds, setDiscardingIds] = useState(NO_IDS);
   // Calls in flight per id: a second press, refused UPLOAD_IN_USE at once, must not end the first one's hold.
   const inFlight = useRef(new Map<string, number>());
@@ -45,8 +64,13 @@ export function useResumableWith(source: HookSource, route?: string): UseResumab
     void refresh();
     return source.onChange(() => void refresh());
   }, [source, route, refresh]);
-  // Until the read for this render's route answers, nothing: never the records of the route shown before.
-  const uploads = listed.source === source && listed.route === route ? listed.uploads : NO_UPLOADS;
+  // Until the read for this render's route answers, nothing: never the records of the route shown before. Filtered
+  // here, on the list already read, so a `where` that changed (another album) needs no new read (M14-C2).
+  const picked = pick(listed.source === source && listed.route === route ? listed.uploads : NO_UPLOADS, options?.where);
+  const before = returned.current;
+  const isSame = picked.length === before.length && picked.every((upload, index) => upload === before[index]);
+  const uploads = isSame ? before : picked;
+  returned.current = uploads;
   /**
    * Runs `change` on the client, then reads the list again, whatever it answered: a failed discard keeps its record.
    * Every other useResumable of the factory reads again too, since one route's discard shows in a list of every route.

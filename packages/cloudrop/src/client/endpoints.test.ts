@@ -29,7 +29,7 @@ const KEY = "0123456789abcdef0123456789abcdef";
 
 /** The token of a one-file /upload's ticket, for the calls that follow it. */
 async function startOne(endpoints: Endpoints, file: File): Promise<string> {
-  const [ticket] = (await endpoints.start("files", [file], undefined, KEY, live())).data ?? [];
+  const [ticket] = (await endpoints.start("files", [{ file: file }], undefined, KEY, live())).data ?? [];
   return ticket instanceof CloudropError ? "" : (ticket?.token ?? "");
 }
 const page = (status: number) =>
@@ -43,7 +43,7 @@ const errorOf = (result: { error: { code: string; message: string; retryable: bo
 describe("start", () => {
   it("reads a single-PUT ticket from /upload", async () => {
     const { endpoints } = setup();
-    const { data } = await endpoints.start("files", [png], undefined, KEY, live());
+    const { data } = await endpoints.start("files", [{ file: png }], undefined, KEY, live());
     expect(data).toEqual([
       expect.objectContaining({
         kind: "single",
@@ -55,7 +55,7 @@ describe("start", () => {
 
   it("reads a multipart ticket and its first URLs", async () => {
     const { endpoints } = setup();
-    const { data } = await endpoints.start("files", [twoParts], undefined, KEY, live());
+    const { data } = await endpoints.start("files", [{ file: twoParts }], undefined, KEY, live());
     expect(data).toEqual([
       expect.objectContaining({
         kind: "multipart",
@@ -69,7 +69,7 @@ describe("start", () => {
   it("answers one entry per file, in order, with a rejected file as its error", async () => {
     const { endpoints } = setup();
     const text = (size: number) => new File([new Uint8Array(size)], "note.txt", { type: "text/plain" });
-    const { data } = await endpoints.start("notes", [text(16), text(17)], undefined, KEY, live());
+    const { data } = await endpoints.start("notes", [{ file: text(16) }, { file: text(17) }], undefined, KEY, live());
     expect({ data, rejected: data?.[1] instanceof CloudropError }).toEqual({
       data: [
         expect.objectContaining({ kind: "single" }),
@@ -90,7 +90,7 @@ describe("start", () => {
         return Response.json({ files: answer.files.slice(0, 1) });
       },
     });
-    const result = await endpoints.start("files", [png, png], undefined, KEY, live());
+    const result = await endpoints.start("files", [{ file: png }, { file: png }], undefined, KEY, live());
     expect(errorOf(result)).toEqual({ code: "SERVER_ERROR", message: unreadable(200), retryable: false });
   });
 
@@ -99,7 +99,7 @@ describe("start", () => {
     { name: "does not retry an unreadable client error", status: 404, retryable: false },
   ])("$name", async ({ status, retryable }) => {
     const { endpoints } = setup({ fault: () => page(status) });
-    const result = await endpoints.start("files", [png], undefined, KEY, live());
+    const result = await endpoints.start("files", [{ file: png }], undefined, KEY, live());
     expect(errorOf(result)).toEqual({ code: "SERVER_ERROR", message: unreadable(status), retryable });
   });
 
@@ -120,7 +120,7 @@ describe("start", () => {
       const { endpoints } = setup({ fault: () => Response.json({ files: [ticket] }) });
       // A size no test could hold in memory: the client reads only `size` before the first PUT.
       const file = Object.defineProperty(new File([], "video.bin"), "size", { value: row.size });
-      return endpoints.start("files", [file], undefined, KEY, live());
+      return endpoints.start("files", [{ file: file }], undefined, KEY, live());
     }
 
     it.each([
@@ -157,7 +157,7 @@ describe("start", () => {
         throw new TypeError("Failed to fetch");
       },
     });
-    const result = await endpoints.start("files", [png], undefined, KEY, live());
+    const result = await endpoints.start("files", [{ file: png }], undefined, KEY, live());
     expect(errorOf(result)).toEqual({
       code: "NETWORK_ERROR",
       message: "The upload server could not be reached. Check the connection, then try again.",
@@ -169,7 +169,7 @@ describe("start", () => {
     const { endpoints } = setup();
     const controller = new AbortController();
     controller.abort();
-    const result = await endpoints.start("files", [png], undefined, KEY, controller.signal);
+    const result = await endpoints.start("files", [{ file: png }], undefined, KEY, controller.signal);
     expect(errorOf(result)).toEqual({
       code: "ABORTED",
       message: "The upload was cancelled. Start it again to upload the file.",
@@ -185,7 +185,7 @@ describe("start", () => {
         return undefined;
       },
     });
-    await endpoints.start("files", [png], undefined, KEY, live());
+    await endpoints.start("files", [{ file: png }], undefined, KEY, live());
     expect(
       sent.map((init) => ({
         method: init.method,

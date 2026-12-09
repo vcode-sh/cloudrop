@@ -3,14 +3,15 @@
 // by every file of one job.retry() that needs one, after the tickets it replaces were given up (M11-R89).
 
 import type { CloudropError } from "../errors.ts";
+import type { UploadContext } from "./context.ts";
 import { discard } from "./discard.ts";
 import type { Entry } from "./entry.ts";
 import { drop } from "./file-run.ts";
 import { allSettled, forgetTicket, type Job } from "./job-run.ts";
-import { launch } from "./launch.ts";
+import { startFiles } from "./prepare.ts";
 import { retryStep } from "./retry-step.ts";
 import type { FileOutcome } from "./types.ts";
-import { canSign, type Upload, type UploadContext } from "./upload.ts";
+import { canSign, type Upload } from "./upload.ts";
 
 /**
  * Whether a retry of the failed `entry` asks /upload for a new ticket, decided when it is called (M3-U30): always
@@ -50,7 +51,7 @@ function unland({ error, landed }: Entry): void {
  */
 function giveUpReplaced(context: UploadContext, upload: Upload): Promise<unknown> | undefined {
   if (!upload.dropped) return drop(context, upload);
-  return upload.ticket.kind === "multipart" && context.records.enabled ? discard(context, upload.ticket) : undefined;
+  return upload.saved ? discard(context, upload.ticket) : undefined;
 }
 
 /**
@@ -71,7 +72,7 @@ function requeue(job: Job, entry: Entry, fresh: boolean, given: Promise<unknown>
     if (error && retryStep(error) === "resend") unland(entry);
   }
   entry.error = null;
-  entry.status = "queued";
+  entry.status = entry.ready ? "queued" : "preparing";
 }
 
 /** What a retry ended with: the outcome of every file it was given, and the refusal of an /upload for the whole job. */
@@ -101,7 +102,8 @@ export async function retryFiles(job: Job, entries: readonly Entry[]): Promise<R
   }
   // One file's new ticket stops on that file's cancel and pause, as its re-asks do (M3-U92).
   const after = given.length > 0 ? Promise.all(given) : undefined;
-  const refused = fresh.length > 0 ? launch(job, fresh, { first: fresh.length === 1 ? 1 : undefined, after }) : null;
+  const refused =
+    fresh.length > 0 ? startFiles(job, fresh, { first: fresh.length === 1 ? 1 : undefined, after }) : null;
   const outcomes = await allSettled(entries);
   return { outcomes, refused: await refused };
 }

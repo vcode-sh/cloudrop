@@ -2,6 +2,8 @@
 
 import { isList } from "./client/arguments.ts";
 import { closeClient, createLifetime } from "./client/close.ts";
+import { createConfirm } from "./client/confirm.ts";
+import type { UploadContext } from "./client/context.ts";
 import { discard } from "./client/discard.ts";
 import { type ClientFetch, createEndpoints } from "./client/endpoints.ts";
 import { giveUp } from "./client/file-run.ts";
@@ -10,24 +12,42 @@ import { createLeftovers } from "./client/lifecycle.ts";
 import { type ClientOptions, readOptions } from "./client/options.ts";
 import { createPool } from "./client/pool.ts";
 import { createRecords } from "./client/records.ts";
-import { forget, resumable, resumeJob } from "./client/resume.ts";
+import { forget, resumable } from "./client/resumable.ts";
+import { resumeJob } from "./client/resume.ts";
+import { createSources } from "./client/sources.ts";
 import { createPut } from "./client/transport.ts";
-import type { FileOutcome, ResumableUpload, UploadJob, UploadResult } from "./client/types.ts";
-import type { UploadContext } from "./client/upload.ts";
-import { fail, ok, type Result } from "./errors.ts";
-import type { CompleteResponse, InferableCloudrop, RouteMetadata, RouteName, RouteResult } from "./protocol/types.ts";
-
-export type { ClientOptions } from "./client/options.ts";
-export type {
-  FileHandle,
+import type {
+  FileMetadataOf,
   FileOutcome,
-  FileSnapshot,
-  FileStatus,
-  JobSnapshot,
-  ResumableUpload,
+  ListedUpload,
+  ResumableFilter,
+  RouteResumable,
   UploadJob,
   UploadResult,
 } from "./client/types.ts";
+import type { FileInput, UploadArguments } from "./client/upload-options.ts";
+import { fail, ok, type Result } from "./errors.ts";
+import type { CompleteResponse, InferableCloudrop, RouteMetadata, RouteName, RouteResult } from "./protocol/types.ts";
+
+export { createInvalidationCoalescer, type InvalidationCoalescer } from "./client/coalescer.ts";
+export type { BatchCompleteOptions } from "./client/confirm.ts";
+export { createStableEtaEstimator, type StableEta, type StableEtaEstimator } from "./client/eta.ts";
+export type { ClientOptions, PersistOptions } from "./client/options.ts";
+export type { FileSourceStore } from "./client/sources.ts";
+export type {
+  FileHandle,
+  FileOutcome,
+  FileSkip,
+  FileSnapshot,
+  FileStatus,
+  JobSnapshot,
+  ResumableFilter,
+  ResumableUpload,
+  RouteResumable,
+  UploadJob,
+  UploadResult,
+} from "./client/types.ts";
+export type { FileInput, PreparedFile, UploadArguments, UploadOptions } from "./client/upload-options.ts";
 export {
   CloudropError,
   type CloudropErrorCode,
@@ -70,53 +90,45 @@ export type {
   UploadResponse,
 } from "./protocol/types.ts";
 
-export interface UploadOptions<TMetadata = unknown> {
-  /** Validated by the route's schema on the server. */
-  metadata?: TMetadata;
-  /**
-   * Cancels the upload as abort() does: bucket PUTs and /sign calls stop, the server is told, and the result is
-   * ABORTED. A /complete already in flight is waited for, within 2 minutes; when it completes the file, the result is
-   * that file. An /upload in flight is left to answer behind the result, and each ticket it brings is aborted.
-   */
-  signal?: AbortSignal;
-}
-
-/** The options argument is required when the route's metadata is. */
-export type UploadArguments<TMetadata> = undefined extends TMetadata
-  ? [options?: UploadOptions<TMetadata>]
-  : [options: UploadOptions<TMetadata> & { metadata: TMetadata }];
+/** One file or several, each as a File or, in a list, as `{ file, metadata }` with the file's own metadata. */
+type Files<TFileMetadata> = ArrayLike<File | FileInput<TFileMetadata>>;
 
 export interface CloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop> {
   /** Sends one file or several through one /upload; each file then runs on its own through the client's pool. */
   start<TName extends RouteName<TCloudrop>>(
     route: TName,
-    files: File | ArrayLike<File>,
-    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>
+    files: File | Files<FileMetadataOf<TCloudrop, TName>>,
+    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>
   ): UploadJob<RouteResult<TCloudrop, TName>>;
   // The list overload comes first: ReturnType and Parameters read the last one, the single file of earlier versions.
   /** Uploads several files, such as input.files, and resolves with an outcome per file once all have settled. */
   upload<TName extends RouteName<TCloudrop>>(
     route: TName,
-    files: ArrayLike<File>,
-    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>
+    files: Files<FileMetadataOf<TCloudrop, TName>>,
+    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>
   ): Promise<UploadResult<RouteResult<TCloudrop, TName>>>;
   /** Uploads one file and resolves with the route's result or the error. */
   upload<TName extends RouteName<TCloudrop>>(
     route: TName,
     file: File,
-    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>>
+    ...options: UploadArguments<RouteMetadata<TCloudrop, TName>, FileMetadataOf<TCloudrop, TName>>
   ): Promise<Result<CompleteResponse<RouteResult<TCloudrop, TName>>>>;
-  /** The unfinished uploads this browser keeps for the client's namespace, newest first: of `route`, or of all. */
+  /**
+   * The unfinished uploads this browser keeps for the client's namespace, newest first: of `route`, or of all, and
+   * with `filter.where` only those it answers true for, such as the ones whose metadata names the page's album.
+   */
   resumable<TName extends RouteName<TCloudrop> = RouteName<TCloudrop>>(
     route?: TName,
-  ): Promise<Result<ResumableUpload<TName>[]>>;
+    filter?: ResumableFilter<RouteResumable<TCloudrop, TName>>,
+  ): Promise<Result<RouteResumable<TCloudrop, TName>[]>>;
   /**
    * Continues an unfinished upload with the file the user picked again: the server is asked first which parts the
-   * bucket lacks, and only those are sent. The route and the metadata are the upload's own.
+   * bucket lacks, and only those are sent. The route and the metadata are the upload's own. On a client with
+   * `persist.sources` the file can be left out: the one the source store kept is sent, when it is still the upload's.
    */
   resume<TName extends RouteName<TCloudrop>>(
-    upload: ResumableUpload<TName>,
-    file: File,
+    upload: ListedUpload<TName>,
+    file?: File,
     options?: { signal?: AbortSignal },
   ): UploadJob<RouteResult<TCloudrop, TName>>;
   /**
@@ -124,39 +136,46 @@ export interface CloudropClient<TCloudrop extends InferableCloudrop = InferableC
    * deleted. `aborted` is true once the server accepted the /abort, which keeps a file whose /complete finished; false
    * when the token could no longer abort anything (the bucket's lifecycle rule cleans up).
    */
-  discard(upload: ResumableUpload<RouteName<TCloudrop>>): Promise<Result<{ aborted: boolean }>>;
-  /** Deletes the namespace's unfinished uploads, which sign-out should do, or every one in this browser with `all`. */
+  discard(upload: ListedUpload<RouteName<TCloudrop>>): Promise<Result<{ aborted: boolean }>>;
+  /**
+   * Deletes the namespace's unfinished uploads, which sign-out should do, or every one in this browser with `all`,
+   * and the files a source store kept for them.
+   */
   forget(options?: { all: true }): Promise<Result<{ forgotten: number }>>;
   /**
    * Stops the client for good, in any phase and as often as called: start(), upload() and resume() are refused with
    * CLIENT_CLOSED, and every file of every route stops. A file that may have completed is kept. Without options, as
    * when another user signed in in another tab, each multipart upload keeps its record and gets no /abort, so its user
    * can resume it on a new client; `{ abort: true }`, at sign-out, cancels every file as job.abort() does, telling the
-   * server. The first call decides; resumable(), discard() and forget() keep working. Resolves once every file it
-   * stopped has ended, an /upload it cancelled in flight has answered (within 30 seconds) and each /abort it sent was
-   * answered, also for every later call; never rejects.
+   * server, and drops the files a source store kept for the namespace. The first call decides; resumable(), discard()
+   * and forget() keep working. Resolves once every file it stopped has ended, an /upload it cancelled in flight has
+   * answered (within 30 seconds) and each /abort it sent was answered, also for every later call; never rejects.
    */
   close(options?: { abort: true }): Promise<void>;
 }
 
-/** A one-file job's result as that file's Result (ruling M3-U5). */
+/** A one-file job's result as that file's Result (ruling M3-U5): a file the app skipped answers its ABORTED error. */
 function oneFile(result: UploadResult<unknown>): Result<CompleteResponse<unknown>> {
   if (result.error) return fail(result.error);
-  // No error: the job's one file ended done.
-  const [outcome] = result.data.files as [FileOutcome<unknown> & { status: "done" }];
-  return ok(outcome.result);
+  // No error of the job: its one file ended done, or skipped.
+  const [outcome] = result.data.files as [FileOutcome<unknown>];
+  return outcome.status === "done" ? ok(outcome.result) : fail(outcome.error);
 }
 
 export function createCloudropClient<TCloudrop extends InferableCloudrop = InferableCloudrop>(
   options: ClientOptions = {},
 ): CloudropClient<TCloudrop> {
-  const { basePath, headers, account, fetch, concurrency, order, persist, namespace } = readOptions(options);
+  const { basePath, fetch, concurrency, order, persist, batchComplete, namespace, ...connection } =
+    readOptions(options);
   // Looked up on every request, so a fetch patched later is used, and called on globalThis: a browser throws "Illegal
   // invocation" when fetch runs as a method of another object (S18).
   const send: ClientFetch = fetch ?? ((url, init) => globalThis.fetch(url, init));
   let rank = 0;
+  const endpoints = createEndpoints(basePath, send, connection);
+  const sources = createSources(persist.enabled ? persist.sources : undefined, namespace);
   const context: UploadContext = {
-    endpoints: createEndpoints(basePath, send, { headers, account }),
+    endpoints,
+    confirm: createConfirm(endpoints, batchComplete),
     // Bucket PUTs go through XMLHttpRequest in a browser unless a fetch option was passed (spec §4.1, ruling M3-U6).
     put: createPut(fetch, send),
     pool: createPool(concurrency),
@@ -165,7 +184,10 @@ export function createCloudropClient<TCloudrop extends InferableCloudrop = Infer
     // Called only when the page hides, after `context` below exists.
     leftovers: createLeftovers((held) => giveUp(context, held)),
     keepFailed: true,
-    records: createRecords(persist),
+    // A record that expired takes its kept file with it.
+    records: createRecords(persist.enabled, undefined, sources.remove),
+    includeSingle: persist.includeSingle,
+    sources,
     namespace,
     claims: new Set(),
     lifetime: createLifetime(),
@@ -187,7 +209,8 @@ export function createCloudropClient<TCloudrop extends InferableCloudrop = Infer
     start: (route, files, ...rest) =>
       startJob(context, route, files, rest[0]) as UploadJob<RouteResult<TCloudrop, typeof route>>,
     upload: upload as CloudropClient<TCloudrop>["upload"],
-    resumable: (route) => resumable(context, route) as Promise<Result<ResumableUpload<typeof route & string>[]>>,
+    resumable: (route, filter) =>
+      resumable(context, route, filter) as Promise<Result<RouteResumable<TCloudrop, NonNullable<typeof route>>[]>>,
     resume: (upload, file, options) =>
       resumeJob(context, upload, file, options) as UploadJob<RouteResult<TCloudrop, typeof upload.route>>,
     discard: (upload) => discard(context, upload),

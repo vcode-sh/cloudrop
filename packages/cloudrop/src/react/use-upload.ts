@@ -67,7 +67,12 @@ function createController(initial: Latest, setDragOver: (isOver: boolean) => voi
     const { route, options } = controller.latest;
     // Options that are not an object, such as null from plain JavaScript, go to the client as they are, which refuses
     // them with INVALID_INPUT (M12-R51).
-    const sent = isPlainObject(call) ? { metadata: "metadata" in call ? call.metadata : options.metadata } : call;
+    // The steps before /upload are the hook's (prepareFile, beforeStart, the chunk options); the call's metadata wins.
+    const { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency } = options;
+    const steps = { prepareFile, prepareConcurrency, beforeStart, chunkSize, chunkConcurrency };
+    const sent = isPlainObject(call)
+      ? { ...steps, metadata: "metadata" in call ? call.metadata : options.metadata }
+      : call;
     return start((client) => client.start(route, files, sent));
   };
   /**

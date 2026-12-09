@@ -15,10 +15,10 @@ export interface JobTracker {
   changed(): void;
 }
 
-/** done + failed + aborted: it changes when a file ends, and when retry() sends a failed one again. */
+/** done + failed + aborted + skipped: it changes when a file ends, and when retry() sends a failed one again. */
 const endedOf = (job: UploadJob<unknown>) => {
-  const { done, failed, aborted } = job.getSnapshot().totals;
-  return done + failed + aborted;
+  const { done, failed, aborted, skipped } = job.getSnapshot().totals;
+  return done + failed + aborted + skipped;
 };
 
 export function createJobTracker(): JobTracker {
@@ -46,9 +46,9 @@ export function createJobTracker(): JobTracker {
         const now = endedOf(job);
         if (now === ended) return;
         ended = now;
-        const { done, aborted, count } = job.getSnapshot().totals;
-        // Done and aborted files are final and keep no ticket: the job changes nothing more.
-        if (done + aborted === count) stop();
+        const { failed, count } = job.getSnapshot().totals;
+        // Done, aborted and skipped files are final and keep no ticket: the job changes nothing more.
+        if (now === count && failed === 0) stop();
         if (now === count && !settled) finishing.add(job);
         changed();
       });

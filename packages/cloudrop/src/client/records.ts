@@ -1,4 +1,4 @@
-// The browser's store of unfinished multipart uploads, so that one can resume after a reload (resume spec §3.1, §3.2;
+// The browser's store of unfinished uploads, so that one can resume after a reload (resume spec §3.1, §3.2;
 // rulings M3-U70 to M3-U72). An upload only queues writes here: it never waits for the store or fails on it. Reads
 // report a failure as BROWSER_STORAGE_ERROR, never with the browser's own text.
 
@@ -6,13 +6,24 @@ import { fail, ok, type Result } from "../errors.ts";
 import { isPartPlan } from "./answers.ts";
 import { storageUnavailable } from "./failures.ts";
 
-/** One multipart upload as IndexedDB keeps it: never a presigned URL, an ETag or a part list (spec §3.1). */
+/**
+ * One upload as IndexedDB keeps it: never a presigned URL, an ETag or a part list (spec §3.1). The fields 1.1 added
+ * are optional, so a record of 1.0 reads as it always did (M14-C14).
+ */
 export interface UploadRecord {
   id: string;
   namespace: string;
   route: string;
   /** As sent to /upload. */
   metadata: unknown;
+  /** The file's own metadata as sent to /upload; absent without (M14-C3). */
+  fileMetadata?: unknown;
+  /**
+   * "single" for an upload sent in one PUT, which has no plan: `partSize` and `partCount` are 0. Absent for a
+   * multipart upload, as in every record of 1.0. A 1.0 client reads a plan of 0 parts as a record it cannot use and
+   * deletes it, as it deletes any record of another shape, so it never sends a single PUT as parts (M14-C14).
+   */
+  kind?: "single";
   name: string;
   size: number;
   type: string;
@@ -46,6 +57,9 @@ export interface Records {
   /** Deletes the namespace's records, or every record when `namespace` is null; resolves the count. */
   clear(namespace: string | null): Promise<Result<number>>;
 }
+
+/** Whether `record` is of an upload sent in parts: every record but a single PUT's. */
+export const isMultipart = (record: Pick<UploadRecord, "kind">): boolean => record.kind !== "single";
 
 const STORE = "uploads";
 
@@ -128,7 +142,12 @@ const onResult = <T>(request: IDBRequest<T>, use: (result: T) => void): void => 
  * indexedDB or no navigator.locks, looked for once, now (M3-U89). Without Web Locks another holder could complete an
  * upload that this page's /abort then deletes, so nothing is kept (M3-U88).
  */
-export function createRecords(enabled: boolean, now: () => number = () => Date.now()): Records {
+export function createRecords(
+  enabled: boolean,
+  now: () => number = () => Date.now(),
+  /** Hears of each record deleted because it expired or cannot be used: its file is kept no longer (M14-C13). */
+  dropped: (id: string, namespace?: string) => void = () => {},
+): Records {
   const factory: IDBFactory | undefined = enabled && globalThis.navigator?.locks ? globalThis.indexedDB : undefined;
   if (factory == null) return noRecords;
 
@@ -179,12 +198,16 @@ export function createRecords(enabled: boolean, now: () => number = () => Date.n
   const usable = (store: IDBObjectStore, id: IDBValidKey, value: unknown): value is UploadRecord => {
     if (
       isRecord(value) &&
-      isPartPlan(value.size, value.partSize, value.partCount) &&
+      (isMultipart(value) ? isPartPlan(value.size, value.partSize, value.partCount) : value.partCount === 0) &&
       !expiresSoon(value.expiresAt, now())
     ) {
       return true;
     }
-    if (value !== undefined) store.delete(id);
+    if (value !== undefined) {
+      store.delete(id);
+      const { namespace } = value as { namespace?: unknown };
+      dropped(String(id), typeof namespace === "string" ? namespace : undefined);
+    }
     return false;
   };
 

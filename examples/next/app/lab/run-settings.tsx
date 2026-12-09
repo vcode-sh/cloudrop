@@ -1,7 +1,8 @@
 import type { ClientOptions } from "cloudrop/client";
 import styles from "./lab.module.css";
 
-type Concurrency = NonNullable<ClientOptions["concurrency"]>;
+/** The lab offers "auto" and fixed numbers; the option also takes `{ start, max }`, which the lab has no control for. */
+type Concurrency = Extract<NonNullable<ClientOptions["concurrency"]>, string | number>;
 type Order = NonNullable<ClientOptions["order"]>;
 
 /** How each run sends: through the lab's fetch or XMLHttpRequest, and the client's concurrency and order. */

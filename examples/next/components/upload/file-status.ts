@@ -11,8 +11,10 @@ export type FileItem = UploadItem<RouteResult<typeof cloudrop, "files">>;
 /** The states of shadcn's Attachment, read from the vendored component so that a CLI update carries them. */
 export type AttachmentState = NonNullable<ComponentProps<typeof Attachment>["state"]>;
 
-/** The client's seven statuses on the Attachment's five: a file that moves no bytes and has not failed is idle. */
+/** The client's nine statuses on the Attachment's five: a file that moves no bytes and has not failed is idle. */
 export const ATTACHMENT_STATE: Record<FileItem["status"], AttachmentState> = {
+  preparing: "processing",
+  skipped: "idle",
   queued: "idle",
   paused: "idle",
   aborted: "idle",
@@ -49,6 +51,10 @@ export function pace(speed: number, eta: number | null): string {
 /** The line under the file's name: what a person needs to know about it now. */
 export function statusLine(file: FileItem): string {
   switch (file.status) {
+    case "preparing":
+      return `${formatBytes(file.size)}, getting ready`;
+    case "skipped":
+      return "Skipped";
     case "queued":
       return `${formatBytes(file.size)}, waiting for a connection`;
     case "uploading":

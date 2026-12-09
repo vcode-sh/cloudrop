@@ -157,7 +157,18 @@ describe("a job's snapshot", () => {
         ["failed", "TOO_MANY_FILES"],
         ["failed", "TOO_MANY_FILES"],
       ],
-      totals: { bytes: 0, size: 0, progress: 0, speed: 0, eta: null, done: 0, failed: 2, aborted: 0, count: 2 },
+      totals: {
+        bytes: 0,
+        size: 0,
+        progress: 0,
+        speed: 0,
+        eta: null,
+        done: 0,
+        failed: 2,
+        aborted: 0,
+        skipped: 0,
+        count: 2,
+      },
     });
   });
 });

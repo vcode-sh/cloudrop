@@ -7,6 +7,7 @@ import {
   createCloudropClient,
   type InferableCloudrop,
   type Result,
+  type ResumableFilter,
 } from "./client.ts";
 import { configError } from "./errors.ts";
 import { optionsOf } from "./input.ts";
@@ -75,8 +76,8 @@ export function createUploadHooks<TCloudrop extends InferableCloudrop = Inferabl
     return useUploadWith(source, route, options);
   }
   // biome-ignore lint/correctness/noComponentHookFactories: as useUpload above.
-  function useResumable(route?: string) {
-    return useResumableWith(source, route);
+  function useResumable(route?: string, options?: ResumableFilter) {
+    return useResumableWith(source, route, options);
   }
   // The client's own stop, every route's uploads included (M8-L7); a client with a wrong option has nothing to stop.
   const close: UploadHooks<TCloudrop>["close"] = (options) => source.client().data?.close(options) ?? Promise.resolve();

@@ -44,14 +44,12 @@ describe("createCloudropClient", () => {
 
   it.each([
     { name: "0", concurrency: 0 },
-    { name: "17", concurrency: 17 },
-  ])('refuses a concurrency that is not "auto" or a whole number from 1 to 16: $name', ({ concurrency }) => {
+    { name: "33", concurrency: 33 },
+    { name: "a start above its max", concurrency: { start: 5, max: 4 } },
+    { name: "a max of 33", concurrency: { max: 33 } },
+  ])('refuses a concurrency that is not "auto", 1 to 32 or bounds within them: $name', ({ concurrency }) => {
     expect(() => createCloudropClient({ concurrency, fetch: vi.fn() })).toThrow(
-      expect.objectContaining({
-        name: "CloudropError",
-        code: "INVALID_CONFIG",
-        message: 'concurrency must be "auto" or a whole number from 1 to 16.',
-      }),
+      expect.objectContaining({ name: "CloudropError", code: "INVALID_CONFIG" }),
     );
   });
 

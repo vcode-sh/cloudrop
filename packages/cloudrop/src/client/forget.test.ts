@@ -68,7 +68,7 @@ afterEach(() => {
 });
 
 describe("resumable()", () => {
-  it("lists the namespace's unexpired records newest first, as exactly M3-U77's fields, and deletes the expired", async () => {
+  it("lists the namespace's unexpired records newest first, with their metadata and never a token or key, and deletes the expired", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
     const { client, db } = persistFixture();
@@ -88,6 +88,7 @@ describe("resumable()", () => {
       type: "application/octet-stream",
       lastModified: 1_763_200_000_000,
       expiresAt: "2026-11-17T12:00:00.000Z",
+      metadata: { album: "Trip" },
     });
 
     expect({ all, files, stored: Object.keys(db.stored()).sort() }).toEqual({
@@ -101,6 +102,72 @@ describe("resumable()", () => {
     const { client, db } = persistFixture();
     db.failNext("UnknownError");
     expect(brief((await client.resumable()).error)).toEqual(BROWSER_STORAGE_ERROR);
+  });
+});
+
+describe("resumable(route, { where })", () => {
+  /** Two posts' uploads on one route, and a record of 1.0 kept without metadata. */
+  async function seeded() {
+    const { client, db } = persistFixture();
+    const seed = createRecords(true);
+    seed.save(recordOf("p1-a", { route: "photos", metadata: { postId: "p1" }, savedAt: NOW - 1000 }));
+    seed.save(recordOf("p2-a", { route: "photos", metadata: { postId: "p2" }, fileMetadata: { width: 4 } }));
+    seed.save(recordOf("p1-b", { route: "photos", metadata: { postId: "p1" }, savedAt: NOW - 2000 }));
+    seed.save(recordOf("bare", { route: "photos", metadata: undefined, savedAt: NOW - 3000 }));
+    await db.settled();
+    return client;
+  }
+  const postOf = (upload: { metadata: unknown }) => (upload.metadata as { postId?: string } | undefined)?.postId;
+
+  it("lists only the uploads it answers true for, with their metadata and without a token, key or fingerprint", async () => {
+    const client = await seeded();
+    const ofPost = (postId: string) => client.resumable("photos", { where: (upload) => postOf(upload) === postId });
+    const [p1, p2] = [await ofPost("p1"), await ofPost("p2")];
+
+    expect({ p1: p1.data?.map((upload) => [upload.id, upload.metadata]), p2: p2.data }).toEqual({
+      p1: [
+        ["p1-a", { postId: "p1" }],
+        ["p1-b", { postId: "p1" }],
+      ],
+      p2: [
+        {
+          id: "p2-a",
+          route: "photos",
+          name: "p2-a.bin",
+          size: 52_428_800,
+          type: "application/octet-stream",
+          lastModified: 1_763_200_000_000,
+          expiresAt: p2.data?.[0]?.expiresAt,
+          metadata: { postId: "p2" },
+          fileMetadata: { width: 4 },
+        },
+      ],
+    });
+  });
+
+  it("leaves out an upload its `where` throws for, and lists the others", async () => {
+    const client = await seeded();
+    // The record without metadata throws a TypeError here.
+    const listed = await client.resumable("photos", {
+      where: (upload) => (upload.metadata as { postId: string }).postId === "p1",
+    });
+
+    expect({ ids: ids(listed.data), error: listed.error }).toEqual({ ids: ["p1-a", "p1-b"], error: null });
+  });
+
+  it("hands out a copy of the metadata: changing a listing changes no later one", async () => {
+    const client = await seeded();
+    const [first] = (await client.resumable("photos")).data ?? [];
+    (first?.metadata as { postId: string }).postId = "changed";
+
+    expect((await client.resumable("photos")).data?.[0]?.metadata).toEqual({ postId: "p2" });
+  });
+
+  it("refuses a filter that is no { where } function, before reading anything", async () => {
+    const client = await seeded();
+    const resumable = client.resumable as (route?: string, filter?: unknown) => ReturnType<typeof client.resumable>;
+
+    expect((await resumable("photos", { where: "p1" })).error?.code).toBe("INVALID_INPUT");
   });
 });
 

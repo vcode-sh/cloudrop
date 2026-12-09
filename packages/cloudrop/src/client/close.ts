@@ -2,8 +2,9 @@
 // `abort` it lets each upload go as a closing tab does, so the same user can resume after signing in again; with it,
 // each file is cancelled as job.abort() cancels it, which tells the server, for sign-out.
 
+import type { UploadContext } from "./context.ts";
 import type { Job } from "./job-run.ts";
-import type { Upload, UploadContext } from "./upload.ts";
+import type { Upload } from "./upload.ts";
 
 /** What close() reads and sets, shared by every copy of a client's context, as its claims are. */
 export interface Lifetime {
@@ -31,7 +32,7 @@ export function counted<T>({ lifetime }: UploadContext, sent: Promise<T>): Promi
  * Stops every job of the client. Resolves once every file it stopped has ended and each /abort it sent was answered (a
  * cancelled file's run waits for its /abort, M8-L1); never rejects.
  */
-export function closeClient({ lifetime }: UploadContext, abort: boolean): Promise<void> {
+export function closeClient({ lifetime, sources }: UploadContext, abort: boolean): Promise<void> {
   if (lifetime.closed) return lifetime.closed.stopped;
   // Published before the cancels, whose status changes reach listeners that may call close() again. Not
   // Promise.withResolvers, which would raise the browser floor to Safari 17.4.
@@ -49,7 +50,8 @@ export function closeClient({ lifetime }: UploadContext, abort: boolean): Promis
   resolve(
     Promise.allSettled(runs)
       .then(() => Promise.allSettled(lifetime.aborts))
-      .then(() => undefined),
+      // At sign-out no file of this user stays in the browser, also of an upload this page did not hold (M14-C13).
+      .then(() => (abort ? sources.clear() : undefined)),
   );
   return promise;
 }
@@ -61,7 +63,7 @@ export function closeClient({ lifetime }: UploadContext, abort: boolean): Promis
  */
 export function keptForResume(context: UploadContext, upload: Upload): boolean {
   const keeping = context.lifetime.closed?.abort === false;
-  if (!keeping || upload.ticket.kind !== "multipart" || !context.records.enabled) return false;
+  if (!keeping || !upload.saved) return false;
   upload.dropped = true;
   upload.unlock();
   return true;

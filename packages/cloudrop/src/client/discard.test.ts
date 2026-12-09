@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResumableUpload } from "../client.ts";
 import { MiB } from "../rules.ts";
-import type { Fault } from "../testing/client-fixture.ts";
+import { type Fault, serverError } from "../testing/client-fixture.ts";
 import {
   bytesHash,
   gate,
@@ -17,7 +17,6 @@ import {
   partThree,
   persistFixture,
   reloaded,
-  serverError,
   threeParts,
   unreachable,
 } from "../testing/persist-fixture.ts";

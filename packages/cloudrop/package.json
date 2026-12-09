@@ -51,6 +51,10 @@
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
     },
+    "./persistence": {
+      "types": "./dist/persistence.d.ts",
+      "default": "./dist/persistence.js"
+    },
     "./store": {
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"

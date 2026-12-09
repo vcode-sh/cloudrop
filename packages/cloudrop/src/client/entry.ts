@@ -3,19 +3,35 @@
 
 import type { CloudropError } from "../errors.ts";
 import type { CompleteResponse } from "../protocol/types.ts";
+import type { Arguments } from "./arguments.ts";
 import { createMeter, createProgress, type Meter, type Progress } from "./progress.ts";
-import type { FileOutcome, FileStatus } from "./types.ts";
+import type { FileOutcome, FileSkip, FileStatus } from "./types.ts";
 import type { Upload } from "./upload.ts";
+import type { FileInput } from "./upload-options.ts";
 
 /** One file of a job and where it stands. */
 export interface Entry {
   readonly id: string;
-  readonly file: File;
+  /** The file to send: the one passed, the one prepareFile put in its place, or the one a resume read back. */
+  file: File;
+  /** The file's own metadata, sent with it to /upload (M14-C3). */
+  metadata: unknown;
   /** The file's place in the pool's queue (ruling M3-U9). */
   readonly rank: number;
+  /** The arguments of its job: the route and the metadata, which a resume sets from the record. */
+  readonly args: Arguments;
+  /** The files of its job, this one included, in the order passed. */
+  readonly peers: readonly Entry[];
   status: FileStatus;
   result: CompleteResponse<unknown> | null;
   error: CloudropError | null;
+  /** Why the steps before /upload left the file out; null unless it is skipped. */
+  skip: FileSkip | null;
+  /**
+   * The steps before /upload passed for this file, or its job has none: until then it is `preparing`, and a retry of
+   * one that failed in them runs them again (M14-C4).
+   */
+  ready: boolean;
   /** The bytes sent so far; a new ticket starts a new count (ruling M3-U36). */
   progress: Progress;
   /** How fast they are sent. */
@@ -48,14 +64,28 @@ export interface Entry {
   changed(urgent: boolean): void;
 }
 
-export function createEntry(file: File, rank: number, changed: (urgent: boolean) => void): Entry {
+/** One file of the job of `args`, which lists it in `peers`. */
+export function createEntry(
+  { file, metadata }: FileInput,
+  rank: number,
+  args: Arguments,
+  peers: readonly Entry[],
+  changed: (urgent: boolean) => void,
+): Entry {
+  // Without steps before /upload a file is ready for it at once.
+  const ready = !(args.pipeline?.prepareFile || args.pipeline?.beforeStart);
   const entry: Entry = {
     id: String(rank),
     file,
+    metadata,
     rank,
-    status: "queued",
+    args,
+    peers,
+    status: ready ? "queued" : "preparing",
     result: null,
     error: null,
+    skip: null,
+    ready,
     progress: createProgress(),
     meter: createMeter(),
     cancel: new AbortController(),
@@ -79,11 +109,13 @@ export function createEntry(file: File, rank: number, changed: (urgent: boolean)
   return entry;
 }
 
-export function outcomeOf({ id, file, status, result, error }: Entry): FileOutcome<unknown> {
+export function outcomeOf({ id, file, status, result, error, skip }: Entry): FileOutcome<unknown> {
   const { name } = file;
   if (status === "done" && result) return { id, name, status, result };
   // Every settled entry without a result holds its error: settle() sets both.
-  return { id, name, status: status === "aborted" ? "aborted" : "failed", error: error as CloudropError };
+  const failure = error as CloudropError;
+  if (status === "skipped" && skip) return { id, name, status, error: failure, skip };
+  return { id, name, status: status === "aborted" ? "aborted" : "failed", error: failure };
 }
 
 /** The file's status is final for now: the first time, its outcome is the one `done` reports. */
@@ -93,11 +125,22 @@ export function settled(entry: Entry): void {
 }
 
 /** Ends `entry` without success. `error` is final: callers set `file` on it when it is the file's own. */
-export function settle(entry: Entry, status: "failed" | "aborted", error: CloudropError): void {
+export function settle(entry: Entry, status: "failed" | "aborted" | "skipped", error: CloudropError): void {
   entry.error = error;
   entry.status = status;
   settled(entry);
 }
+
+/** The file moves to `status` and the job hears of it at once. Sending starts the speed from 0. */
+export function moveTo(entry: Entry, status: "uploading" | "completing"): void {
+  if (status === "uploading") entry.meter.restart(Date.now());
+  entry.status = status;
+  entry.changed(true);
+}
+
+/** Whether the file's status is final for now: only a retry() of a failed file changes it. */
+export const isSettled = ({ status }: Entry): boolean =>
+  status === "done" || status === "failed" || status === "aborted" || status === "skipped";
 
 /** Holds a paused `entry` until resume() or a cancel wakes it; a file that is not paused goes on at once. */
 export async function held(entry: Entry): Promise<void> {
@@ -110,23 +153,24 @@ export async function held(entry: Entry): Promise<void> {
 }
 
 /**
- * Stops a queued or uploading file's PUTs; a completing or settled file ignores it (ruling M3-U4). `byNetwork` marks a
- * pause by the page going offline; the caller's pause of a file already paused makes the pause the caller's (M3-U28).
+ * Stops a queued or uploading file's PUTs; a completing or settled file ignores it (ruling M3-U4). A preparing file
+ * pauses too: its steps before /upload go on, and it sends nothing until resumed (M14-C4). `byNetwork` marks a pause
+ * by the page going offline; the caller's pause of a file already paused makes the pause the caller's (M3-U28).
  */
 export function pauseFile(entry: Entry, byNetwork = false): void {
   if (entry.status === "paused" && !byNetwork) entry.networkPaused = false;
-  if (entry.status !== "queued" && entry.status !== "uploading") return;
+  if (entry.status !== "queued" && entry.status !== "uploading" && entry.status !== "preparing") return;
   entry.networkPaused = byNetwork;
   entry.status = "paused";
   entry.changed(true);
   entry.pass?.abort();
 }
 
-/** Queues a paused file's parts that have not landed again. */
+/** Queues a paused file's parts that have not landed again; one paused before its /upload goes on preparing. */
 export function resumeFile(entry: Entry): void {
   if (entry.status !== "paused") return;
   entry.networkPaused = false;
-  entry.status = "queued";
+  entry.status = entry.ready ? "queued" : "preparing";
   entry.changed(true);
   entry.wake?.();
 }

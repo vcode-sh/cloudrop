@@ -2,7 +2,7 @@
 // a proxy, a wrong basePath or another cloudrop version: each reader returns its typed value, or null for any other
 // shape, so a bad answer becomes an error instead of a TypeError deep in the upload.
 
-import type { CloudropErrorCode, ContentRefusal } from "../errors.ts";
+import type { CloudropErrorCode, ContentRefusal, ErrorDetails } from "../errors.ts";
 import { isPlainObject } from "../input.ts";
 import { countParts } from "../part-size.ts";
 import {
@@ -111,17 +111,39 @@ function readContent(value: unknown): ContentRefusal | undefined {
   return content;
 }
 
+/** The type of each field of an error's `details`. */
+const DETAILS = { reason: "string", limit: "number", actual: "number", unit: "string", scope: "string" };
+
+/** An error's `details` (M14-F1): its fields of the right type and nothing else the answer holds; undefined without any. */
+function readDetails(value: unknown): ErrorDetails | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const kept = Object.entries(DETAILS).filter(([field, type]) => typeof value[field] === type);
+  return kept.length > 0 ? Object.fromEntries(kept.map(([field]) => [field, value[field]])) : undefined;
+}
+
 function readError(value: unknown): ErrorBody | null {
   if (!isPlainObject(value)) return null;
   const { code, message, retryable, parts } = value;
   if (!isString(code) || !isString(message) || typeof retryable !== "boolean") return null;
   // A code this client does not know passes through: a newer server may send one, and `message` still explains it.
-  const body: ErrorBody = { code: code as CloudropErrorCode, message, retryable, content: readContent(value.content) };
+  const body: ErrorBody = {
+    code: code as CloudropErrorCode,
+    message,
+    retryable,
+    content: readContent(value.content),
+    details: readDetails(value.details),
+  };
   return Array.isArray(parts) && parts.every(isCount) ? { ...body, parts } : body;
 }
 
 function readFileTicket(value: unknown, size: number): Ticket | ErrorBody | null {
-  if (isSingle(value) || isMultipart(value, size)) return value;
+  // A deferred ticket is a multipart one that came without URLs: every part is signed through /sign, and the first
+  // /sign creates the upload in the storage. Its token never changes (M14-F5), so nothing else tells them apart.
+  const ticket =
+    isPlainObject(value) && value.kind === "multipart-deferred"
+      ? { ...value, kind: "multipart", parts: [], deferred: true }
+      : value;
+  if (isSingle(ticket) || isMultipart(ticket, size)) return ticket;
   return isPlainObject(value) && value.kind === "rejected" ? readError(value.error) : null;
 }
 
@@ -155,6 +177,18 @@ export function readCompleted(json: unknown): CompleteResponse<unknown> | null {
   return isPlainObject(json) && isUploadedFile(json.file) && "data" in json
     ? { file: json.file, data: json.data }
     : null;
+}
+
+/**
+ * `{ results }` of /complete-batch, one per token in the order sent: a completed file as /complete answers it, or the
+ * error body /complete would have answered. One that cannot be read makes the whole answer unreadable.
+ */
+export function readBatch(json: unknown, count: number): (CompleteResponse<unknown> | ErrorBody)[] | null {
+  if (!isPlainObject(json) || !Array.isArray(json.results) || json.results.length !== count) return null;
+  const results = json.results.map((result: unknown) =>
+    !isPlainObject(result) ? null : result.kind === "failed" ? readError(result.error) : readCompleted(result),
+  );
+  return results.every((result) => result !== null) ? results : null;
 }
 
 /** `{ error }` of a non-2xx answer; `parts` and `content`, when they have another shape than theirs, are dropped. */

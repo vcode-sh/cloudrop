@@ -171,4 +171,32 @@ describe("useUpload", () => {
       uploads: count(fixture.requests, "POST /upload"),
     }).toEqual({ attributes: ["file", true, "text/plain"], values: ["", ""], uploads: 2 });
   });
+
+  it("runs the hook's prepareFile on every upload: a skipped file is shown skipped, is no error, and clears", async () => {
+    const { fixture, useUpload } = setup();
+    const errors: string[] = [];
+    const { result } = renderHook(() =>
+      useUpload("notes", {
+        prepareFile: (file) => (file.name === "b.txt" ? { skip: { reason: "duplicate" } } : undefined),
+        onError: (error) => errors.push(error.code),
+      }),
+    );
+    const answer = await act(() => result.current.upload([note("alpha", "a.txt"), note("bravo!", "b.txt")]));
+    const shown = { files: statuses(result.current.files), isUploading: result.current.isUploading };
+    act(() => result.current.clear());
+
+    expect({
+      shown,
+      error: answer?.error,
+      errors,
+      puts: count(fixture.requests, "PUT object"),
+      afterClear: result.current.files,
+    }).toEqual({
+      shown: { files: ["a.txt done", "b.txt skipped"], isUploading: false },
+      error: null,
+      errors: [],
+      puts: 1,
+      afterClear: [],
+    });
+  });
 });

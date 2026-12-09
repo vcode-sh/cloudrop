@@ -21,6 +21,8 @@ type AttachmentState = "idle" | "uploading" | "processing" | "error" | "done";
  * is processing, and a cancelled file shows idle with its own line.
  */
 const ATTACHMENT_STATE: Record<FileStatus, AttachmentState> = {
+  preparing: "processing",
+  skipped: "idle",
   queued: "idle",
   paused: "idle",
   uploading: "uploading",
@@ -47,6 +49,10 @@ function statusLine(file: UploadItem<unknown>): string {
       return "Cancelled";
     case "queued":
       return "Waiting";
+    case "preparing":
+      return "Getting ready";
+    case "skipped":
+      return "Skipped";
   }
 }
 

@@ -7,14 +7,31 @@
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRecords } from "../client/records.ts";
 import type { ResumableUpload } from "../client.ts";
 import { createUploadHooks } from "../react.ts";
-import { fourParts, gate, partThree, reloaded } from "../testing/persist-fixture.ts";
+import { fourParts, gate, partThree, persistFixture, reloaded } from "../testing/persist-fixture.ts";
 import { fast } from "../testing/react-fixture.ts";
 
 const ids = (uploads: readonly { id: string }[] | null | undefined) => uploads?.map(({ id }) => id);
 /** The ids of the records the fake IndexedDB holds. */
 const stored = (setup: { db: { stored(): Record<string, unknown> } }) => Object.keys(setup.db.stored());
+
+/** A record of 50 MiB in five parts, saved in the order its test lists them: the same `savedAt` lists by id. */
+const RECORD = {
+  namespace: "",
+  route: "photos",
+  name: "a.bin",
+  size: 52_428_800,
+  type: "application/octet-stream",
+  lastModified: 1_763_200_000_000,
+  fingerprint: "ab".repeat(32),
+  token: "token",
+  key: "uploads/a.bin",
+  partSize: 10_485_760,
+  partCount: 5,
+  savedAt: 1,
+};
 
 beforeEach(() => {
   // Every backoff wait becomes 0 ms.
@@ -47,6 +64,35 @@ describe("useResumable", () => {
       error: answer.error,
       files: result.current.hook.files.map((file) => `${file.name} ${file.status}`),
     }).toEqual({ beforeRead: [], error: null, files: ["b.bin done"] });
+  });
+});
+
+describe("useResumable(route, { where })", () => {
+  it("lists the uploads the latest render's filter answers true for, also when the filter changes", async () => {
+    const setup = persistFixture();
+    const seed = createRecords(true);
+    for (const { id, postId } of [
+      { id: "a", postId: "p1" },
+      { id: "b", postId: "p2" },
+      { id: "c", postId: "p1" },
+    ]) {
+      seed.save({ ...RECORD, id, metadata: { postId }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+    }
+    await setup.db.settled();
+    const { useResumable } = createUploadHooks({ client: setup.client });
+    const { result, rerender } = renderHook(
+      ({ postId }) =>
+        useResumable("photos", { where: (upload) => (upload.metadata as { postId: string }).postId === postId }),
+      { initialProps: { postId: "p1" } },
+    );
+    await waitFor(() => expect(result.current.uploads).toHaveLength(2), fast);
+    const first = ids(result.current.uploads);
+    rerender({ postId: "p2" });
+
+    expect({ first, second: result.current.uploads.map((upload) => [upload.id, upload.metadata]) }).toEqual({
+      first: ["a", "c"],
+      second: [["b", { postId: "p2" }]],
+    });
   });
 });
 

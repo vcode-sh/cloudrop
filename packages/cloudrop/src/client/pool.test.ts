@@ -1,11 +1,13 @@
 // Contract: spec §4.4 and ruling M3-U9: a client's connection slots, granted lower rank first (element by element,
 // equal ranks in arrival order), given up by a cancelled waiter, and freed once however often a release is called.
 // An automatic pool (rulings M3-U23 to M3-U25) starts at 4, adds one slot when a 2 s window's bytes per millisecond
-// rose by 10 % over the previous window's while work waits, up to 8, and halves once per window on slowDown.
+// rose by 10 % over the previous window's while work waits, up to 12 (past 8 only on a link that carries about
+// 1 Mbit/s per slot, M14-C10), and halves once per window on slowDown; `{ start, max }` sizes itself between the app's
+// own bounds.
 // Oracle: the orders and counts those rules give, worked by hand.
 
 import { describe, expect, it } from "vitest";
-import { createPool, type Release } from "./pool.ts";
+import { createPool, type PoolSize, type Release } from "./pool.ts";
 
 const live = () => new AbortController().signal;
 
@@ -74,9 +76,9 @@ describe("createPool", () => {
  * An automatic pool on a clock the test moves. `held` are the slots granted and not given back: with work still
  * waiting, its length is the pool's size.
  */
-function clocked() {
+function clocked(size: PoolSize = "auto") {
   let time = 0;
-  const pool = createPool("auto", () => time);
+  const pool = createPool(size, () => time);
   const held: Release[] = [];
   return {
     pool,
@@ -104,12 +106,12 @@ function clocked() {
   };
 }
 
-/** With 20 acquires waiting, windows of 2 s whose bytes double each time, from 1000 bytes at t = 0. */
-function climbed(windows: number) {
-  const run = clocked();
+/** With 20 acquires waiting, windows of 2 s whose bytes double each time, from `first` bytes at t = 0. */
+function climbed(windows: number, first = 1000, size: PoolSize = "auto") {
+  const run = clocked(size);
   run.ask(20);
-  run.send(0, 1000);
-  for (let window = 1; window <= windows; window++) run.send(window * 2000, 1000 * 2 ** window);
+  run.send(0, first);
+  for (let window = 1; window <= windows; window++) run.send(window * 2000, first * 2 ** window);
   return run;
 }
 
@@ -141,10 +143,29 @@ describe("createPool('auto')", () => {
     expect(held.length).toBe(4);
   });
 
-  it("grows one slot a window, to 8 at most", async () => {
-    const [four, seven] = [climbed(4), climbed(7)];
+  it("grows one slot a window, to 8 at most on a link under 1 Mbit/s per slot, as before 1.1", async () => {
+    // 1000 bytes doubling over 2 s windows: 0.5 bytes per ms at first and 256 when the tenth closes, under the 1024
+    // that 8 slots × 128 ask for.
+    const [four, seven, ten] = [climbed(4), climbed(7), climbed(10)];
     await settle();
-    expect({ afterFour: four.held.length, afterSeven: seven.held.length }).toEqual({ afterFour: 7, afterSeven: 8 });
+    expect({ afterFour: four.held.length, afterSeven: seven.held.length, afterTen: ten.held.length }).toEqual({
+      afterFour: 7,
+      afterSeven: 8,
+      afterTen: 8,
+    });
+  });
+
+  it("grows past 8 on a link that feeds every slot, to 12 at most", async () => {
+    // 4 MB doubling: 2000 bytes per ms in the first window, far over 12 slots × 128.
+    const [six, twelve] = [climbed(6, 4_000_000), climbed(12, 4_000_000)];
+    await settle();
+    expect({ afterSix: six.held.length, afterTwelve: twelve.held.length }).toEqual({ afterSix: 9, afterTwelve: 12 });
+  });
+
+  it("sizes itself between an app's own start and max, on any link", async () => {
+    const [none, slow] = [climbed(0, 1000, { start: 2, max: 10 }), climbed(12, 1000, { start: 2, max: 10 })];
+    await settle();
+    expect({ atStart: none.held.length, climbed: slow.held.length }).toEqual({ atStart: 2, climbed: 10 });
   });
 
   it("compares nothing with a window that began while the pool was idle", async () => {

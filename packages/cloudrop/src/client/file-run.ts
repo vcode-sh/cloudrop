@@ -6,10 +6,11 @@
 
 import type { CloudropError } from "../errors.ts";
 import { counted, keptForResume } from "./close.ts";
+import type { UploadContext } from "./context.ts";
 import { type Entry, held, settle, settled } from "./entry.ts";
 import { aborted, withFile } from "./failures.ts";
 import { letGo } from "./persist.ts";
-import { sendAndComplete, type Upload, type UploadContext } from "./upload.ts";
+import { sendAndComplete, type Upload } from "./upload.ts";
 
 /**
  * Sends the /abort that frees `upload`'s parts and deletes its own object, once, and gives its ticket up. The record
@@ -28,15 +29,16 @@ export function drop(context: UploadContext, upload: Upload): Promise<void> {
 }
 
 /**
- * Gives a failed file's ticket up (M4-F1). A multipart ticket a reload can resume keeps its record and sends no
- * /abort, now or later: another tab may resume and complete the upload, and the bucket's lifecycle rule removes parts
- * never resumed. Any other ticket is dropped: a single PUT, one of a client that keeps no records, and one whose
- * failure the same ticket can never fix (a refusal, M3-U31), which a resume would only repeat.
+ * Gives a failed file's ticket up (M4-F1). A ticket a reload can resume (a multipart one, or a single PUT the client
+ * keeps, M14-C14) keeps its record and sends no /abort, now or later: another tab may resume and complete the upload,
+ * and the bucket's lifecycle rule removes parts never resumed. Any other ticket is dropped: a single PUT not kept, one
+ * of a client that keeps no records, and one whose failure the same ticket can never fix (a refusal, M3-U31), which a
+ * resume would only repeat.
  */
 export function giveUp(context: UploadContext, upload: Upload): void {
   const { error } = upload.entry;
   // A retryable failure never ends its ticket (retryStep, M11-R80), so it is all a resume needs.
-  const resumable = upload.ticket.kind === "multipart" && context.records.enabled && error?.retryable;
+  const resumable = upload.saved && error?.retryable;
   if (!resumable) return void drop(context, upload);
   upload.dropped = true;
   upload.unlock();
@@ -50,7 +52,7 @@ export function giveUp(context: UploadContext, upload: Upload): void {
  */
 export function abortFile(context: UploadContext, entry: Entry): void {
   const { status, upload } = entry;
-  if (status === "done" || status === "aborted") return;
+  if (status === "done" || status === "aborted" || status === "skipped") return;
   if (status !== "failed") {
     entry.cancel.abort();
     if (!upload) settle(entry, "aborted", withFile(aborted(), entry));

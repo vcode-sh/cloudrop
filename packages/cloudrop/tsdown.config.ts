@@ -10,6 +10,7 @@ const library = {
     node: "src/node.ts",
     client: "src/client.ts",
     react: "src/react.ts",
+    persistence: "src/persistence.ts",
     store: "src/store.ts",
     "adapters/sql": "src/adapters/sql.ts",
     "adapters/drizzle": "src/adapters/drizzle.ts",

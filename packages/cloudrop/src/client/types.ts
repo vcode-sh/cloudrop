@@ -1,10 +1,29 @@
 // The public types of a job: several files sent through one /upload (spec §2, §2.2), exported from cloudrop/client.
 
 import type { CloudropError } from "../errors.ts";
-import type { CompleteResponse } from "../protocol/types.ts";
+import type { Jsonified } from "../protocol/jsonified.ts";
+import type { CompleteResponse, RouteFileMetadata, RouteMetadata, RouteName } from "../protocol/types.ts";
 
-/** Where one file of a job stands. `done`, `failed` and `aborted` are final. */
-export type FileStatus = "queued" | "uploading" | "paused" | "completing" | "done" | "failed" | "aborted";
+/**
+ * Where one file of a job stands. `done`, `failed`, `aborted` and `skipped` are final. `preparing` and `skipped` occur
+ * only in a job started with `prepareFile` or `beforeStart`.
+ */
+export type FileStatus =
+  | "queued"
+  | "preparing"
+  | "uploading"
+  | "paused"
+  | "completing"
+  | "done"
+  | "failed"
+  | "aborted"
+  | "skipped";
+
+/** Why `prepareFile` or `beforeStart` left a file out, in the app's own words, with any data it wants to keep. */
+export interface FileSkip {
+  reason: string;
+  data?: unknown;
+}
 
 /** One file as a page renders it. */
 export interface FileSnapshot<R> {
@@ -27,6 +46,8 @@ export interface FileSnapshot<R> {
   eta: number | null;
   error: CloudropError | null;
   result: CompleteResponse<R> | null;
+  /** Only on a skipped file, beside its ABORTED `error`: what `prepareFile` or `beforeStart` gave as the reason. */
+  skip?: FileSkip;
 }
 
 /** The whole job as a page renders it. A new object only when something changed. */
@@ -34,8 +55,9 @@ export interface JobSnapshot<R> {
   /** In the order the files were passed. */
   files: readonly FileSnapshot<R>[];
   /**
-   * `bytes`, `size`, `progress`, `speed` and `eta` count only the files that did not fail or abort, so a failed file
-   * never holds the job below 1; `done`, `failed` and `aborted` count files, and `count` is every file of the job.
+   * `bytes`, `size`, `progress`, `speed` and `eta` count only the files that did not fail, abort or get skipped, so a
+   * failed file never holds the job below 1; `done`, `failed`, `aborted` and `skipped` count files, and `count` is
+   * every file of the job.
    */
   totals: {
     bytes: number;
@@ -46,19 +68,24 @@ export interface JobSnapshot<R> {
     done: number;
     failed: number;
     aborted: number;
+    skipped: number;
     count: number;
   };
 }
 
-/** How one file of a job ended. */
+/**
+ * How one file of a job ended. A skipped file was never sent: its `error` is ABORTED with `details.reason` "skipped",
+ * so code written for failed and aborted files reads it too, and `skip` is what the app gave as the reason.
+ */
 export type FileOutcome<R> =
   | { id: string; name: string; status: "done"; result: CompleteResponse<R> }
-  | { id: string; name: string; status: "failed" | "aborted"; error: CloudropError };
+  | { id: string; name: string; status: "failed" | "aborted"; error: CloudropError }
+  | { id: string; name: string; status: "skipped"; error: CloudropError; skip: FileSkip };
 
 /**
  * A job's result. Unlike `Result`, `data` stays when some files failed, so the files that succeeded are not hidden;
- * `error` is then the error of the first file, in the order passed, that did not end done. `data` is null only when
- * nothing started: the server refused the whole job, or the arguments were wrong.
+ * `error` is then the error of the first file, in the order passed, that ended failed or aborted; a skipped file is no
+ * error. `data` is null only when nothing started: the server refused the whole job, or the arguments were wrong.
  */
 export type UploadResult<R> =
   | { data: { files: FileOutcome<R>[] }; error: null }
@@ -69,9 +96,10 @@ export type UploadResult<R> =
 export interface FileHandle<R = unknown> {
   /** The client's sequence number as text ("1", "2", …): unique per client, stable for the job's life. */
   readonly id: string;
+  /** The file's name; the name of the file `prepareFile` put in its place, once it did. */
   readonly name: string;
   /**
-   * Stops a queued or uploading file's requests and keeps what it sent: the parts that landed stay, and its bytes stay
+   * Stops a queued, preparing or uploading file's requests and keeps what it sent: the parts that landed stay, and its bytes stay
    * as counted. A file that is completing or has settled ignores it.
    */
   pause(): void;
@@ -127,10 +155,10 @@ export interface UploadJob<R> {
 }
 
 /**
- * An unfinished upload this browser keeps, as `resumable()` lists it: enough to ask the user for the file again. A
- * plain, JSON-safe object; never the upload's token, key or metadata.
+ * An unfinished upload this browser keeps, as `resumable()` lists it: enough to ask the user for the file again, or to
+ * tell which page of the app it belongs to. A plain, JSON-safe object; never the upload's token or key.
  */
-export interface ResumableUpload<TName extends string = string> {
+export interface ResumableUpload<TName extends string = string, TMetadata = unknown, TFileMetadata = unknown> {
   /** The upload's id, stable across page loads: the ticket's `id`. */
   id: string;
   route: TName;
@@ -140,4 +168,47 @@ export interface ResumableUpload<TName extends string = string> {
   lastModified: number;
   /** ISO 8601: when its token expires. A minute before that it is no longer listed. */
   expiresAt: string;
+  /** The route metadata the upload started with, as JSON kept it: a copy of this listing's own; undefined without. */
+  metadata: TMetadata;
+  /** The file's own metadata the upload started with, as JSON kept it; absent without. */
+  fileMetadata?: TFileMetadata;
+  /**
+   * Only on a client with `persist.sources`: whether the source store still answers a file for this upload, so that
+   * `resume(upload)` needs no file from the user. The file is compared with the upload's only when it resumes.
+   */
+  hasLocalSource?: boolean;
 }
+
+/**
+ * An upload as resume() and discard() take it: one resumable() listed, also one an app kept from before 1.1, whose
+ * listing had no metadata.
+ */
+export type ListedUpload<TName extends string = string> = Omit<ResumableUpload<TName>, "metadata"> & {
+  metadata?: unknown;
+};
+
+/** Which unfinished uploads `resumable()` lists. */
+export interface ResumableFilter<TUpload = ResumableUpload> {
+  /**
+   * Return true to list this upload, such as one whose metadata names the album the page shows. An upload for which it
+   * throws is left out.
+   */
+  where?: (upload: TUpload) => boolean;
+}
+
+/** What a listing keeps of metadata sent as JSON: its JSON form, and undefined where none was sent. */
+type Kept<T> = Jsonified<T> | (undefined extends T ? undefined : never);
+
+/**
+ * The metadata a client sends with each file of the route, as RouteFileMetadata gives it; anything for a client
+ * created without the server's type, which knows no route's schema.
+ */
+export type FileMetadataOf<TCloudrop, TName extends RouteName<TCloudrop>> =
+  string extends RouteName<TCloudrop> ? unknown : RouteFileMetadata<TCloudrop, TName>;
+
+/** An unfinished upload of route `TName` of the server `TCloudrop`, with the route's metadata types. */
+export type RouteResumable<TCloudrop, TName extends RouteName<TCloudrop>> = ResumableUpload<
+  TName,
+  Kept<RouteMetadata<TCloudrop, TName>>,
+  Kept<FileMetadataOf<TCloudrop, TName>>
+>;

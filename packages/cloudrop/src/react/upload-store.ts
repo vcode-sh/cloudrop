@@ -33,19 +33,19 @@ export type EndEvent<R> =
 /** The state before any upload, and React's server snapshot: one constant, so hydration renders the same. */
 export const EMPTY_VIEW: UploadView<never> = {
   files: [],
-  totals: { bytes: 0, size: 0, progress: 0, speed: 0, eta: null, done: 0, failed: 0, aborted: 0, count: 0 },
+  totals: { bytes: 0, size: 0, progress: 0, speed: 0, eta: null, done: 0, failed: 0, aborted: 0, skipped: 0, count: 0 },
   isUploading: false,
   startError: null,
 };
 
-const UPLOADING: ReadonlySet<FileStatus> = new Set(["queued", "uploading", "completing"]);
-const SUMMED = ["bytes", "size", "speed", "done", "failed", "aborted", "count"] as const;
+const UPLOADING: ReadonlySet<FileStatus> = new Set(["queued", "preparing", "uploading", "completing"]);
+const SUMMED = ["bytes", "size", "speed", "done", "failed", "aborted", "skipped", "count"] as const;
 
 /** As the client's job totals (job-snapshot.ts), summed over jobs: failed and aborted files hold no job below 1. */
 function sumTotals(snapshots: readonly JobSnapshot<unknown>[]): Totals {
   const sum: Totals = { ...EMPTY_VIEW.totals };
   for (const { totals } of snapshots) for (const key of SUMMED) sum[key] += totals[key];
-  const isFinished = sum.done > 0 && sum.done === sum.count - sum.failed - sum.aborted;
+  const isFinished = sum.done > 0 && sum.done === sum.count - sum.failed - sum.aborted - sum.skipped;
   sum.progress = sum.size > 0 ? sum.bytes / sum.size : isFinished ? 1 : 0;
   sum.eta = sum.speed > 0 ? (sum.size - sum.bytes) / sum.speed : null;
   return sum;
@@ -79,7 +79,7 @@ function isSameFile(previous: FileSnapshot<unknown>, next: FileSnapshot<unknown>
 export interface UploadStore<R> {
   add(job: UploadJob<R>): void;
   jobs(): readonly UploadJob<R>[];
-  /** Drops the jobs whose every file ended done or aborted, and the start error. */
+  /** Drops the jobs whose every file ended done, aborted or skipped, and the start error. */
   clear(): void;
   /** A start through this route's hooks: clears the start error and returns the start's number for refuse(). */
   begin(): number;
@@ -174,8 +174,8 @@ export function createUploadStore<R>(): UploadStore<R> {
     clear() {
       // A failed file stays: retry() can still send it, and the client keeps its ticket and parts for that.
       const kept = jobs.filter((job) => {
-        const { done, aborted, count } = job.getSnapshot().totals;
-        return done + aborted < count;
+        const { done, aborted, skipped, count } = job.getSnapshot().totals;
+        return done + aborted + skipped < count;
       });
       for (const job of jobs) if (!kept.includes(job)) unwatch(job);
       jobs = kept;

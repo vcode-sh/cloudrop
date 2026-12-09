@@ -38,7 +38,18 @@ describe("what useUpload renders", () => {
     expect({ files: statuses(files), code: files[2]?.error?.code, totals, isUploading }).toEqual({
       files: ["a.txt done", "b.txt done", "big.txt failed"],
       code: "FILE_TOO_LARGE",
-      totals: { bytes: 11, size: 11, progress: 1, speed: 0, eta: null, done: 2, failed: 1, aborted: 0, count: 3 },
+      totals: {
+        bytes: 11,
+        size: 11,
+        progress: 1,
+        speed: 0,
+        eta: null,
+        done: 2,
+        failed: 1,
+        aborted: 0,
+        skipped: 0,
+        count: 3,
+      },
       isUploading: false,
     });
   });

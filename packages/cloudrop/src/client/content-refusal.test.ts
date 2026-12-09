@@ -53,18 +53,17 @@ describe("a file contentChecks() refuses at /complete", () => {
 });
 
 describe("a request contentChecks() refuses at /upload", () => {
-  it("fails every file with the job's error, which names the refused type", async () => {
-    const { fixture, client } = setup();
+  it("fails the refused file alone, with `content` on its error, while the other file is stored", async () => {
+    const { client } = setup();
     const job = client.start("files", [photo(PNG), page()]);
     const { data, error } = await job.done;
-    const expected = { code: "FILE_TYPE_NOT_ALLOWED", file: undefined, content: PAGE_REFUSED };
+    const refused = { code: "FILE_TYPE_NOT_ALLOWED", file: "page.html", content: PAGE_REFUSED };
 
     expect({
-      data,
+      outcomes: data?.files.map((file) => file.status),
       job: read(error),
       files: job.getSnapshot().files.map((file) => read(file.error)),
-      requests: fixture.requests,
-    }).toEqual({ data: null, job: expected, files: [expected, expected], requests: ["POST /upload"] });
+    }).toEqual({ outcomes: ["done", "failed"], job: refused, files: [null, refused] });
   });
 
   it("keeps `content` on a file's own error when that file alone is asked for again", async () => {
@@ -121,7 +120,7 @@ describe("reading `content` from an answer", () => {
     const fixture = clientFixture({ files }, { fault: () => Response.json(answer) });
     const { data } = await createEndpoints(fixture.basePath, fixture.fetch).start(
       "files",
-      [photo(JPEG)],
+      [{ file: photo(JPEG) }],
       undefined,
       KEY,
       new AbortController().signal,

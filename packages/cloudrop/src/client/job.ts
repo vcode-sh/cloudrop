@@ -4,6 +4,7 @@
 
 import { fail, type Result } from "../errors.ts";
 import { type Arguments, readArguments } from "./arguments.ts";
+import type { UploadContext } from "./context.ts";
 import { createEntry, type Entry, pauseFile, resumeFile } from "./entry.ts";
 import { clientClosed } from "./failures.ts";
 import { abortFile } from "./file-run.ts";
@@ -12,7 +13,6 @@ import { snapshotOf } from "./job-snapshot.ts";
 import { type Retried, retryFiles } from "./retry-file.ts";
 import { createStore } from "./store.ts";
 import type { FileHandle, FileOutcome, UploadJob, UploadResult } from "./types.ts";
-import type { UploadContext } from "./upload.ts";
 
 /** Retries the failed files among `entries` (retryFiles, unless the job retries its own way). */
 type Retry = (job: Job, entries: readonly Entry[]) => Promise<Retried>;
@@ -20,7 +20,10 @@ type Retry = (job: Job, entries: readonly Entry[]) => Promise<Retried>;
 function handleOf(job: Job, entry: Entry, retry: Retry): FileHandle {
   return {
     id: entry.id,
-    name: entry.file.name,
+    // Read when asked: prepareFile may put another file in its place.
+    get name() {
+      return entry.file.name;
+    },
     pause: () => pauseFile(entry),
     resume: () => resumeFile(entry),
     abort: () => {
@@ -48,9 +51,12 @@ export function createUploadJob(
 ): UploadJob<unknown> {
   const args = context.lifetime.closed ? fail(clientClosed()) : given;
   // `changed` is only called once the job runs, after the store below exists.
-  const entries = (args.error ? [] : args.data.files).map((file) =>
-    createEntry(file, context.nextRank(), (urgent) => store.changed(urgent)),
-  );
+  const entries: Entry[] = [];
+  for (const file of args.data?.files ?? []) {
+    entries.push(
+      createEntry(file, context.nextRank(), args.data as Arguments, entries, (urgent) => store.changed(urgent)),
+    );
+  }
   const store = createStore(
     () => snapshotOf(entries),
     () => entries.some((entry) => entry.status === "uploading"),

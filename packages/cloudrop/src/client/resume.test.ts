@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MiB } from "../rules.ts";
-import { type FaultCall, lostPart } from "../testing/client-fixture.ts";
+import { type FaultCall, lostPart, noSuchUpload } from "../testing/client-fixture.ts";
 import {
   bodiesOf,
   bytesHash,
@@ -18,7 +18,6 @@ import {
   gate,
   lockOf,
   METADATA,
-  noSuchUpload,
   nth,
   partThree,
   persistFixture,

@@ -1,58 +1,22 @@
-// After a reload (resume spec §2, §3.3–§3.7): the unfinished multipart uploads this browser keeps, resuming one with
-// the file the user picked again, and forgetting them at sign-out. A resumed file asks /complete first which parts the
-// bucket lacks, so it sends only those, or nothing when the upload already finished.
+// After a reload (resume spec §2, §3.3–§3.7): resuming an unfinished upload this browser keeps (resumable.ts lists
+// them) with the file the user picked again, or the one a source store kept. A resumed file asks /complete first which
+// parts the bucket lacks, so it sends only those, or nothing when the upload already finished.
 
-import { CloudropError, fail, ok, type Result } from "../errors.ts";
-import { invalidInput, isPlainObject } from "../input.ts";
+import { CloudropError, fail } from "../errors.ts";
+import { invalidInput } from "../input.ts";
 import { readArguments, tryRead } from "./arguments.ts";
+import { claim, type UploadContext } from "./context.ts";
 import type { Ticket } from "./endpoints.ts";
 import { type Entry, settle } from "./entry.ts";
-import { notResumable, notSameFile, uploadInUse } from "./failures.ts";
+import { noSource, notResumable, notSameFile, uploadInUse } from "./failures.ts";
 import { isSameFile } from "./fingerprint.ts";
 import { createUploadJob } from "./job.ts";
 import { allSettled, type Job, resultOf } from "./job-run.ts";
 import { lockUpload } from "./locks.ts";
-import type { UploadRecord } from "./records.ts";
+import { isMultipart, type UploadRecord } from "./records.ts";
 import { type Retried, retryFiles } from "./retry-file.ts";
-import type { FileOutcome, ResumableUpload, UploadJob } from "./types.ts";
-import { claim, newUpload, type UploadContext } from "./upload.ts";
-
-/** The namespace's unfinished uploads, newest first, for `route` or every route, without a token, key or metadata. */
-export async function resumable(context: UploadContext, route?: string): Promise<Result<ResumableUpload[]>> {
-  const listed = await context.records.list(context.namespace);
-  if (listed.error) return listed;
-  // An upload this client holds is continued through its own job, and resume() would refuse it (M4-F22).
-  const claimed = new Set(Array.from(context.claims, ({ id }) => id));
-  return ok(
-    listed.data
-      .filter((record) => (route === undefined || record.route === route) && !claimed.has(record.id))
-      // Exactly these fields (M3-U77).
-      .map(({ id, route, name, size, type, lastModified, expiresAt }) => ({
-        id,
-        route,
-        name,
-        size,
-        type,
-        lastModified,
-        expiresAt,
-      })),
-  );
-}
-
-/** forget() deletes the client's namespace, forget({ all: true }) every record of this browser (M3-U78). */
-export async function forget(context: UploadContext, options: unknown): Promise<Result<{ forgotten: number }>> {
-  const all = options !== undefined;
-  // Exactly { all: true }: forget(userId) would otherwise look as if it forgot that user.
-  if (all && !tryRead(() => isPlainObject(options) && options.all === true && Object.keys(options).length === 1)) {
-    return fail(
-      invalidInput(
-        "Call forget() for this client's unfinished uploads, or forget({ all: true }) for every one in this browser.",
-      ),
-    );
-  }
-  const cleared = await context.records.clear(all ? null : context.namespace);
-  return cleared.error ? cleared : ok({ forgotten: cleared.data });
-}
+import type { FileOutcome, UploadJob } from "./types.ts";
+import { newUpload } from "./upload.ts";
 
 const turns = new WeakMap<UploadContext, Map<string, Promise<void>>>();
 
@@ -80,12 +44,18 @@ function takeTurn(context: UploadContext, id: string): { ready: Promise<void>; e
   };
 }
 
-/** The record of upload `id` with its lock taken, or why it cannot be resumed, checked in M3-U76's order. */
-async function check(
-  context: UploadContext,
-  id: string,
-  file: File,
-): Promise<CloudropError | { record: UploadRecord; unlock: () => void }> {
+/** What a resume needs once its checks passed: the record, the file to send and the lock's release. */
+interface Checked {
+  record: UploadRecord;
+  file: File;
+  unlock: () => void;
+}
+
+/**
+ * The record of upload `id` with its lock taken, or why it cannot be resumed, checked in M3-U76's order. Without a
+ * `file`, the source store's file for the upload is the one checked (M14-C13).
+ */
+async function check(context: UploadContext, id: string, file: File | undefined): Promise<CloudropError | Checked> {
   // Claimed from the call, before the first await, so resumable() no longer lists it. A refusal releases this claim
   // only, as the upload's unlock does; another holder's claim, such as a running file's, stays (M4-F22).
   const release = claim(context, id);
@@ -105,14 +75,17 @@ async function check(
 async function checkInTurn(
   context: UploadContext,
   id: string,
-  file: File,
+  given: File | undefined,
   release: () => void,
   refuse: (refusal: CloudropError) => CloudropError,
-): Promise<CloudropError | { record: UploadRecord; unlock: () => void }> {
+): Promise<CloudropError | Checked> {
   const { data, error } = await context.records.list(context.namespace);
   // A store that cannot be read says so; a record that is gone, expired or another namespace's cannot be resumed.
   const record = data?.find((saved) => saved.id === id);
   if (!record) return refuse(error ?? notResumable());
+  // A kept file passes the same check as a picked one: a store that answers other bytes resumes nothing.
+  const file = given ?? (await context.sources.get(id));
+  if (!file) return refuse(noSource());
   if (!(await isSameFile(record, file))) return refuse(notSameFile());
   const lock = lockUpload(id);
   const taken = await lock.taken;
@@ -121,7 +94,7 @@ async function checkInTurn(
       release();
       lock.release();
     };
-    return { record, unlock };
+    return { record, file, unlock };
   }
   // Where the browser refuses Web Locks, nothing can be resumed (M3-U88).
   return refuse(taken === false ? uploadInUse() : notResumable());
@@ -133,11 +106,16 @@ async function checkInTurn(
  * cancel meanwhile, ends the file before any request (audit I7). Resolves once the file has settled, with that
  * refusal, or null once the upload ran.
  */
-async function resumeRun(job: Job, id: string, passed: () => void): Promise<CloudropError | null> {
+async function resumeRun(
+  job: Job,
+  id: string,
+  file: File | undefined,
+  passed: () => void,
+): Promise<CloudropError | null> {
   const { context, args } = job;
   const [entry] = job.entries as [Entry];
   job.listen();
-  const checked = await check(context, id, entry.file);
+  const checked = await check(context, id, file);
   // Cancelled while checking, it ended then (M4-F2): nothing was sent, and the record stays for a later resume.
   if (entry.cancel.signal.aborted) {
     if (!(checked instanceof CloudropError)) checked.unlock();
@@ -154,11 +132,15 @@ async function resumeRun(job: Job, id: string, passed: () => void): Promise<Clou
   // From the record: a start over asks /upload with the route and metadata the upload began with (M3-U74).
   args.route = record.route;
   args.metadata = record.metadata;
+  entry.metadata = record.fileMetadata;
+  entry.file = checked.file;
   // The record holds every field of the ticket but its URLs: every part is signed through /sign when needed. Its
-  // expiry is the record's, verbatim, which a retry reads (audit M14).
-  const ticket: Ticket = { ...record, kind: "multipart", parts: [] };
-  for (let part = 1; part <= record.partCount; part++) entry.landed.add(part);
-  const upload = newUpload(ticket, entry, unlock, true);
+  // expiry is the record's, verbatim, which a retry reads (audit M14). A single PUT is its one part (M14-C14).
+  const ticket: Ticket = isMultipart(record)
+    ? { ...record, kind: "multipart", parts: [] }
+    : { ...record, kind: "single" };
+  for (let part = 1; part <= (record.partCount || 1); part++) entry.landed.add(part);
+  const upload = newUpload(ticket, entry, unlock, true, true);
   entry.upload = upload;
   // Settled once this run ends, a start over included.
   await job.runUpload(upload).finally(job.idle);
@@ -176,24 +158,37 @@ async function checkAgain(job: Job, run: (job: Job) => Promise<CloudropError | n
   return { refused: await refused, outcomes: await allSettled(job.entries) };
 }
 
-/** resume(upload, file, options?): a job of one file, its route and metadata from the record (M3-U76). */
+/**
+ * resume(upload, file?, options?): a job of one file, its route and metadata from the record (M3-U76). Without a file,
+ * on a client with a source store, the file is the one that store kept (M14-C13).
+ */
 export function resumeJob(
   context: UploadContext,
   upload: unknown,
   file: unknown,
   options: unknown,
 ): UploadJob<unknown> {
-  const id = tryRead(() => (upload as { id?: unknown } | null | undefined)?.id);
+  const listed = upload as { id?: unknown; name?: unknown } | null | undefined;
+  const [id, name] = tryRead(() => [listed?.id, listed?.name]) ?? [];
+  const picked = file instanceof File ? file : undefined;
+  // Until the kept file is read, the job shows the listing's name.
+  const shown = picked ?? (file === undefined && context.sources.enabled ? new File([], String(name ?? "")) : null);
   // The options as start() reads them. The route and the metadata come from the record once it is read.
   const args =
-    typeof id === "string" && file instanceof File
-      ? readArguments("resume", file, options)
-      : fail(invalidInput("Pass resume() an upload from resumable() and the File the user picked again."));
+    typeof id === "string" && shown
+      ? readArguments("resume", shown, options)
+      : fail(
+          invalidInput(
+            "Pass resume() an upload from resumable() and the File the user picked again; the file can be left out only on a client with persist.sources.",
+          ),
+        );
+  // A resume sends one file as it is: the steps before /upload are start()'s.
+  if (args.data) args.data.pipeline = null;
   // Until a check passes the job has no route or metadata to ask /upload with, so a retry of the refused file checks
   // again; once one passed, a retry is any job's (M3-U90).
   let checksPassed = false;
   const run = (job: Job) => {
-    const resumed = resumeRun(job, id as string, () => {
+    const resumed = resumeRun(job, id as string, picked, () => {
       checksPassed = true;
     });
     // The file's run is the whole of it, checks to settling: a retry() meanwhile waits for all of it (M3-U90, M4-F5).

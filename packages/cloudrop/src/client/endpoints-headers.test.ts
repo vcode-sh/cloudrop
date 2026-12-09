@@ -121,3 +121,30 @@ describe("the headers option", () => {
     );
   });
 });
+
+describe("the credentials option", () => {
+  /** The `credentials` each request to the server was sent with, by endpoint. */
+  async function sentWith(options: ClientOptions) {
+    const modes: string[] = [];
+    const fixture = clientFixture(
+      { files },
+      { fault: (call) => void (call.label.startsWith("POST") && modes.push(`${call.label} ${call.init.credentials}`)) },
+    );
+    await createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, ...options }).upload(
+      "files",
+      note(),
+    );
+    return modes;
+  }
+
+  it.each([
+    { name: "sends cookies by default, as before 1.1", options: {}, mode: "include" },
+    {
+      name: "sends none when the app signs in with headers alone",
+      options: { credentials: "omit" as const },
+      mode: "omit",
+    },
+  ])("$name", async ({ options, mode }) => {
+    expect(await sentWith(options)).toEqual([`POST /upload ${mode}`, `POST /complete ${mode}`]);
+  });
+});
