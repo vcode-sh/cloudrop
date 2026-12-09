@@ -253,11 +253,12 @@ interface FileSkip {
 }
 
 // @public
-interface FileSnapshot<R> {
+interface FileSnapshot<R, TFileMetadata = unknown> {
     bytes: number;
     // (undocumented)
     error: CloudropError | null;
     eta: number | null;
+    fileMetadata?: TFileMetadata;
     id: string;
     // (undocumented)
     name: string;
@@ -491,7 +492,7 @@ export type UploadHooksOptions<TCloudrop extends InferableCloudrop> = ClientOpti
 };
 
 // @public
-export interface UploadItem<R> extends FileSnapshot<R> {
+export interface UploadItem<R, TFileMetadata = unknown> extends FileSnapshot<R, TFileMetadata> {
     // (undocumented)
     abort(): void;
     // (undocumented)
@@ -519,7 +520,9 @@ interface UploadJob<R> {
 // @public (undocumented)
 interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     beforeStart?: (context: {
-        files: readonly FileInput<TFileMetadata>[];
+        files: readonly (FileInput<TFileMetadata> & {
+            id: string;
+        })[];
         signal: AbortSignal;
     }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
     chunkConcurrency?: number;
@@ -529,6 +532,7 @@ interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     // Warning: (ae-forgotten-export) The symbol "Answer" needs to be exported by the entry point react.d.ts
     // Warning: (ae-forgotten-export) The symbol "PreparedFile" needs to be exported by the entry point react.d.ts
     prepareFile?: (file: File, context: {
+        id: string;
         index: number;
         total: number;
         signal: AbortSignal;
@@ -581,13 +585,14 @@ export interface UseUploadOptions<TMetadata, R = unknown, TFileMetadata = unknow
     onUploaded?: (file: Extract<FileOutcome<R>, {
         status: "done";
     }>) => void;
+    scope?: string;
 }
 
 // @public (undocumented)
 export interface UseUploadResult<R, TName extends string, TMetadata, TFileMetadata = unknown> {
     abort(): void;
     clear(): void;
-    files: readonly UploadItem<R>[];
+    files: readonly UploadItem<R, TFileMetadata>[];
     // (undocumented)
     getDropProps(): DropProps;
     // (undocumented)
@@ -600,8 +605,9 @@ export interface UseUploadResult<R, TName extends string, TMetadata, TFileMetada
     retry(): Promise<void>;
     startError: CloudropError | null;
     totals: JobSnapshot<R>["totals"];
-    upload(files: File | ArrayLike<File | FileInput<TFileMetadata>> | null, options?: {
+    upload(files: File | ArrayLike<File | FileInput<TFileMetadata>> | null, options?: Partial<PipelineOptions<TFileMetadata>> & {
         metadata?: TMetadata;
+        signal?: AbortSignal;
     }): Promise<UploadResult<R> | null>;
 }
 

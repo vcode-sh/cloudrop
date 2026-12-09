@@ -296,7 +296,7 @@ export interface CloudropOptions<TRoutes extends Record<string, Route>> extends 
     routes: TRoutes;
     secret?: string | readonly string[];
     storage?: StorageDriver;
-    trustedOrigins?: readonly string[];
+    trustedOrigins?: readonly string[] | TrustedOriginCheck;
     verifyConcurrency?: number;
 }
 
@@ -348,6 +348,22 @@ export type CloudropServerEvent = {
     completedCount: number;
     replayedCount: number;
     failedCount: number;
+    durationMs: number;
+} | {
+    type: "sign.completed";
+    route: string;
+    fileId: string;
+    kind: "single" | "parts";
+    partCount: number;
+    deferredCreated: boolean;
+    durationMs: number;
+} | {
+    type: "request.refused";
+    endpoint: Endpoint | null;
+    route: string | null;
+    code: CloudropErrorCode;
+    status: number;
+    retryable: boolean;
     durationMs: number;
 };
 
@@ -561,6 +577,9 @@ const DENIED: unique symbol;
 
 // @public
 export type EndedStatus = "aborted" | "rejected" | "failed" | "expired" | "deleted";
+
+// @public
+export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort" | "abort-batch";
 
 // @public
 interface ErasedCompletion {
@@ -1073,6 +1092,8 @@ export interface RouteDefinition {
     maxSize: Size;
     // (undocumented)
     metadata?: StandardSchema;
+    // (undocumented)
+    multipartThreshold?: Size;
     // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -1129,6 +1150,7 @@ export interface RoutePolicy<TAuth extends object, TSchema extends StandardSchem
     maxFiles?: number;
     maxSize: Size;
     metadata?: TSchema;
+    multipartThreshold?: Size;
     replace?: boolean;
     tokenTtlSeconds?: number;
     urlTtlSeconds?: number;
@@ -1430,6 +1452,9 @@ export type Transition = {
     changed: false;
     record: FileRecord | null;
 };
+
+// @public
+export type TrustedOriginCheck = (origin: string, request: Request) => Awaitable<boolean>;
 
 // @public
 export function unauthorized(message?: string, options?: {

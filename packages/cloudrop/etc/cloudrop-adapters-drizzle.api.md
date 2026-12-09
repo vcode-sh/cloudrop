@@ -869,6 +869,8 @@ interface RouteDefinition {
     //
     // (undocumented)
     metadata?: StandardSchema;
+    // (undocumented)
+    multipartThreshold?: Size;
     // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point drizzle.d.ts
     //
     // (undocumented)
@@ -920,6 +922,7 @@ interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | und
     maxFiles?: number;
     maxSize: Size;
     metadata?: TSchema;
+    multipartThreshold?: Size;
     replace?: boolean;
     tokenTtlSeconds?: number;
     urlTtlSeconds?: number;

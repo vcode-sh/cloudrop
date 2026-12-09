@@ -43,8 +43,8 @@ checked when `createCloudrop` runs too, so a dev server fails as soon as the ser
 | `routes` | The upload routes, by name. At least one. A name uses letters, digits, `-` and `_`, at most 64. | |
 | `secret` | The secret that signs upload tokens: text of at least 32 characters, or a list of them (see [Rotate the secret](#rotate-the-secret)). | env `CLOUDROP_SECRET` |
 | `basePath` | Where the handler is mounted. A leading slash, no trailing slash, no query. | `"/api/cloudrop"` |
-| `trustedOrigins` | Exact origins, such as `"https://app.example.com"`, that may call the handler from another origin (see [Origins](#origins)). Never `"*"` or a pattern such as `"https://*.example.com"`. | `[]` |
-| `multipartThreshold` | Files larger than this go in parts. Bytes or a size such as `"64MB"`. | 64 MiB |
+| `trustedOrigins` | Exact origins, such as `["https://app.example.com"]`, or a predicate `(origin, request) => boolean \| Promise<boolean>` for dynamic subdomains/LAN origins (see [Origins](#origins)). Static lists never take `"*"` or wildcard patterns. | `[]` |
+| `multipartThreshold` | Files larger than this go in parts. Bytes or a size such as `"64MB"`. Routes can override it per route. | 64 MiB |
 | `plugins` | Plugins with server hooks (see [Hooks](#hooks)). | `[]` |
 | `logger` | Where failures inside the handler and configuration warnings go: any object with `error(message, error)` and `warn(message)`, such as `console` or a pino logger. | `console` |
 | `store` | A database store, such as `sqlStore(...)` from `cloudrop/adapters/sql` (see [Database store](store.md)). | none: stateless |
@@ -830,6 +830,8 @@ createCloudrop({
 | `upload.complete_failed` | A file's completion failed. | `fileId` (null when the token did not verify), `owner`, `stage`, `code`, `retryable`, `busy`, `cause` (what a callback or the store threw), `durationMs` |
 | `upload.aborted` | An upload ended without a file. | `fileId`, `reason`: `"aborted"`, `"rejected"`, `"failed"` or `"expired"` |
 | `batch_complete.finished` | A `/complete-batch` was answered; each of its files also had its own event. | `completedCount`, `replayedCount`, `failedCount`, `durationMs` |
+| `sign.completed` | A `/sign` succeeded (single renewal or multipart parts). | `fileId`, `kind` (`"single"` or `"parts"`), `partCount`, `deferredCreated`, `durationMs` |
+| `request.refused` | Any non-2xx refusal not already reported by `upload.complete_failed` (origin, body cap, `/upload` `authorize`/`admit`/rate limit, `/sign`, `/complete-batch`, `/abort`). | `endpoint`, `route` (known route name or `null`), `code`, `status`, `retryable`, `durationMs` |
 
 `stage` says where a completion failed: `"token"`, `"row"` (the store's row had ended, or another request held it),
 `"verify"` (the bucket), `"after_verify"` (a plugin), `"claim"`, `"on_complete"` or `"store"`. `busy` is true when
@@ -837,8 +839,8 @@ another request is completing the file, which is no failure of the file. `owner`
 without one.
 
 `onEvent` cannot break an answer: a throw or a rejected promise is logged and dropped, and no answer waits for it. An
-event never carries a token, a signed URL or a credential. An `/upload` refused as a whole, such as by `authorize`,
-emits nothing. A minor release may add an event type or a field: keep a `default` branch.
+event never carries a token, a signed URL or a credential. A minor release may add an event type or a field: keep a
+`default` branch.
 
 ## Mounting the handler
 

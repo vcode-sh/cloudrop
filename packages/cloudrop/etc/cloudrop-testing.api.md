@@ -745,11 +745,12 @@ interface FileSkip {
 }
 
 // @public
-interface FileSnapshot<R> {
+interface FileSnapshot<R, TFileMetadata = unknown> {
     bytes: number;
     // (undocumented)
     error: CloudropError | null;
     eta: number | null;
+    fileMetadata?: TFileMetadata;
     id: string;
     // (undocumented)
     name: string;
@@ -1206,6 +1207,8 @@ interface RouteDefinition {
     //
     // (undocumented)
     metadata?: StandardSchema;
+    // (undocumented)
+    multipartThreshold?: Size;
     // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point testing.d.ts
     //
     // (undocumented)
@@ -1269,6 +1272,7 @@ interface RoutePolicy<TAuth extends object, TSchema extends StandardSchema | und
     maxFiles?: number;
     maxSize: Size;
     metadata?: TSchema;
+    multipartThreshold?: Size;
     replace?: boolean;
     tokenTtlSeconds?: number;
     urlTtlSeconds?: number;
@@ -1648,7 +1652,9 @@ interface UploadJob<R> {
 // @public (undocumented)
 interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     beforeStart?: (context: {
-        files: readonly FileInput<TFileMetadata>[];
+        files: readonly (FileInput<TFileMetadata> & {
+            id: string;
+        })[];
         signal: AbortSignal;
     }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
     chunkConcurrency?: number;
@@ -1658,6 +1664,7 @@ interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     // Warning: (ae-forgotten-export) The symbol "Answer" needs to be exported by the entry point testing.d.ts
     // Warning: (ae-forgotten-export) The symbol "PreparedFile" needs to be exported by the entry point testing.d.ts
     prepareFile?: (file: File, context: {
+        id: string;
         index: number;
         total: number;
         signal: AbortSignal;

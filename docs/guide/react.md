@@ -635,20 +635,21 @@ Every other code and what it means: [Errors](errors.md).
 
 ## What the hooks return
 
-`useUpload(route, options?)`. Options: `metadata`, `multiple` (default `false`), `accept`, `onUploaded(file)` and
-`onError(error)` ([When a file ends](#when-a-file-ends-and-refused-starts)), and the client's steps before the upload,
-used by every upload of the hook: `prepareFile`, `prepareConcurrency`, `beforeStart`, `chunkSize` and
-`chunkConcurrency` ([Before the upload](client.md#before-the-upload-prepare-skip-and-chunk)). A file they skip shows
-`status: "skipped"` with its `skip`, and calls neither `onUploaded` nor `onError`.
+`useUpload(route, options?)`. Options: `scope` (isolates state, controls and callbacks per container such as a gallery
+or album; hooks without a scope share per route), `metadata`, `multiple` (default `false`), `accept`,
+`onUploaded(file)` and `onError(error)` ([When a file ends](#when-a-file-ends-and-refused-starts)), and the client's
+steps before the upload, used by every upload of the hook: `prepareFile`, `prepareConcurrency`, `beforeStart`,
+`chunkSize` and `chunkConcurrency` ([Before the upload](client.md#before-the-upload-prepare-skip-and-chunk)). A file
+they skip shows `status: "skipped"` with its `skip`, and calls neither `onUploaded` nor `onError`.
 
 | Field | What it is |
 | --- | --- |
-| `files` | Every file of the route's uploads, in start order, with its own `pause`, `resume`, `abort` and `retry`. |
+| `files` | Every file of the route (or `(route, scope)`) uploads, in start order, with `fileMetadata` when set and its own `pause`, `resume`, `abort` and `retry`. |
 | `totals` | `bytes`, `size`, `progress`, `speed`, `eta`, `done`, `failed`, `aborted`, `skipped` and `count` across those uploads. |
 | `isUploading` | True while a file is preparing, queued, uploading or completing. A paused file is not uploading. |
 | `isDragOver` | True while files are dragged over the element that has `getDropProps()`. |
-| `startError` | The route's last start refused before it had a file row, or `null`; cleared by its next start and by `clear()`. |
-| `upload(files, { metadata }?)` | Starts one upload; resolves with its `UploadResult`, or `null` for no file. |
+| `startError` | The last start refused before it had a file row, or `null`; cleared by its next start and by `clear()`. |
+| `upload(files, options?)` | Starts one upload (`metadata`, `signal`, and per-call pipeline overrides such as `{ beforeStart: undefined }`); resolves with its `UploadResult`, or `null` for no file. |
 | `getInputProps()` | `type`, `multiple`, `accept` and `onChange` for an `<input>`. |
 | `getDropProps()` | `onDragEnter`, `onDragOver`, `onDragLeave` and `onDrop` for any element. |
 | `pause()`, `resume()`, `abort()` | Pause, un-pause or cancel every file in `files`, as each file's own control does. |

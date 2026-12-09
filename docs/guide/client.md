@@ -273,10 +273,13 @@ const job = client.start("photos", files, {
   (`{ reason, data }` as you gave it), and its outcome's `error` is `ABORTED` with `details.reason` `"skipped"`. A
   skip is no error of the job: `error` of the result stays `null` when every other file ended done. `upload()` of one
   file that is skipped answers that `ABORTED` error.
-- **`chunkSize`** sends the files in chunks of that many, each through its own `prepareFile` calls, `beforeStart`
-  and `/upload`, inside the one job: the first files upload while later chunks are still prepared. Two chunks are
-  prepared and asked for at a time (`chunkConcurrency`, 1 to 6). Without it every file goes through one `/upload`,
-  which the route's `maxFiles` and the server's body limit (`maxBodyBytes`) bound.
+- **`chunkSize`** sends the files in chunks of that many, each through its own `prepareFile` calls (with `id`, `index`,
+  `total`, `signal`), `beforeStart` (with `id`) and `/upload`, inside the one job: the first files upload while later
+  chunks are still prepared. At most `chunkSize * chunkConcurrency` (`chunkConcurrency` 1 to 6, default 2) files are
+  open at once — later chunks wait for earlier files to settle before preparing or presigning, keeping URLs fresh and
+  cancels bounded (multi-file cancels batch through `POST /abort-batch`, falling back to `/abort` on 1.0 servers).
+  Without `chunkSize` every file goes through one `/upload`, which the route's `maxFiles` and the server's body limit
+  (`maxBodyBytes`) bound.
 - **A chunk whose `/upload` is refused** fails its own files, and the other chunks go on. One refusal is taken for the
   whole job: an error that is not retryable and is not about that request's size (`TOO_MANY_FILES`,
   `BODY_TOO_LARGE`), such as `UNAUTHORIZED`. The files of the chunks not yet asked then fail with that error, neither

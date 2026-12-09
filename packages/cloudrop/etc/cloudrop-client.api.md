@@ -4,6 +4,20 @@
 
 ```ts
 
+// @public
+export interface AbortBatchRequest {
+    // (undocumented)
+    keep?: boolean;
+    // (undocumented)
+    tokens: string[];
+}
+
+// @public (undocumented)
+export interface AbortBatchResponse {
+    // (undocumented)
+    ids: string[];
+}
+
 // @public (undocumented)
 export interface AbortRequest {
     keep?: boolean;
@@ -214,7 +228,7 @@ export interface DeferredMultipartTicket extends TicketFields {
 }
 
 // @public
-export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort";
+export type Endpoint = "upload" | "sign" | "complete" | "complete-batch" | "abort" | "abort-batch";
 
 // @public (undocumented)
 export interface ErrorBody {
@@ -306,11 +320,12 @@ export interface FileSkip {
 }
 
 // @public
-export interface FileSnapshot<R> {
+export interface FileSnapshot<R, TFileMetadata = unknown> {
     bytes: number;
     // (undocumented)
     error: CloudropError | null;
     eta: number | null;
+    fileMetadata?: TFileMetadata;
     id: string;
     // (undocumented)
     name: string;
@@ -608,7 +623,9 @@ export interface UploadJob<R> {
 // @public (undocumented)
 export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     beforeStart?: (context: {
-        files: readonly FileInput<TFileMetadata>[];
+        files: readonly (FileInput<TFileMetadata> & {
+            id: string;
+        })[];
         signal: AbortSignal;
     }) => Answer<readonly (PreparedFile<TFileMetadata> | undefined)[]>;
     chunkConcurrency?: number;
@@ -617,6 +634,7 @@ export interface UploadOptions<TMetadata = unknown, TFileMetadata = unknown> {
     prepareConcurrency?: number;
     // Warning: (ae-forgotten-export) The symbol "Answer" needs to be exported by the entry point client.d.ts
     prepareFile?: (file: File, context: {
+        id: string;
         index: number;
         total: number;
         signal: AbortSignal;

@@ -85,8 +85,24 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
   so it cannot carry prose or a key. `CloudropError.toJSON()` keeps `retryAfter`, which a spread copy loses
   (`M14-F1` to `M14-F3`). Guide: [Details](https://github.com/vcode-sh/cloudrop/blob/main/docs/guide/errors.md#details).
 - **`onEvent`:** `createCloudrop({ onEvent })` is told, as data, of each `/upload` answered, file completed,
-  completion failed and at which stage, and upload ended. It cannot break an answer, and an event never carries a
-  token or a signed URL (`M14-F11`, `M14-S8`).
+  completion failed and at which stage, upload ended, `/sign` completed (`sign.completed`, including lazy deferred
+  multipart creation), and non-2xx request refused (`request.refused`, for handler and endpoint refusals not already
+  reported by `upload.complete_failed`). It cannot break an answer, and an event never carries a token or a signed URL
+  (`M14-F11`, `M14-S8`, `M14-R6`).
+- **Dynamic `trustedOrigins`:** `trustedOrigins` now accepts a predicate `(origin, request) => boolean | Promise<boolean>`
+  (`TrustedOriginCheck`) alongside static origin lists, for multi-tenant subdomains and local-network dev origins. Every
+  candidate is checked with `isExactOrigin` before calling the predicate, echoed verbatim (never `*`), and predicate
+  errors fail closed with `500 SERVER_ERROR` (`M14-R4`).
+- **Per-route `multipartThreshold`:** `route({ multipartThreshold })` overrides `createCloudrop`'s global threshold per
+  route (`M14-R6`).
+- **`POST /abort-batch` & `chunkSize` backpressure:** Multi-chunk jobs pace chunk preparation and `/upload` calls to at
+  most `chunkSize * chunkConcurrency` open files at once, avoiding presigning an entire 1,500-file queue upfront or
+  triggering URL expiry storms. Multi-file cancels on clients with `batchComplete` or `chunkSize` batch through
+  `POST /abort-batch` (up to 100 tokens per call, with automatic `404` fallback to `/abort` for 1.0 servers) (`M14-R5`).
+- **React `scope`, per-call overrides & snapshot `fileMetadata`:** `useUpload(route, { scope })` isolates state and
+  controls per container, `useUpload().upload(files, options)` accepts per-call `signal` and pipeline overrides
+  (including `{ beforeStart: undefined }`), `FileSnapshot` / `UploadItem` expose `fileMetadata`, and `prepareFile` /
+  `beforeStart` receive each file's stable snapshot `id` (`M14-R6`).
 - **Lifetimes per route:** `tokenTtlSeconds` (5 minutes to 7 days, default 24 hours), `urlTtlSeconds` (1 minute to
   1 hour, default 15 minutes), and `confirmationRetryWindowMs`: how long a file whose completion failed may be tried
   again before the upload is ended as expired and its reserved bytes freed. `api.expireUpload(id)` ends one unfinished
@@ -130,8 +146,8 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
 
 ### Changed
 
-- **Sizes.** `cloudrop/client` is 19.08 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.2 kB, `cloudrop/persistence`
-  1.04 kB; the server bundled is 35.39 kB (30.94 kB), and 58.44 kB with `sqlStore` (47.92 kB). The ceilings of the
+- **Sizes.** `cloudrop/client` is 19.77 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.24 kB, `cloudrop/persistence`
+  1.04 kB; the server bundled is 35.98 kB (30.94 kB), and 59.04 kB with `sqlStore` (47.92 kB). The ceilings of the
   entries that grew were raised to about 25% over these (`M14-R1`).
 - **The store's code shape is version 2.** A store built by a 1.0.x copy of cloudrop beside a 1.1 server is refused as
   installed twice, as any second copy is. Install cloudrop once (`M14-R2`).

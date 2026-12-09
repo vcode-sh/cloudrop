@@ -621,6 +621,8 @@ interface RouteDefinition {
     //
     // (undocumented)
     metadata?: StandardSchema;
+    // (undocumented)
+    multipartThreshold?: Size;
     // Warning: (ae-forgotten-export) The symbol "ErasedCompletion" needs to be exported by the entry point plugins.d.ts
     //
     // (undocumented)
