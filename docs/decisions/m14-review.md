@@ -8,7 +8,7 @@ Rulings made while the parts of 1.1.0 were put together and reviewed before rele
 - **Decision:** The ceilings in `scripts/size-limit.config.ts` that 1.1.0's features reach are raised to about 25% over
   the size measured for the release, as the owner set them for 1.0 (`M12-P1`). The owner said so again for this
   release (2026-12-09): a ceiling is raised rather than a feature cut. Measured 2026-12-09, with
-  the new ceiling: `cloudrop/client` 18.62 kB (14.33 kB in 1.0.1), 18 to 23 kB; `cloudrop` summed 49.89 kB, 60 to
+  the new ceiling: `cloudrop/client` 18.67 kB (14.33 kB in 1.0.1), 18 to 23 kB; `cloudrop` summed 49.89 kB, 60 to
   63 kB; `cloudrop (bundled)` 35.06 kB, 40 to 44 kB; `cloudrop + adapters/sql (bundled)` 57.18 kB, 60 to 72 kB;
   `cloudrop/adapters/sql` 31.5 kB, 32 to 40 kB; `cloudrop/adapters/drizzle` 33.4 kB, 34 to 42 kB;
   `cloudrop/adapters/prisma` 31 kB, 32 to 39 kB; `cloudrop/store` 17.05 kB, 20 to 22 kB. `cloudrop/persistence`

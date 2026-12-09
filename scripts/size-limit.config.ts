@@ -121,7 +121,7 @@ export default [
   // (M3-U91), 11.03 kB after M4a (M4-F23), 11.09 kB after the /upload idempotency key (M5-T104), 11.3 kB after
   // discard() (M3-U93), 11.32 kB once it sends `keep` (M3-U94). Measured 2026-11-21 for 0.6.0: 13.48 kB.
   // 14.33 kB at 1.0.1. 1.1.0's pre-upload pipeline, batched completion, file sources, single-PUT records and deferred
-  // tickets bring it to 18.62 kB, measured 2026-12-09: the owner said the ceiling is raised rather than the work cut,
+  // tickets bring it to 18.67 kB, measured 2026-12-09: the owner said the ceiling is raised rather than the work cut,
   // so it goes from 18 to 23 kB, about 25% over the measured size as the others are (M14-R1).
   {
     name: "cloudrop/client",

@@ -127,7 +127,7 @@ prepares, uploads and confirms in a stream. Everything is additive: a 1.0.x clie
 
 ### Changed
 
-- **Sizes.** `cloudrop/client` is 18.62 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.02 kB, `cloudrop/persistence`
+- **Sizes.** `cloudrop/client` is 18.67 kB gzip (14.33 kB in 1.0.1), `cloudrop/react` 3.02 kB, `cloudrop/persistence`
   0.77 kB; the server bundled is 35.06 kB (30.94 kB), and 57.18 kB with `sqlStore` (47.92 kB). The ceilings of the
   entries that grew were raised to about 25% over these (`M14-R1`).
 - **The store's code shape is version 2.** A store built by a 1.0.x copy of cloudrop beside a 1.1 server is refused as
