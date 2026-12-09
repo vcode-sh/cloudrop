@@ -44,7 +44,25 @@ interface Run {
   stop: AbortController;
 }
 
-const expiresSoon = (target: SignedRequest): boolean => Date.parse(target.expiresAt) - Date.now() < RENEW_MARGIN_MS;
+/** Observed receipt time and apparent TTL for URLs parsed from /upload or /sign, to avoid proactive renewal storms. */
+const observed = new WeakMap<SignedRequest, { at: number; ttl: number }>();
+
+/** Records when a signed URL arrived from the server so short URL TTLs or fast client clocks don't storm /sign. */
+export function noteSigned(target: SignedRequest): void {
+  const at = Date.now();
+  observed.set(target, { at, ttl: Date.parse(target.expiresAt) - at });
+}
+
+function expiresSoon(target: SignedRequest): boolean {
+  const now = Date.now();
+  const remaining = Date.parse(target.expiresAt) - now;
+  const seen = observed.get(target);
+  if (!seen) return remaining < RENEW_MARGIN_MS;
+  // Client clock >= URL TTL ahead of the server: try the fresh URL first and renew reactively if the bucket refuses it.
+  if (seen.ttl <= 0) return now - seen.at >= 30_000;
+  const margin = Math.min(RENEW_MARGIN_MS, Math.max(5_000, Math.floor(seen.ttl / 3)));
+  return remaining < margin;
+}
 
 /**
  * A /sign failure, seen as the outcome of a part's attempt so one budget covers both. A wait past the backoff's cap
@@ -102,6 +120,7 @@ function signAhead(run: Run, partNumber: number): Promise<CloudropError | null> 
 
 async function urlFor(run: Run, partNumber: number, renew: boolean): Promise<Result<SignedRequest>> {
   let known = run.sender.urls.get(partNumber);
+  let fetched = false;
   // A batch that did not include this part (another worker started it) is followed by one that does. A third pass
   // would mean a /sign answer that leaves the part out, which answers.ts refuses: stop rather than spin.
   for (let pass = 1; known === undefined; pass++) {
@@ -109,8 +128,9 @@ async function urlFor(run: Run, partNumber: number, renew: boolean): Promise<Res
     const error = await signAhead(run, partNumber);
     if (error) return fail(error);
     known = run.sender.urls.get(partNumber);
+    fetched = true;
   }
-  if (!renew && !expiresSoon(known)) return ok(known);
+  if (!renew && (fetched || !expiresSoon(known))) return ok(known);
   const renewed = await run.sender.sign([partNumber]);
   if (renewed.error) return renewed;
   const [part] = renewed.data;

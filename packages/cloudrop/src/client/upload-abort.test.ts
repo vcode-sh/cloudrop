@@ -103,4 +103,31 @@ describe("upload, when it fails after /upload", () => {
       pending: fixture.server.fake.pendingUploads(),
     }).toEqual({ error: { code: "UPLOAD_REJECTED", retryable: false }, last: "POST /abort", completes: 0, pending: 0 });
   });
+
+  it("stops retrying /upload and lets close({ abort: true }) resolve when all files are aborted individually", async () => {
+    let asks = 0;
+    const firstAsked = Promise.withResolvers<void>();
+    const fixture = clientFixture(
+      { files },
+      {
+        fault: (call) => {
+          if (call.label !== "POST /upload") return undefined;
+          asks++;
+          firstAsked.resolve();
+          return new Response(null, { status: 503, headers: { "retry-after": "5" } });
+        },
+      },
+    );
+    const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
+    const job = client.start("files", [small(), small()]);
+    await firstAsked.promise;
+    for (const file of job.files) file.abort();
+    await client.close({ abort: true });
+    const { data } = await job.done;
+
+    expect({ asks, statuses: data?.files.map((f) => f.status) }).toEqual({
+      asks: 1,
+      statuses: ["aborted", "aborted"],
+    });
+  });
 });

@@ -33,7 +33,7 @@ export function createInvalidationCoalescer<TKey = string>({
 
   const fire = () => {
     // Nobody awaits a run triggered by a timer or delayMs <= 0: surface rejections as uncaught errors.
-    flush().catch((error) =>
+    runOnce().catch((error) =>
       setTimeout(() => {
         throw error;
       }),
@@ -47,27 +47,29 @@ export function createInvalidationCoalescer<TKey = string>({
     timer = setTimeout(fire, delayMs);
   };
 
-  async function flush(): Promise<void> {
+  async function runOnce(): Promise<void> {
     clearTimeout(timer);
     timer = undefined;
-    // Wait for any in-flight run, then also flush keys scheduled while it was running.
-    while (running || asked) {
-      if (running) {
-        await running;
-        continue;
+    if (!asked) return;
+    const keys = [...pending];
+    pending = new Set();
+    asked = false;
+    running = (async () => {
+      try {
+        await run(keys);
+      } finally {
+        running = null;
+        if (asked) wait();
       }
-      const keys = [...pending];
-      pending = new Set();
-      asked = false;
-      running = (async () => {
-        try {
-          await run(keys);
-        } finally {
-          running = null;
-          if (asked) wait();
-        }
-      })();
-      await running;
+    })();
+    await running;
+  }
+
+  async function flush(): Promise<void> {
+    // Wait for any in-flight run, then drain keys scheduled before or during it (clearing any timer armed in finally).
+    while (running || asked) {
+      if (running) await running;
+      else await runOnce();
     }
   }
 

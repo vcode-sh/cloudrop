@@ -80,8 +80,14 @@ export function newUpload(
   probe = false,
   issuedAt: number = Date.now(),
 ): Upload {
-  // A single PUT is part 1 of 1, so one routine sends both kinds; one rebuilt from its record has no URL yet.
-  const signed = ticket.kind === "multipart" ? ticket.parts : ticket.put ? [{ partNumber: 1, ...ticket.put }] : [];
+  // A single PUT is part 1 of 1, so one routine sends both kinds; keep the original SignedRequest object identity so
+  // parts.ts's WeakMap preserves its observed receipt time for short-TTL routes.
+  const entries: [number, SignedRequest][] =
+    ticket.kind === "multipart"
+      ? ticket.parts.map((part) => [part.partNumber, part])
+      : ticket.put
+        ? [[1, ticket.put]]
+        : [];
   return {
     ticket,
     entry,
@@ -94,7 +100,7 @@ export function newUpload(
     saved,
     unstarted: ticket.kind === "multipart" && ticket.deferred === true,
     probe,
-    urls: new Map(signed.map((part) => [part.partNumber, part])),
+    urls: new Map(entries),
   };
 }
 

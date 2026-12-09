@@ -118,4 +118,32 @@ describe("indexedDbBlobStore", () => {
     expect(await store.has?.("a", mine)).toBe(true);
     expect((await store.get("a", mine))?.name).toBe("a.txt");
   });
+
+  it("evicts oldest files across namespaces, rejects invalid limits, and recovers from a sync open() throw", async () => {
+    expect(() => indexedDbBlobStore({ maxFiles: 0 })).toThrow(expect.objectContaining({ code: "INVALID_CONFIG" }));
+    expect(() => indexedDbBlobStore({ maxTotalBytes: Number.NaN })).toThrow(
+      expect.objectContaining({ code: "INVALID_CONFIG" }),
+    );
+    const db = fakeIndexedDb();
+    let blocked = true;
+    vi.stubGlobal("indexedDB", {
+      open: (name: string, version: number) => {
+        if (blocked) {
+          blocked = false;
+          throw new DOMException("blocked", "SecurityError");
+        }
+        return db.indexedDB.open(name, version);
+      },
+    });
+    const store = indexedDbBlobStore({ maxFiles: 2 });
+    await expect(store.has?.("a", mine)).rejects.toMatchObject({ name: "SecurityError" });
+    await store.put("a", file("a.txt", 4), context);
+    await store.put("b", file("b.txt", 4), { namespace: "user-2", route: "photos" });
+    await store.put("c", file("c.txt", 4), context);
+
+    expect({
+      mine: await keptOf(store, ["a", "c"]),
+      theirs: await keptOf(store, ["b"], { namespace: "user-2" }),
+    }).toEqual({ mine: [null, "c.txt"], theirs: ["b.txt"] });
+  });
 });

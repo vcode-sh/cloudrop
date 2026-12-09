@@ -19,7 +19,7 @@ export interface UploadContext {
    * batches (confirm.ts). Never takes the caller's signal: a cancel must not cut off a completion the server may
    * finish.
    */
-  confirm(upload: Upload): Promise<Result<CompleteResponse<unknown>>>;
+  confirm: ((upload: Upload) => Promise<Result<CompleteResponse<unknown>>>) & { drain?(route: string): void };
   put: PutObject;
   /** The client's connection slots: every bucket PUT holds one (spec §4.4). */
   pool: Pool;

@@ -262,4 +262,42 @@ describe("complete", () => {
       parts: [1, 2],
     });
   });
+
+  it("keeps typed error.details fields and strips unknown or wrong-type fields on /upload and /complete-batch", async () => {
+    const dirty = {
+      reason: "album_full",
+      limit: 50,
+      actual: 51,
+      unit: "files",
+      scope: "album",
+      extra: "drop-me",
+    };
+    const wrongTypes = { reason: 42, limit: "50", actual: Number.POSITIVE_INFINITY, unit: null, scope: {} };
+    const { endpoints } = setup({
+      fault: (call) =>
+        call.label === "POST /upload"
+          ? Response.json(
+              { error: { code: "QUOTA_EXCEEDED", message: "Full.", retryable: false, details: dirty } },
+              { status: 403 },
+            )
+          : Response.json({
+              results: [
+                {
+                  kind: "failed",
+                  error: { code: "FORBIDDEN", message: "Locked.", retryable: false, details: wrongTypes },
+                },
+              ],
+            }),
+    });
+    const up = await endpoints.start("files", [{ file: png }], undefined, KEY, live());
+    const batch = await endpoints.completeBatch(["tok"]);
+
+    expect({
+      upload: up.error?.details,
+      batch: batch.data?.[0]?.error?.details,
+    }).toEqual({
+      upload: { reason: "album_full", limit: 50, actual: 51, unit: "files", scope: "album" },
+      batch: undefined,
+    });
+  });
 });

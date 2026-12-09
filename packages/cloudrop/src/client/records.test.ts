@@ -199,4 +199,12 @@ describe("store failures", () => {
     expect(failed).toMatchObject({ data: null, error: BROWSER_STORAGE_ERROR });
     expect(await records.list("user-1")).toEqual({ data: [SAVED], error: null });
   });
+
+  it("reopens transparently when Safari/WebKit silently closes the cached IDB connection", async () => {
+    const records = storeAt();
+    records.save(SAVED);
+    await afterQueued(records);
+    fake.closeConnections(false);
+    expect(await records.list("user-1")).toEqual({ data: [SAVED], error: null });
+  });
 });

@@ -17,6 +17,7 @@ import {
 } from "../protocol/types.ts";
 import { isCount } from "./arguments.ts";
 import type { Ticket } from "./endpoints.ts";
+import { noteSigned } from "./parts.ts";
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value));
@@ -40,13 +41,14 @@ export const isPartPlan = (size: number, partSize: number, partCount: number): b
   partCount === countParts(size, partSize);
 
 function isSignedRequest(value: unknown): value is SignedRequest {
-  return (
+  const valid =
     isPlainObject(value) &&
     isString(value.url) &&
     isPlainObject(value.headers) &&
     Object.values(value.headers).every(isString) &&
-    isTime(value.expiresAt)
-  );
+    isTime(value.expiresAt);
+  if (valid) noteSigned(value as unknown as SignedRequest);
+  return valid;
 }
 
 function isSignedPart(value: unknown, isWanted: (partNumber: number) => boolean): value is SignedPart {

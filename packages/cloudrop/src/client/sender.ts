@@ -9,7 +9,7 @@ import type { UploadContext } from "./context.ts";
 import type { Ticket } from "./endpoints.ts";
 import { moveTo } from "./entry.ts";
 import { aborted } from "./failures.ts";
-import type { PartSender } from "./parts.ts";
+import { noteSigned, type PartSender } from "./parts.ts";
 import type { Upload } from "./upload.ts";
 
 function bodyOf(ticket: Ticket, file: File, partNumber: number): Blob {
@@ -56,7 +56,10 @@ export function senderFor(context: UploadContext, upload: Upload, signal: AbortS
   const sign = async (parts: readonly number[]): Promise<Result<SignedPart[]>> => {
     if (ticket.kind === "multipart") return context.endpoints.signParts(ticket.token, parts, signal);
     const renewed = await context.endpoints.signSingle(ticket.token, signal);
-    return renewed.error ? renewed : ok([{ partNumber: 1, ...renewed.data }]);
+    if (renewed.error) return renewed;
+    const part: SignedPart = { partNumber: 1, ...renewed.data };
+    noteSigned(part);
+    return ok([part]);
   };
   /**
    * The first /sign of a deferred multipart upload creates it in the storage, so it waits for a slot of the pool, in

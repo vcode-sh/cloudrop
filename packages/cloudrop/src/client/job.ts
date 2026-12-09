@@ -54,7 +54,10 @@ export function createUploadJob(
   const entries: Entry[] = [];
   for (const file of args.data?.files ?? []) {
     entries.push(
-      createEntry(file, context.nextRank(), args.data as Arguments, entries, (urgent) => store.changed(urgent)),
+      createEntry(file, context.nextRank(), args.data as Arguments, entries, (urgent) => {
+        store.changed(urgent);
+        if (urgent) context.confirm.drain?.((args.data as Arguments).route);
+      }),
     );
   }
   const store = createStore(

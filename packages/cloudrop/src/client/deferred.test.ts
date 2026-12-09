@@ -119,4 +119,23 @@ describe("a deferred multipart ticket", () => {
       sent: ["POST /complete", "POST /sign", "PUT part 1", "PUT part 2", "POST /complete"],
     });
   });
+
+  it("does not trigger redundant /sign renewals when urlTtlSeconds is 60 on single PUT or deferred multipart", async () => {
+    const fastUrl = route(
+      { accept: "*/*", maxSize: "20MB", urlTtlSeconds: 60, deferMultipart: true, authorize: () => ({ userId: "u1" }) },
+      { owner: () => "u1" },
+    );
+    const fixture = clientFixture({ fastUrl }, { store: memoryStore(), multipartThreshold: "8MB" });
+    const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
+    const single = await client.upload("fastUrl", new File(["hi"], "hi.txt", { type: "text/plain" }));
+    const signsAfterSingle = fixture.requests.filter((r) => r === "POST /sign").length;
+    const multi = await client.upload("fastUrl", new File([offsetBytes(8 * MiB + 5)], "two.bin"));
+    const signsAfterMulti = fixture.requests.filter((r) => r === "POST /sign").length;
+
+    expect({
+      errors: [single.error, multi.error],
+      signsAfterSingle,
+      signsAfterMulti,
+    }).toEqual({ errors: [null, null], signsAfterSingle: 0, signsAfterMulti: 1 });
+  });
 });

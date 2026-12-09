@@ -60,8 +60,13 @@ const putOf = (...sizes: number[]) =>
 /** Resolves once the job's snapshot passes `test`. */
 function until(job: UploadJob<unknown>, test: (statuses: string[]) => boolean): Promise<void> {
   return new Promise((resolve) => {
-    const check = () => test(statuses(job)) && resolve();
-    job.subscribe(check);
+    let stop = () => {};
+    const check = () => {
+      if (!test(statuses(job))) return;
+      stop();
+      resolve();
+    };
+    stop = job.subscribe(check);
     check();
   });
 }
@@ -323,5 +328,24 @@ describe("a batch's body", () => {
       ],
       tokens: 12,
     });
+  });
+
+  it("halves the batch budget when a 413 BODY_TOO_LARGE names no details.limit", async () => {
+    let refused = false;
+    const noLimit: Fault = (call) => {
+      if (call.label !== "POST /complete-batch" || refused) return undefined;
+      refused = true;
+      return serverError(413, "BODY_TOO_LARGE", "Request body too large.");
+    };
+    const { client, batches } = setup({ maxBatchSize: 6, flushDelayMs: NEVER_MS }, noLimit);
+    const { error } = await client.upload("tagged", heavy(6), options);
+    const [first, ...rest] = batches;
+
+    expect({
+      error,
+      firstStatus: first?.status,
+      restStatuses: rest.map((b) => b.status),
+      tokens: rest.reduce((count, b) => count + b.tokens.length, 0),
+    }).toEqual({ error: null, firstStatus: 413, restStatuses: [200, 200, 200], tokens: 6 });
   });
 });

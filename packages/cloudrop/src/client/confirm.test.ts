@@ -48,8 +48,13 @@ const putOf = (...sizes: number[]) =>
 /** Resolves once the job's snapshot passes `test`. */
 function until(job: UploadJob<unknown>, test: (statuses: string[]) => boolean): Promise<void> {
   return new Promise((resolve) => {
-    const check = () => test(statuses(job)) && resolve();
-    job.subscribe(check);
+    let stop = () => {};
+    const check = () => {
+      if (!test(statuses(job))) return;
+      stop();
+      resolve();
+    };
+    stop = job.subscribe(check);
     check();
   });
 }
@@ -121,26 +126,29 @@ describe("batched completion", () => {
   it.each([
     { name: "is cancelled", last: "aborted", end: (job: UploadJob<unknown>) => job.files[2]?.abort() },
     { name: "fails", last: "failed", end: () => undefined },
-  ])("sends the files that wait once their delay has passed when the job's last file $name", async ({ last, end }) => {
-    // The third file's PUT is held, then refused for good. A file that ends without finishing starts no batch: what
-    // sends the two that wait is their own delay, 10 ms here.
-    const held = putOf(3);
-    const refused: Fault = (call) =>
-      call.label === "PUT object" && (call.init.body as Blob).size === 3
-        ? new Response(null, { status: 400 })
-        : undefined;
-    const { client, batches } = setup({ maxBatchSize: 3, flushDelayMs: 10 }, firstOf(held.fault, refused));
-    const job = client.start("notes", notesOf(3));
-    await until(job, ([first, second]) => first === "completing" && second === "completing");
-    end(job);
-    held.open();
-    const { data } = await job.done;
+  ])(
+    "flushes waiting files at once when the job's last file $name, without waiting flushDelayMs",
+    async ({ last, end }) => {
+      // With flushDelayMs: NEVER_MS (60 s), settling the last file must drain the buffer immediately.
+      const held = putOf(3);
+      const refused: Fault = (call) =>
+        call.label === "PUT object" && (call.init.body as Blob).size === 3
+          ? new Response(null, { status: 400 })
+          : undefined;
+      const { client, batches } = setup({ maxBatchSize: 3, flushDelayMs: NEVER_MS }, firstOf(held.fault, refused));
+      const job = client.start("notes", notesOf(3));
+      await until(job, ([first, second]) => first === "completing" && second === "completing");
+      expect(batches).toHaveLength(0);
+      end(job);
+      held.open();
+      const { data } = await job.done;
 
-    expect({
-      outcomes: data?.files.map((file) => file.status),
-      confirmed: batches.flatMap((batch) => batch.tokens).length,
-    }).toEqual({ outcomes: ["done", "done", last], confirmed: 2 });
-  });
+      expect({
+        outcomes: data?.files.map((file) => file.status),
+        confirmed: batches.flatMap((batch) => batch.tokens).length,
+      }).toEqual({ outcomes: ["done", "done", last], confirmed: 2 });
+    },
+  );
 
   it("lets the answer decide for a file cancelled while its batch call is in flight", async () => {
     const call = gate(({ label }) => label === "POST /complete-batch");
@@ -219,7 +227,14 @@ describe("batched completion", () => {
         message: "The storage service is busy. Try again in a moment.",
         retryable: true,
       };
-      return Response.json({ results: [{ kind: "failed", error }, results[1]] }, { headers: { "retry-after": "30" } });
+      return Response.json(
+        {
+          results: results.map((item: { file?: { name?: string } }) =>
+            item.file?.name === "1.txt" ? { kind: "failed", error } : item,
+          ),
+        },
+        { headers: { "retry-after": "30" } },
+      );
     };
     const { client } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, busy);
     const { data } = await client.upload("notes", notesOf(2));
@@ -235,7 +250,11 @@ describe("batched completion", () => {
     const newer: Fault = async (call) => {
       if (call.label !== "POST /complete-batch") return undefined;
       const { results } = await (await call.forward(call.init)).json();
-      return Response.json({ results: [{ kind: "deferred" }, results[1]] });
+      return Response.json({
+        results: results.map((item: { file?: { name?: string } }) =>
+          item.file?.name === "1.txt" ? { kind: "deferred" } : item,
+        ),
+      });
     };
     const { client, count } = setup({ maxBatchSize: 2, flushDelayMs: NEVER_MS }, newer);
     const { data } = await client.upload("notes", notesOf(2));

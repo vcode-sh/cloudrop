@@ -177,13 +177,13 @@ export function createRecords(
     const done = queue.then(async () => {
       const ready = await work;
       database ??= connect();
-      const connection = await database;
       try {
-        return ok(await transact(connection, ready));
+        return ok(await transact(await database, ready));
       } catch (error) {
-        // transaction() throws InvalidStateError on a connection that closed without telling us: open a new one next.
-        if (error instanceof DOMException && error.name === "InvalidStateError") database = undefined;
-        throw error;
+        // Safari/WebKit silently closes cached IDB connections when backgrounded: reopen and retry once before failing.
+        if (!(error instanceof DOMException && error.name === "InvalidStateError")) throw error;
+        database = connect();
+        return ok(await transact(await database, ready));
       }
     });
     const result = done.catch(() => fail(storageUnavailable()));

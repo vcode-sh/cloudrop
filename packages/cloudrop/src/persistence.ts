@@ -56,11 +56,12 @@ export function indexedDbBlobStore(options: BlobStoreOptions = {}): FileSourceSt
   }
 
   let connection: Promise<IDBDatabase> | null = null;
-  const dropConnection = () => {
-    connection = null;
+  const drop = (owned: Promise<IDBDatabase>) => {
+    if (connection === owned) connection = null;
   };
   const open = (): Promise<IDBDatabase> => {
-    connection ??= new Promise<IDBDatabase>((resolve, reject) => {
+    if (connection) return connection;
+    const pending = new Promise<IDBDatabase>((resolve, reject) => {
       const request = globalThis.indexedDB.open(DATABASE, 1);
       request.onupgradeneeded = () => {
         const db = request.result;
@@ -69,19 +70,22 @@ export function indexedDbBlobStore(options: BlobStoreOptions = {}): FileSourceSt
       };
       request.onsuccess = () => {
         const db = request.result;
-        db.onclose = dropConnection;
+        db.onclose = () => drop(pending);
         db.onversionchange = () => {
-          dropConnection();
+          drop(pending);
           db.close();
         };
         resolve(db);
       };
       request.onerror = () => {
-        dropConnection();
+        drop(pending);
         reject(request.error);
       };
     });
-    return connection;
+    // Also clear on synchronous throws inside the executor (e.g. SecurityError from indexedDB.open).
+    pending.catch(() => drop(pending));
+    connection = pending;
+    return pending;
   };
 
   /** Runs `work` in one transaction, reopening once if the browser silently closed the cached connection. */
@@ -91,13 +95,14 @@ export function indexedDbBlobStore(options: BlobStoreOptions = {}): FileSourceSt
     work: (tx: IDBTransaction, settle: (value: T) => void) => void,
     reopen = true,
   ): Promise<T> {
-    const db = await open();
+    const opened = open();
+    const db = await opened;
     let tx: IDBTransaction;
     try {
       tx = db.transaction(stores as string | string[], mode);
     } catch (error) {
       if (reopen && error instanceof DOMException && error.name === "InvalidStateError") {
-        dropConnection();
+        drop(opened);
         return transact(stores, mode, work, false);
       }
       throw error;

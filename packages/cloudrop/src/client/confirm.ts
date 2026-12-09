@@ -168,33 +168,38 @@ export function createConfirm(
     for (const [index, file] of batch.entries()) file.settle(data[index] as Answer);
   }
 
-  /** Whether what waits is sent now: a batch is full, a file has waited its time, or a job has drained. */
+  /** Whether what waits is sent now: count/byte budget full, a file's delay elapsed, or a job has drained. */
   function isDue({ waiting, limit }: Buffer, now: number): boolean {
     const most = Math.min(maxBatchSize, limit);
-    // Each job once, however many of its files wait.
     const jobs = [...new Set(waiting.map((file) => file.upload.entry.peers))];
     const early = jobs.some((peers) => !begun.has(peers));
     return (
       waiting.length >= Math.min(most, early ? firstFlushSize : most) ||
+      bodyBytes(waiting) >= budget ||
       waiting.some((file) => file.dueAt <= now) ||
       jobs.some((peers) => peers.every((peer) => isSettled(peer) || held.has(peer)))
     );
   }
 
+  /** Cuts one batch that fits both `limit` and `budget`, at least one token. */
+  function takeBatch(waiting: Waiting[], limit: number): Waiting[] {
+    const most = Math.min(maxBatchSize, limit, waiting.length);
+    let count = 1;
+    for (let bytes = 15 + (waiting[0] as Waiting).upload.ticket.token.length; count < most; count++) {
+      bytes += (waiting[count] as Waiting).upload.ticket.token.length + 3;
+      if (bytes > budget) break;
+    }
+    return waiting.splice(0, count);
+  }
+
   /** Sends what waits for `route` in batches while it is due, then waits for the file that is due first. */
   function check(route: string): void {
-    const buffer = buffers.get(route) as Buffer;
+    const buffer = buffers.get(route);
+    if (!buffer) return;
     const { waiting } = buffer;
     clearTimeout(buffer.timer);
     while (waiting.length > 0 && isDue(buffer, Date.now())) {
-      // As many as fit the count and the body's budget, at least one: a token alone is never over a server's cap.
-      const most = Math.min(maxBatchSize, buffer.limit, waiting.length);
-      let count = 1;
-      for (let bytes = 15 + (waiting[0] as Waiting).upload.ticket.token.length; count < most; count++) {
-        bytes += (waiting[count] as Waiting).upload.ticket.token.length + 3;
-        if (bytes > budget) break;
-      }
-      const batch = waiting.splice(0, count);
+      const batch = takeBatch(waiting, buffer.limit);
       for (const file of batch) begun.add(file.upload.entry.peers);
       void send(route, batch);
     }
@@ -203,7 +208,7 @@ export function createConfirm(
     buffer.timer = setTimeout(() => check(route), due - Date.now());
   }
 
-  return (upload) => {
+  const confirm: UploadContext["confirm"] = (upload) => {
     if (unbatched) return alone(upload);
     const { entry } = upload;
     const { route } = entry.args;
@@ -221,8 +226,6 @@ export function createConfirm(
           resolve(answer);
         },
       };
-      // A cancelled file leaves the buffer at once and ends aborted, with its /abort. One whose call already left is
-      // not cut off: the server may complete it, and the answer decides (spec §6.2).
       function cancel() {
         file.cancelled = true;
         const at = buffer.waiting.indexOf(file);
@@ -240,4 +243,6 @@ export function createConfirm(
       check(route);
     });
   };
+  confirm.drain = check;
+  return confirm;
 }

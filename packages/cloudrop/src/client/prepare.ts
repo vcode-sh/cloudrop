@@ -8,7 +8,7 @@ import { encodesAsJson, type Pipeline } from "./arguments.ts";
 import { type Entry, isSettled, settle } from "./entry.ts";
 import { withFile } from "./failures.ts";
 import type { Job } from "./job-run.ts";
-import { launch } from "./launch.ts";
+import { launch, scopeSignal } from "./launch.ts";
 import { onAbort } from "./post.ts";
 
 type Gate = <T>(run: () => Promise<T>) => Promise<T>;
@@ -137,11 +137,12 @@ async function prepare({ prepareFile }: Pipeline, entry: Entry): Promise<void> {
 }
 
 /** beforeStart for the files of one chunk still to be asked for: validates every answer before mutating any file. */
-async function review({ beforeStart }: Pipeline, entries: readonly Entry[], signal: AbortSignal): Promise<void> {
+async function review({ beforeStart }: Pipeline, entries: readonly Entry[], parent: AbortSignal): Promise<void> {
   if (!beforeStart || entries.length === 0) return;
+  const scoped = scopeSignal(parent, entries);
   try {
     const files = entries.map(({ file, metadata }) => ({ file, metadata }));
-    const answers = await unlessFired(signal, () => beforeStart({ files, signal }));
+    const answers = await unlessFired(scoped.signal, () => beforeStart({ files, signal: scoped.signal }));
     if (answers == null) return;
     if (!Array.isArray(answers) || answers.length !== files.length) {
       throw new TypeError("Answer one entry per file, in order, or nothing.");
@@ -150,6 +151,8 @@ async function review({ beforeStart }: Pipeline, entries: readonly Entry[], sign
     for (const [index, entry] of entries.entries()) applyStep(entry, parsed[index] ?? null);
   } catch (cause) {
     for (const entry of entries) failEntry(entry, "beforeStart", cause);
+  } finally {
+    scoped.release();
   }
 }
 

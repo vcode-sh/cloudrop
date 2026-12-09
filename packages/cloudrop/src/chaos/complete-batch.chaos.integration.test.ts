@@ -15,7 +15,7 @@ const keysOf = (files: readonly { status: string; result?: { file: { key: string
 test("one /complete-batch completes two single PUTs and a multipart upload, each stored whole", async () => {
   const files = [chaosFile(SINGLE_FILE_SIZE, 1), chaosFile(MULTIPART_FILE_SIZE, 2), chaosFile(SINGLE_FILE_SIZE, 3)];
 
-  const { data, error } = await chaos.client({ batchComplete: true }).start("photos", files).done;
+  const { data, error } = await chaos.client({ batchComplete: { flushDelayMs: 60_000 } }).start("photos", files).done;
 
   expect(error).toBeNull();
   expect(data?.files.map(({ status }) => status)).toEqual(["done", "done", "done"]);
@@ -45,7 +45,9 @@ test("a part the bucket never got is PARTS_MISSING for its file alone in the bat
   const single = chaosFile(SINGLE_FILE_SIZE, 1);
   const multipart = chaosFile(MULTIPART_FILE_SIZE, 2);
 
-  const { data, error } = await chaos.client({ batchComplete: true }).start("photos", [single, multipart]).done;
+  const { data, error } = await chaos
+    .client({ batchComplete: { flushDelayMs: 60_000 } })
+    .start("photos", [single, multipart]).done;
 
   expect(error).toBeNull();
   const [singleKey = "", multipartKey = ""] = keysOf(data?.files);

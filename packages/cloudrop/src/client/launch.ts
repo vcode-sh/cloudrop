@@ -140,6 +140,32 @@ function askAlone<T>(
  * resume() asks at once with the attempt count kept. `first` above 1 is a re-ask after a refusal, so never the whole
  * job, whose /upload has answered. `after`: what the first ask waits for, a retry's /abort of the tickets it replaces.
  */
+/**
+ * A signal that fires when `parent` fires OR when every entry in `entries` has been individually aborted via
+ * `file.abort()`, so cancelling all files of a job/chunk stops retrying `/upload` and `beforeStart` immediately.
+ */
+export function scopeSignal(
+  parent: AbortSignal,
+  entries: readonly Entry[],
+): { signal: AbortSignal; release: () => void } {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const check = () => {
+    if (parent.aborted || entries.every((entry) => entry.cancel.signal.aborted)) abort();
+  };
+  check();
+  if (controller.signal.aborted) return { signal: controller.signal, release: () => {} };
+  parent.addEventListener("abort", abort, { once: true });
+  for (const entry of entries) entry.cancel.signal.addEventListener("abort", check, { once: true });
+  return {
+    signal: controller.signal,
+    release: () => {
+      parent.removeEventListener("abort", abort);
+      for (const entry of entries) entry.cancel.signal.removeEventListener("abort", check);
+    },
+  };
+}
+
 export async function launch(
   job: Job,
   entries: readonly Entry[],
@@ -147,8 +173,11 @@ export async function launch(
 ): Promise<Asked> {
   const { context, args } = job;
   const own = first === undefined ? undefined : entries[0];
-  // job.abort() and the caller's signal cancel every file, so a file's own signal hears them too.
-  const signal = own ? own.cancel.signal : job.signal;
+  // job.abort() and the caller's signal cancel every file; for a multi-file ask, cancelling every entry stops any
+  // retry backoff / subsequent /upload attempt while letting an already-sent attempt 1 finish and /abort its tickets (M4-F2).
+  const scoped = own ? null : scopeSignal(job.signal, entries);
+  const requestSignal = own ? own.cancel.signal : job.signal;
+  const retrySignal = own ? own.cancel.signal : (scoped as NonNullable<typeof scoped>).signal;
   let attempt = (first ?? 1) - 1;
   // One key per ask, shared by its retries: with a store, a retry after a lost answer supersedes what that answer held.
   // An ask that ended without a ticket leaves its key to the next ask of one of its files, whose /upload so frees what
@@ -159,17 +188,24 @@ export async function launch(
   if (lost) lost.key = null;
   const ask = (at: number) => {
     attempt = at;
+    if (at > 1 && retrySignal.aborted) return Promise.resolve(fail(aborted()));
     const start = () =>
-      unlessCancelled(context, signal, context.endpoints.start(args.route, entries, args.metadata, key, signal));
+      unlessCancelled(
+        context,
+        requestSignal,
+        context.endpoints.start(args.route, entries, args.metadata, key, requestSignal),
+      );
     // Without `after` the request leaves in this step, as before.
     return after ? after.then(start) : start();
   };
-  const started = (own ? askAlone(job, own, ask, () => attempt + 1, waitMs) : withRetry(ask, signal)).then((answer) => {
-    // Before any file settles: a listener that retries at once already finds the key.
-    const lostAsk = answer.error ? { key } : null;
-    for (const entry of entries) entry.lostAsk = lostAsk;
-    return answer.error && signal.aborted ? fail(aborted()) : answer;
-  });
+  const started = (own ? askAlone(job, own, ask, () => attempt + 1, waitMs) : withRetry(ask, retrySignal))
+    .finally(() => scoped?.release())
+    .then((answer) => {
+      // Before any file settles: a listener that retries at once already finds the key.
+      const lostAsk = answer.error ? { key } : null;
+      for (const entry of entries) entry.lostAsk = lostAsk;
+      return answer.error && retrySignal.aborted ? fail(aborted()) : answer;
+    });
   const whole = (first ?? 1) === 1 && entries.length === job.entries.length;
   entries.forEach((entry, index) => {
     entry.run = started.then((answer) => runEntry(job, entry, answer, index, whole, attempt)).finally(job.idle);
@@ -177,5 +213,8 @@ export async function launch(
   // Counted with the /aborts: a job whose files were all cancelled one by one leaves the client's jobs while this ask
   // is still to answer, and close() waits for the tickets it brings to be aborted (M11-R264).
   void counted(context, Promise.allSettled(entries.map((entry) => entry.run)));
-  return { refusal: (await started).error, whole };
+  const refusal = (await started).error;
+  // Individual per-file cancellations already settled each entry as "aborted"; only a real job-level failure drops data.
+  const onlyPerFileAbort = !requestSignal.aborted && retrySignal.aborted;
+  return { refusal: onlyPerFileAbort ? null : refusal, whole };
 }
