@@ -130,9 +130,20 @@ export function createUploadStore<R>(): UploadStore<R> {
     stops.get(job)?.();
     stops.delete(job);
   };
+  const isActive = () => listeners.size > 0 || ends.size > 0;
+  const activate = () => {
+    for (const job of jobs) watch(job);
+    // Nobody heard what the jobs did meanwhile, such as under a hidden <Activity>.
+    view = build();
+  };
+  const deactivate = () => {
+    if (!isActive()) for (const job of jobs) unwatch(job);
+  };
 
-  // Each file's last snapshot and the object made from it, by handle: the object stays while the fields do.
+  // Each file's last snapshot and the object made from it, by handle; and each job's last items by snapshot reference
+  // so 10 Hz progress ticks skip walking unchanged historical jobs.
   const made = new WeakMap<FileHandle<R>, { snapshot: FileSnapshot<R>; file: UploadItem<R> }>();
+  const built = new WeakMap<UploadJob<R>, { snapshot: JobSnapshot<R>; files: readonly UploadItem<R>[] }>();
   function fileOf(handle: FileHandle<R>, snapshot: FileSnapshot<R>): UploadItem<R> {
     const previous = made.get(handle);
     if (previous && isSameFile(previous.snapshot, snapshot)) return previous.file;
@@ -151,15 +162,21 @@ export function createUploadStore<R>(): UploadStore<R> {
   function build(events?: EndEvent<R>[]): UploadView<R> {
     if (jobs.length === 0) return startError ? { ...EMPTY_VIEW, startError } : EMPTY_VIEW;
     const snapshots = jobs.map((job) => job.getSnapshot());
-    // A job's handles and its snapshot's files are in the same order: the order the files were passed.
-    const files = jobs.flatMap((job, index) =>
-      (snapshots[index]?.files ?? []).map((snapshot, at) => {
+    const files = jobs.flatMap((job, index) => {
+      const snapshot = snapshots[index] as JobSnapshot<R>;
+      const cached = built.get(job);
+      if (cached && cached.snapshot === snapshot) return cached.files;
+      const items = snapshot.files.map((file, at) => {
         const handle = job.files[at] as FileHandle<R>;
-        const end = events && endOf(snapshot, made.get(handle)?.snapshot.status);
+        const end = events && endOf(file, made.get(handle)?.snapshot.status);
         if (end) events.push(end);
-        return fileOf(handle, snapshot);
-      }),
-    );
+        return fileOf(handle, file);
+      });
+      built.set(job, { snapshot, files: items });
+      const { done, aborted, skipped, failed, count } = snapshot.totals;
+      if (done + aborted + skipped === count && failed === 0) unwatch(job);
+      return items;
+    });
     const isUploading = files.some((file) => UPLOADING.has(file.status));
     return { files, totals: sumTotals(snapshots), isUploading, startError };
   }
@@ -167,7 +184,7 @@ export function createUploadStore<R>(): UploadStore<R> {
   return {
     add(job) {
       jobs = [...jobs, job];
-      if (listeners.size > 0) watch(job);
+      if (isActive()) watch(job);
       notify();
     },
     jobs: () => jobs,
@@ -180,6 +197,8 @@ export function createUploadStore<R>(): UploadStore<R> {
       for (const job of jobs) if (!kept.includes(job)) unwatch(job);
       jobs = kept;
       startError = null;
+      // Invalidate any in-flight zero-file refusal started before clear() so it cannot resurrect startError.
+      starts++;
       notify();
     },
     begin() {
@@ -194,21 +213,19 @@ export function createUploadStore<R>(): UploadStore<R> {
       notify([{ kind: "failed", error }]);
     },
     onEnd(listener) {
+      if (!isActive()) activate();
       ends.add(listener);
       return () => {
         ends.delete(listener);
+        deactivate();
       };
     },
     subscribe(listener) {
-      if (listeners.size === 0) {
-        for (const job of jobs) watch(job);
-        // Nobody heard what the jobs did meanwhile, such as under a hidden <Activity>.
-        view = build();
-      }
+      if (!isActive()) activate();
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) for (const job of jobs) unwatch(job);
+        deactivate();
       };
     },
     getSnapshot: () => view,

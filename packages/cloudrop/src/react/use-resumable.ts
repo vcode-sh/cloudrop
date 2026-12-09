@@ -44,8 +44,9 @@ export function useResumableWith(
   const [discardingIds, setDiscardingIds] = useState(NO_IDS);
   // Calls in flight per id: a second press, refused UPLOAD_IN_USE at once, must not end the first one's hold.
   const inFlight = useRef(new Map<string, number>());
-  // What the committed render lists, and how many reads it has started.
+  // What the committed render lists, how many reads it has started, and this hook's own change listener.
   const shown = useRef({ source, route, reads: 0 });
+  const listenerRef = useRef<(() => void) | undefined>(undefined);
   const refresh = useCallback(async (): Promise<Result<ResumableUpload[]>> => {
     const now = shown.current;
     // A refresh() kept from a render of another route or factory answers its caller and changes nothing here.
@@ -62,7 +63,9 @@ export function useResumableWith(
   useEffect(() => {
     shown.current = { source, route, reads: 0 };
     void refresh();
-    return source.onChange(() => void refresh());
+    const onChange = () => void refresh();
+    listenerRef.current = onChange;
+    return source.onChange(onChange);
   }, [source, route, refresh]);
   // Until the read for this render's route answers, nothing: never the records of the route shown before. Filtered
   // here, on the list already read, so a `where` that changed (another album) needs no new read (M14-C2).
@@ -79,7 +82,8 @@ export function useResumableWith(
     async <T>(change: (client: CloudropClient) => Promise<Result<T>>): Promise<Result<T>> => {
       const client = source.client();
       const answer = client.error ? client : await change(client.data);
-      source.changed();
+      // Skip this hook's own listener: we await our single refresh() right below so discardingIds and uploads commit together.
+      source.changed(listenerRef.current);
       await refresh();
       return answer;
     },

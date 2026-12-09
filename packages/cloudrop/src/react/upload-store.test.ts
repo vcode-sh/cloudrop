@@ -8,10 +8,12 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CloudropError, createCloudropClient } from "../client.ts";
 import { allowAnyone, route } from "../server/route.ts";
 import type { Fault } from "../testing/client-fixture.ts";
 import { gate } from "../testing/persist-fixture.ts";
 import { fast, holdPut, hooksFixture, note, statuses } from "../testing/react-fixture.ts";
+import { createUploadStore } from "./upload-store.ts";
 
 const notes = route({ accept: "text/plain", maxSize: 16, authorize: allowAnyone });
 const setup = (fault?: Fault) => hooksFixture({ notes, photos: notes }, fault);
@@ -128,5 +130,30 @@ describe("what useUpload renders", () => {
       other: statuses(other.result.current.files),
       uploads: fixture.requests.filter((request) => request === "POST /upload").length,
     }).toEqual({ sender: ["a.txt done"], reader: ["a.txt done"], readerTotals: 1, other: ["b.txt done"], uploads: 2 });
+  });
+
+  it("delivers onEnd when a file settles between onEnd (layout effect) and subscribe (passive effect)", async () => {
+    const { fixture } = setup();
+    const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
+    const store = createUploadStore<unknown>();
+    const events: string[] = [];
+    const offEnd = store.onEnd((event) => events.push(event.kind));
+    const job = client.start("notes", note("alpha", "a.txt"));
+    store.add(job);
+    await job.done;
+    await Promise.resolve();
+    const offSub = store.subscribe(() => {});
+    offSub();
+    offEnd();
+
+    expect(events).toEqual(["done"]);
+  });
+
+  it("ignores a pending zero-file refuse() that resolves after clear()", () => {
+    const store = createUploadStore<unknown>();
+    const seq = store.begin();
+    store.clear();
+    store.refuse(seq, new CloudropError("CLIENT_CLOSED", "Closed."));
+    expect(store.getSnapshot().startError).toBeNull();
   });
 });

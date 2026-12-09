@@ -131,4 +131,23 @@ describe("useResumable's discard() and forget()", () => {
       stored: [],
     });
   });
+
+  it("reads resumable() once on discard() without a self-triggered duplicate read race", async () => {
+    const setup = await reloaded(gate(partThree));
+    const spy = vi.spyOn(setup.client, "resumable");
+    const { useResumable } = createUploadHooks({ client: setup.client });
+    const { result } = renderHook(() => useResumable("files"));
+    await waitFor(() => expect(ids(result.current.uploads)).toEqual([setup.upload.id]), fast);
+    const readsBefore = spy.mock.calls.length;
+
+    const [listed] = result.current.uploads;
+    if (!listed) throw new Error("expected resumable upload");
+    await act(() => result.current.discard(listed));
+
+    expect({
+      readsOnDiscard: spy.mock.calls.length - readsBefore,
+      uploads: result.current.uploads,
+      discarding: [...result.current.discardingIds],
+    }).toEqual({ readsOnDiscard: 1, uploads: [], discarding: [] });
+  });
 });

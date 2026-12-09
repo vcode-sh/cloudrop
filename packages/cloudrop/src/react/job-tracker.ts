@@ -11,14 +11,14 @@ export interface JobTracker {
    * returns the unsubscribe.
    */
   onChange(listener: () => void): () => void;
-  /** Tells every listener that the list may have changed: a discard() or forget() through one hook. */
-  changed(): void;
+  /** Tells listeners (except `skip`, if given) that the list may have changed: a discard() or forget() through one hook. */
+  changed(skip?: () => void): void;
 }
 
 /** done + failed + aborted + skipped: it changes when a file ends, and when retry() sends a failed one again. */
 const endedOf = (job: UploadJob<unknown>) => {
   const { done, failed, aborted, skipped } = job.getSnapshot().totals;
-  return done + failed + aborted + skipped;
+  return { ended: done + failed + aborted + skipped, failed };
 };
 
 export function createJobTracker(): JobTracker {
@@ -27,10 +27,10 @@ export function createJobTracker(): JobTracker {
   // client delete its record and release its claim (end() and letGo in client/file-run.ts and persist.ts). A read
   // started inside the publish would be queued before that removal and list the deleted record. One microtask per
   // burst: cancelling a job ends all its files at once, and each would cost a read of IndexedDB. A job whose every file
-  // has settled but whose `done` has not yet calls changed() again when it does, so the burst's read waits for that.
+  // has settled but whose `done` has not yet calls jobChanged() again when it does, so the burst's read waits for that.
   let queued = false;
   const finishing = new Set<UploadJob<unknown>>();
-  const changed = () => {
+  const jobChanged = () => {
     if (queued) return;
     queued = true;
     queueMicrotask(() => {
@@ -38,28 +38,35 @@ export function createJobTracker(): JobTracker {
       if (finishing.size === 0) for (const listener of listeners) listener();
     });
   };
+  const changed = (skip?: () => void) => {
+    queueMicrotask(() => {
+      for (const listener of listeners) if (listener !== skip) listener();
+    });
+  };
   return {
     track(job) {
-      let ended = endedOf(job);
+      let prev = endedOf(job);
       let settled = false;
       const stop = job.subscribe(() => {
         const now = endedOf(job);
-        if (now === ended) return;
-        ended = now;
-        const { failed, count } = job.getSnapshot().totals;
+        // Track failed separately too: `failed -> aborted` (e.g. close() or file.abort()) keeps `ended` equal while
+        // unlocking a kept upload for resumable().
+        if (now.ended === prev.ended && now.failed === prev.failed) return;
+        prev = now;
+        const { count } = job.getSnapshot().totals;
         // Done, aborted and skipped files are final and keep no ticket: the job changes nothing more.
-        if (now === count && failed === 0) stop();
-        if (now === count && !settled) finishing.add(job);
-        changed();
+        if (now.ended === count && now.failed === 0) stop();
+        if (now.ended === count && !settled) finishing.add(job);
+        jobChanged();
       });
       // A resume cancelled while its checks run ends at once, and lets the upload go only when they end, before it
       // settles.
       void job.done.then(() => {
         settled = true;
         finishing.delete(job);
-        changed();
+        jobChanged();
       });
-      changed();
+      jobChanged();
     },
     onChange(listener) {
       listeners.add(listener);
