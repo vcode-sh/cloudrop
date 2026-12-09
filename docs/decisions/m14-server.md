@@ -37,18 +37,28 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
 - **Status:** in force.
 - **Visible in:** `src/server/upload-admission.ts`, `src/server/plugin-hooks.ts`, `src/server/upload-admit.test.ts`.
 
-### M14-S3: `contentChecks()` refuses a file alone at `/upload`
+### M14-S3: `contentChecks()` refuses the whole request at `/upload` unless asked, and reports the type only when asked
 
-- **Decision:** At `/upload`, `contentChecks()` answers the map of `M14-S2`: each file sent as a refused type is
-  refused alone, with its own `content`, and the request's other files are signed. Before 1.1 one such file refused
-  the whole request. The plugin declares `firstBytes: 4096`, reads `context.firstBytes` when the server provides them
-  and `storage.getRange` otherwise, and answers `{ attributes: { detectedType } }` when the bytes show a known type.
-- **Why:** One `.html` in a folder of 50 photos refused all 50. The wire already had a per-file refusal
-  (`RejectedFile`), and the client already reads `error.content` from one.
-- **If wrong:** An app that relied on the whole request failing now gets tickets for the other files. The plugin API
-  is outside semver, and the changelog names the change.
+- **Decision:** `contentChecks()` gains two options, both checked at construction like `allow` and `deny`.
+  `uploadRefusal?: "request" | "file"`, default `"request"`: a file sent as a refused type refuses the whole `/upload`
+  with the error, message and `content` 1.0 answered; with `"file"` the plugin answers the map of `M14-S2`, so each
+  such file is refused alone, with its own `content`, and the request's other files are signed. `reportType?: boolean`,
+  default false: only with `true` does `afterVerify` answer `{ attributes: { detectedType } }` when the bytes show a
+  known type, which `onComplete` receives as `verifiedAttributes`; without it `afterVerify` answers no attributes and
+  the context has no `verifiedAttributes` key. In every mode the plugin declares `firstBytes: 4096`, reads
+  `context.firstBytes` when the server provides them and `storage.getRange` otherwise.
+- **Why:** The use of a shipped plugin is covered by semver ([stability](../guide/stability.md), "Three tiers"), and
+  the 1.0 guide said "A refusal at `/upload` refuses the whole request": an app may rely on no file of such a request
+  being signed. A route written for 1.0 as `({ request, file, metadata, ...auth }) => auth` must keep its `data` and
+  stored `result` with the plugin installed (`M14-F9`), so the detected type cannot arrive by default. The per-file
+  refusal stays worth having: one `.html` in a folder of 50 photos refuses all 50 otherwise, the wire already has a
+  per-file refusal (`RejectedFile`), and the client already reads `error.content` from one.
+- **If wrong:** An app that wants one file refused among many must set `uploadRefusal: "file"`, and one that wants the
+  detected type `reportType: true`; neither arrives by upgrading. The first draft of 1.1 made both the default, on the
+  reasoning that the plugin API is outside semver, which is true of writing a plugin and not of using this one.
 - **Status:** in force.
-- **Visible in:** `src/plugins/content-checks.ts`, `src/plugins/content-checks-upload.test.ts`.
+- **Visible in:** `src/plugins/content-checks.ts`, `src/plugins/content-checks-upload.test.ts`,
+  `src/plugins/content-checks-read.test.ts`.
 
 ### M14-S4: a single PUT is verified and sniffed in one storage request
 
@@ -56,7 +66,9 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   the upload is a single PUT of at least one byte, `/complete` verifies it with `storage.peek(key, n - 1)` instead of
   `head`, `n` being the largest `firstBytes` of the plugins capped at the file's size, and hands the bytes to
   `afterVerify`. Otherwise it calls `head`, as before: a multipart upload, a file declared empty, a driver without
-  `peek`.
+  `peek`. Reading the bytes adds nothing to what `onComplete` receives: `verifiedAttributes` is set only when an
+  `afterVerify` answered `{ attributes }` for the file, which `contentChecks()` does only with `reportType: true`
+  (`M14-S3`).
 - **Why:** One Class B request and one round trip per file instead of two (`M14-F7`).
 - **If wrong:** A storage read that fails while `contentChecks()` is installed now answers the retryable
   `STORAGE_ERROR` of a failed verification, where the plugin's own failed read answered the retryable `SERVER_ERROR`.
@@ -77,7 +89,13 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   throw left the object stored and the client retrying for 24 hours.
 - **If wrong:** Between the rollback and the claim that ends the row, another request may claim it and run
   `onComplete` again: that request's outcome stands, and this one answers what the row then says. Under a lease
-  nothing `onComplete` wrote is rolled back, as the guide says.
+  nothing `onComplete` wrote is rolled back, as the guide says. Outside a transaction (no store, or a store without
+  one) `onComplete` may run again for a file an earlier run accepted: an answer lost on the way, a completion that
+  could not be recorded, a lease that passed. A callback that then refuses, such as "album full" counting this very
+  file, has the server delete the object of a file the app recorded. The behaviour stays, since a refusal must end the
+  upload in every mode; the contract is the callback's, stated in its doc comment and in the server guide: look the
+  file up by `file.id` first and answer what was answered before, ahead of any rule that could refuse. In a
+  transaction, with writes through `tx`, no run that recorded the file is followed by another.
 - **Status:** in force.
 - **Visible in:** `src/server/complete-callbacks.ts`, `src/server/store-complete-attempt.ts`,
   `src/server/store-complete-row.ts`, `src/server/complete-refuse.test.ts`.
@@ -94,8 +112,10 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   fails its file alone. On a route with `onCompleteBatch` the verified files complete in one transaction or lease:
   `claimBatch` (else `claim` per id in byte order), the callback once, `completeBatch` (else `complete` per item); the
   rows of files it did not accept are released, and a refused one is then ended as in `M14-S5`, their objects going in
-  one `deleteMany`. A throw, a wrong answer or a result over 16 KiB rolls the whole unit back and answers each claimed
-  file a retryable `SERVER_ERROR`; so does a claim lost inside a transaction. A `busy` row answers that file the busy
+  one `deleteMany`. An outcome `{ ok: true }` without `data` is a result of `undefined`, sent as `null`, as when `onComplete`
+  returns nothing. A throw, a wrong answer or a result over 16 KiB rolls the whole unit back and answers each claimed
+  file a retryable `SERVER_ERROR`; so does a claim lost inside a transaction. When no file is left to complete (every
+  one was settled by its row or its verification) no transaction is opened and no row claimed. A `busy` row answers that file the busy
   error. Without `onCompleteBatch`, and on a `replace` route, each verified file completes as `/complete` does, in
   request order. Tokens without rows run the same pipeline on the bucket alone.
 - **Why:** 50 round trips, transactions and container locks become one, and one file's refusal must not undo its 49
@@ -122,8 +142,12 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
 ### M14-S8: where events come from
 
 - **Decision:** `upload.started` is emitted for an `/upload` answered with tickets, never for one refused as a whole.
-  `upload.aborted` follows every `onAbort` and, at `/upload`, each file a plugin or `admit` refused; the sweep emits
-  it with `"expired"` for every pending row it ends. Each `/complete` and each file of a batch emits
+  `upload.aborted` is emitted once per file whose upload ended without a file: at an `/upload` answered with tickets,
+  each file a plugin or `admit` refused alone, the store's quota refused or the storage could not start; a file
+  refused at `/complete`; an `/abort`; an expiry by a request, `api.expireUpload` or the sweep, which emits it with
+  `"expired"` for every pending row it ends. An `/upload` refused as a whole emits none, also when a plugin or `admit`
+  refused it, or threw, after earlier plugins had accepted the files: those plugins hear `onAbort`, and no event
+  follows it. Each `/complete` and each file of a batch emits
   `upload.completed` or `upload.complete_failed`. The stage is where the failure arose: `token`, `row` (the row
   settled it, a live claim included), `verify`, `after_verify`, `claim`, `on_complete` (the callbacks, a replacing
   `onDelete` and a result no row keeps) and `store` (a store call that threw, with its `cause`). A token that did not
@@ -131,7 +155,8 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
   registered symbol, as its wait does, never in what is sent.
 - **Why:** The endpoint that answers is the one place that sees every outcome, and the step that failed is the one
   place that knows why.
-- **If wrong:** An app that counts refused `/upload` requests reads them from its own `authorize`.
+- **If wrong:** An app that counts refused `/upload` requests reads them from its own `authorize`, `admit` and
+  plugins: `onAbort` and `upload.aborted` do not pair one to one.
 - **Status:** in force.
 - **Visible in:** `src/server/events.ts`, `src/server/complete.ts`, `src/server/upload.ts`,
   `src/server/events.test.ts`.
@@ -184,7 +209,11 @@ Rulings for the server in 1.1.0: per-file metadata, `admit`, per-file plugin ref
 - **Decision:** On a route with `deferMultipart`, `/upload` plans the parts, writes the row without an upload id and
   signs a token with `partSize` and `deferred: true`. The first `/sign` creates the upload and records it with
   `store.attach`; when `attach` answers false it aborts the upload it created and signs for the id the row holds, or
-  answers `UPLOAD_EXPIRED` when the row is no longer pending. `/sign`, `/complete`, `/complete-batch` and `/abort`
+  answers `UPLOAD_EXPIRED` when the row is no longer pending. When `attach` throws, its write may have landed: the row
+  is read again, and the new upload is aborted only when the row does not hold its id; when the row cannot be read
+  either, the upload is kept, for the sweep to end with the row, and the answer is the retryable store error. The
+  signing time is checked before the upload is created, so a `/sign` in the token's last margin answers
+  `UPLOAD_EXPIRED` and opens nothing. `/sign`, `/complete`, `/complete-batch` and `/abort`
   read the upload id from the row. A `/complete` before any `/sign` answers `NOT_UPLOADED` without a storage request.
   A deferred token on a server without the row answers `INVALID_TOKEN`.
 - **Why:** A queue of hundreds of large files opened hundreds of uploads it might never use; the token never changes,

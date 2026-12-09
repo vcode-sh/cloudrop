@@ -5,7 +5,7 @@ import { complete } from "../testing/complete-fixture.ts";
 import { contentOutcome } from "../testing/content-check-fixture.ts";
 import { bytes, HTML, JPEG, PNG, PROGRAM, SVG, TEXT, zipEntry } from "../testing/file-samples.ts";
 import { serverFixture } from "../testing/server-fixture.ts";
-import { contentChecks } from "./content-checks.ts";
+import { type ContentCheckOptions, contentChecks } from "./content-checks.ts";
 
 /** A refusal as the client is sent it: `content` says in data what `message` says in English (M11-K1, M11-K2). */
 const refused = (message: string, content: { declared: string; detected: string; reason: string; kind?: string }) => ({
@@ -226,6 +226,15 @@ describe("contentChecks: allow and deny", () => {
         "INVALID_CONFIG",
         'contentChecks: allow and deny take lists of MIME types or wildcards, in lower case, such as ["text/html"] or ["image/*"].',
       ),
+    );
+  });
+
+  it.for([
+    { option: "uploadRefusal", options: { uploadRefusal: "files" } },
+    { option: "reportType", options: { reportType: "yes" } },
+  ])("refuses a $option it does not know at construction", ({ option, options }) => {
+    expect(() => contentChecks(options as ContentCheckOptions)).toThrow(
+      expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringContaining(option) }),
     );
   });
 });

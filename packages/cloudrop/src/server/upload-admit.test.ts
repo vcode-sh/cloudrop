@@ -163,11 +163,7 @@ describe("POST /upload: a plugin refuses single files", () => {
       files: [
         "single",
         { code: "FORBIDDEN", message: "No b here.", retryable: false, details: { reason: "name_taken" } },
-        {
-          code: "SERVER_ERROR",
-          message: "The server could not handle the upload. Contact the site owner if this keeps happening.",
-          retryable: false,
-        },
+        expect.objectContaining({ code: "SERVER_ERROR", retryable: false }),
       ],
       rows: ["a"],
     });

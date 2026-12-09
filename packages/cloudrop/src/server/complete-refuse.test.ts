@@ -114,3 +114,39 @@ describe("POST /complete: a refusal /complete cannot send", () => {
     ]);
   });
 });
+
+// Between the rollback and the claim that ends the refused file's row, another request may take the row: its outcome
+// stands, so this request deletes nothing and answers what the row then says.
+describe("POST /complete: another request takes the row before a refusal ends it", () => {
+  it.for([
+    { name: "still holds it", finishes: false, expected: [500, "SERVER_ERROR", true, undefined, "completing"] },
+    { name: "has completed it", finishes: true, expected: [200, undefined, undefined, { saved: true }, "completed"] },
+  ])("keeps the object when that request $name", async ({ finishes, expected }) => {
+    const base = memoryStore();
+    const aborted: string[] = [];
+    const witness: CloudropPlugin = { id: "witness", server: { onAbort: ({ reason }) => void aborted.push(reason) } };
+    const store: MemoryStore = {
+      ...base,
+      // In transaction mode only the refusal claims outside the transaction, and the other request gets there first.
+      claim: async (id, claim, now, leaseMs) => {
+        await base.claim(id, "another request", now, leaseMs);
+        if (finishes) await base.complete(id, "another request", '{"saved":true}', now);
+        return base.claim(id, claim, now, leaseMs);
+      },
+    };
+    const files = withRoute(store).route(policy, {
+      owner,
+      onComplete: () => new CloudropError("QUOTA_EXCEEDED", "This album is full."),
+    });
+    const fixture = storeFixture({ files }, { store, plugins: [witness] });
+    const ticket = await fixture.single("files", TEXT);
+    await fixture.send(ticket.put, hello);
+    const response = await fixture.post("complete", { token: ticket.token });
+    const body = (await response.json()) as { data?: unknown; error?: { code: string; retryable: boolean } };
+    expect([
+      [response.status, body.error?.code, body.error?.retryable, body.data, (await base.raw.files())[0]?.status],
+      fixture.fake.keys(),
+      aborted,
+    ]).toEqual([expected, [ticket.key], []]);
+  });
+});

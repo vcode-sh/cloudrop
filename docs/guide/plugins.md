@@ -26,7 +26,7 @@ export const cloudrop = createCloudrop({
 
 ### What it refuses
 
-At `/upload`, before anything is signed, a file **sent as** one of these types:
+At `/upload`, before anything is signed, a request with a file **sent as** one of these types:
 
 1. **A web page, a program or a script.** `text/html`, `application/xhtml+xml`, the program types (such as
    `application/x-msdownload`), every JavaScript type WHATWG lists (`text/javascript`, `text/x-javascript`,
@@ -39,8 +39,9 @@ At `/upload`, before anything is signed, a file **sent as** one of these types:
    when the route's `accept` lists that exact type, such as `accept: ["image/png", "image/svg+xml"]`; `image/*` and
    `*/*` are not enough. `allow` lets a type through.
 
-A refusal at `/upload` refuses that file alone: its ticket is the refusal, and the request's other files go on. (Before
-1.1 it refused the whole request.)
+A refusal at `/upload` refuses the whole request, as it did in 1.0: none of its files is signed. With
+`contentChecks({ uploadRefusal: "file" })`, new in 1.1, it refuses that file alone: its ticket is the refusal, and the
+request's other files go on.
 
 At `/complete`, a file whose **first bytes show**:
 
@@ -71,10 +72,10 @@ JavaScript has none either: a script is refused by its declared type, or by a `#
 
 ### What happens to a refused file
 
-A refusal at `/upload` signs and stores nothing of that file; only the plugins listed before `contentChecks()` hear
-`onAbort` for it, for what their own `beforeUpload` reserved, and the plugins after it and the route's `admit` never
-see it. A refusal at `/complete` is an `afterVerify` refusal, handled like any other
-(see [Plugin hooks](server.md#plugin-hooks)):
+A refusal at `/upload` signs and stores nothing; only the plugins listed before `contentChecks()` hear `onAbort`, for
+what their own `beforeUpload` reserved. With `uploadRefusal: "file"` that holds for the refused file alone, which the
+plugins after `contentChecks()` and the route's `admit` never see. A refusal at `/complete` is an `afterVerify`
+refusal, handled like any other (see [Plugin hooks](server.md#plugin-hooks)):
 
 - The client gets `FILE_TYPE_NOT_ALLOWED` (400, not retryable) with a message for the person, such as "This file is a
   JPEG image, but it was sent as image/png. Give it the right extension, or pick another file." or "This file is a
@@ -87,9 +88,12 @@ see it. A refusal at `/complete` is an `afterVerify` refusal, handled like any o
 When the bucket cannot be read, the object is kept and the client gets a retryable error, `STORAGE_ERROR` when the read
 that verifies the file failed and `SERVER_ERROR` when the plugin's own read did; it completes again on its own.
 
-A file that passes hands the route what its bytes showed: `onComplete` and `onCompleteBatch` receive
-`verifiedAttributes.detectedType`, such as `"image/png"`, when the first bytes show a type cloudrop
-[recognises](#what-it-recognises), and no `verifiedAttributes` when they show none.
+With `contentChecks({ reportType: true })`, new in 1.1, a file that passes hands the route what its bytes showed:
+`onComplete` and `onCompleteBatch` receive `verifiedAttributes.detectedType`, such as `"image/png"`, when the first
+bytes show a type cloudrop [recognises](#what-it-recognises), and no `verifiedAttributes` when they show none. Without
+the option the callbacks get the context they got in 1.0, with no `verifiedAttributes` key: a route that returns the
+rest of its context, `({ request, file, metadata, ...auth }) => auth`, would otherwise send the detected type to the
+client and keep it in the file's stored result.
 
 ### What a refusal carries
 
@@ -133,8 +137,9 @@ none, so keep `error.message` as the fallback.
 error.content; // { declared: "application/pdf", detected: "application/vnd.microsoft.portable-executable", reason: "refused", kind: "program" }
 ```
 
-A refusal at `/upload` is the refused file's own, so `declared` is that file's type. `content` holds these values and
-nothing else:
+A refusal at `/upload` refuses the whole request, so there `declared` is the type of the first refused file in it, not
+of each file that failed with it; the error then has no `error.file`. With `uploadRefusal: "file"` each refused file
+has its own error, and `declared` is that file's type. `content` holds these values and nothing else:
 never a file name, a key or a byte of the file. An older client ignores it, and the route's own `accept` refusal
 (a type not in `accept`, without the plugin) carries none, so keep `error.message` as the fallback. Building your own
 copy from it in React: [Errors to show](react.md#errors-to-show).
@@ -149,9 +154,11 @@ a store, the sweep removes it. A browser shows such an object as that type.
 | --- | --- | --- |
 | `allow` | Types let through rules 1 to 3, such as `["text/html"]` on a route that takes web pages on purpose. One name allows the kind under all its names (below). The route's `accept` and rules 4 and 5 still apply. | `[]` |
 | `deny` | Types refused on every route: a file sent as one, at `/upload`, and a file whose first bytes show one, at `/complete`. Such as `["application/zip"]` or `["video/*"]`. Wins over `allow`. For audio and video containers and for ZIP, see [below](#containers). | `[]` |
+| `uploadRefusal` | What a file sent as a refused type does to its `/upload` request. `"request"` refuses the whole request, so none of its files is signed. `"file"` refuses that file alone, and the others go on: one `.html` in a folder of 50 photos costs one file. Since 1.1. | `"request"` |
+| `reportType` | `true` hands `onComplete` and `onCompleteBatch` the type a file's first bytes show, as `verifiedAttributes.detectedType`. Since 1.1. | `false` |
 
-Both take exact types or a top-level wildcard such as `"image/*"`, in lower case. Anything else throws
-`INVALID_CONFIG` when `contentChecks()` is called.
+`allow` and `deny` take exact types or a top-level wildcard such as `"image/*"`, in lower case. Anything else, and any
+other value of `uploadRefusal` or `reportType`, throws `INVALID_CONFIG` when `contentChecks()` is called.
 
 A browser picks the name a file is sent under, and the check has one of its own for what the bytes show, so `allow`
 goes by kind. Naming one type of a kind allows the kind under each of its names, at `/upload` and at `/complete`:

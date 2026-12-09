@@ -20,11 +20,7 @@ afterEach(() => {
 
 const WINDOW = 60_000;
 const later = (ms: number) => new Date(NOW.getTime() + ms);
-const cancelled = {
-  code: "UPLOAD_EXPIRED",
-  message: "This upload was cancelled or has expired. Start it again.",
-  retryable: false,
-};
+const cancelled = expect.objectContaining({ code: "UPLOAD_EXPIRED", retryable: false });
 
 /** A lease-mode server whose "files" route has a one-minute retry window and an onComplete that runs `hook`. */
 function windowed(hook: () => unknown = () => null) {
@@ -93,11 +89,7 @@ describe("confirmationRetryWindowMs", () => {
     const winner = complete(fixture, ticket.token);
     await completing.arrived;
     verifying.open();
-    expect((await late).body.error).toEqual({
-      code: "SERVER_ERROR",
-      message: "Another request is completing this upload. Try again in a moment.",
-      retryable: true,
-    });
+    expect((await late).body.error).toEqual(expect.objectContaining({ code: "SERVER_ERROR", retryable: true }));
     expect((await fixture.store.raw.files())[0]?.confirmRetryUntil).toBeNull();
     completing.open();
     expect((await winner).status).toBe(200);

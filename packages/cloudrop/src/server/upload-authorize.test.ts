@@ -32,6 +32,19 @@ describe("POST /upload: authorization comes first", () => {
     expect(fixture.storageCalls).toEqual([]);
   });
 
+  it.for([
+    { name: "unauthorized()", refuse: unauthorized, status: 401 },
+    { name: "forbidden()", refuse: forbidden, status: 403 },
+  ])("sends the details $name was given", async ({ refuse, status }) => {
+    const refusal = refuse("This album is locked.", { details: { reason: "album_locked:exported" } });
+    const fixture = serverFixture({ files: route({ accept: "*/*", maxSize: "1GB", authorize: () => refusal }) });
+    const answer = await upload(fixture, { route: "files", files: [png()] });
+    expect([answer.status, answer.body.error]).toEqual([
+      status,
+      expect.objectContaining({ details: { reason: "album_locked:exported" } }),
+    ]);
+  });
+
   // The guide and the hooks' JSDoc say so (M11-R43): a hook reads the request's headers and url, never its body.
   it("gives authorize the request with its headers and url, and its body already read", async () => {
     const seen: unknown[] = [];

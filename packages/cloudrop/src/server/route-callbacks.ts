@@ -90,6 +90,11 @@ export interface RouteCallbacks<
    * Return a `CloudropError` to refuse the file, as `onDelete` does: your writes through `tx` roll back. One that is
    * not retryable ends the upload as rejected and deletes its object; a retryable one, such as `rateLimited(5)`, keeps
    * the object for the client's retry. A throw stays what it was: a failure, answered as a retryable server error.
+   *
+   * Outside a transaction (no store, or a store without one) it may run more than once for a `file.id`, and must then
+   * answer what it answered before: look the file up by `file.id` first and return its result before applying any rule
+   * that could refuse. A rule that counts this very file, such as "the album is full", would otherwise refuse a file
+   * your app has recorded, and its object would be deleted.
    */
   onComplete?: (context: WithExtra<CompleteContext<TAuth, TMetadata, TFileMetadata>, TExtra>) => Awaitable<TResult>;
   /**
@@ -99,6 +104,11 @@ export interface RouteCallbacks<
    * `{ ok: false, error }` to refuse that file as `onComplete` refuses one, while the others complete. A throw rolls
    * the whole batch back and keeps every object for the client's retry. A route with it and no `onComplete` gets a
    * single `/complete` as a batch of one. Its `data` must be of the type `onComplete` returns when the route has both.
+   *
+   * Each item carries its own `metadata` and `auth`: a batch is the files of one route and, with a store and an
+   * `owner`, of one owner, never of one `/upload` request, so read neither from `items[0]` for the others. Outside a
+   * transaction it may be handed a file it accepted before, as `onComplete` may: answer that file what it was answered
+   * then, before applying any rule that could refuse it.
    */
   onCompleteBatch?: (
     context: WithExtra<CompleteBatchContext<TAuth, TMetadata, TFileMetadata>, TExtra>,

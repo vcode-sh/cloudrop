@@ -134,51 +134,43 @@ describe("readConfig limits added in 1.1", () => {
   const fileMetadata = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } };
   const routeWith = (options: Record<string, unknown>) => invalidRoute({ fileMetadata, ...options });
 
-  it.for<{ option: string; inside: number[]; outside: number[]; make: (value: number) => () => unknown }>([
-    {
-      option: "tokenTtlSeconds",
-      inside: [300, 604_800],
-      outside: [299, 604_801, 300.5],
-      make: (v) => routeWith({ tokenTtlSeconds: v }),
-    },
-    { option: "urlTtlSeconds", inside: [60, 3600], outside: [59, 3601], make: (v) => routeWith({ urlTtlSeconds: v }) },
-    {
-      option: "maxFileMetadataBytes",
-      inside: [1, 4096],
-      outside: [0, 4097],
-      make: (v) => routeWith({ maxFileMetadataBytes: v }),
-    },
-    {
-      option: "maxBodyBytes",
-      inside: [65_536, 1_048_576],
-      outside: [65_535, 1_048_577],
-      make: (v) => create({ maxBodyBytes: v }),
-    },
-    {
-      option: "verifyConcurrency",
-      inside: [1, 32],
-      outside: [0, 33, 1.5],
-      make: (v) => create({ verifyConcurrency: v }),
-    },
-    {
-      option: "firstBytes",
-      inside: [1, 4096],
-      outside: [0, 4097, 1.5],
-      make: (v) => create({ plugins: [{ id: "sniffer", server: { firstBytes: v } }] }),
-    },
-  ])("takes $option at $inside and refuses $outside", ({ option, inside, outside, make }) => {
-    for (const value of inside) expect(make(value)).not.toThrow();
-    expect(
-      outside.map((value) => {
-        try {
-          make(value)();
-          return "accepted";
-        } catch (error) {
-          const { code, message } = error as { code?: string; message: string };
-          return code === "INVALID_CONFIG" && message.includes(option) ? "refused" : message;
-        }
-      }),
-    ).toEqual(outside.map(() => "refused"));
+  const sniffing = (firstBytes: number) => create({ plugins: [{ id: "sniffer", server: { firstBytes } }] });
+
+  it.for<{ option: string; value: number; make: () => unknown }>([
+    { option: "tokenTtlSeconds", value: 300, make: routeWith({ tokenTtlSeconds: 300 }) },
+    { option: "tokenTtlSeconds", value: 604_800, make: routeWith({ tokenTtlSeconds: 604_800 }) },
+    { option: "urlTtlSeconds", value: 60, make: routeWith({ urlTtlSeconds: 60 }) },
+    { option: "urlTtlSeconds", value: 3600, make: routeWith({ urlTtlSeconds: 3600 }) },
+    { option: "maxFileMetadataBytes", value: 1, make: routeWith({ maxFileMetadataBytes: 1 }) },
+    { option: "maxFileMetadataBytes", value: 4096, make: routeWith({ maxFileMetadataBytes: 4096 }) },
+    { option: "maxBodyBytes", value: 65_536, make: create({ maxBodyBytes: 65_536 }) },
+    { option: "maxBodyBytes", value: 1_048_576, make: create({ maxBodyBytes: 1_048_576 }) },
+    { option: "verifyConcurrency", value: 1, make: create({ verifyConcurrency: 1 }) },
+    { option: "verifyConcurrency", value: 32, make: create({ verifyConcurrency: 32 }) },
+    { option: "firstBytes", value: 1, make: sniffing(1) },
+    { option: "firstBytes", value: 4096, make: sniffing(4096) },
+  ])("takes $option at $value", ({ make }) => {
+    expect(make).not.toThrow();
+  });
+
+  it.for<{ option: string; value: number; make: () => unknown }>([
+    { option: "tokenTtlSeconds", value: 299, make: routeWith({ tokenTtlSeconds: 299 }) },
+    { option: "tokenTtlSeconds", value: 604_801, make: routeWith({ tokenTtlSeconds: 604_801 }) },
+    { option: "tokenTtlSeconds", value: 300.5, make: routeWith({ tokenTtlSeconds: 300.5 }) },
+    { option: "urlTtlSeconds", value: 59, make: routeWith({ urlTtlSeconds: 59 }) },
+    { option: "urlTtlSeconds", value: 3601, make: routeWith({ urlTtlSeconds: 3601 }) },
+    { option: "maxFileMetadataBytes", value: 0, make: routeWith({ maxFileMetadataBytes: 0 }) },
+    { option: "maxFileMetadataBytes", value: 4097, make: routeWith({ maxFileMetadataBytes: 4097 }) },
+    { option: "maxBodyBytes", value: 65_535, make: create({ maxBodyBytes: 65_535 }) },
+    { option: "maxBodyBytes", value: 1_048_577, make: create({ maxBodyBytes: 1_048_577 }) },
+    { option: "verifyConcurrency", value: 0, make: create({ verifyConcurrency: 0 }) },
+    { option: "verifyConcurrency", value: 33, make: create({ verifyConcurrency: 33 }) },
+    { option: "verifyConcurrency", value: 1.5, make: create({ verifyConcurrency: 1.5 }) },
+    { option: "firstBytes", value: 0, make: sniffing(0) },
+    { option: "firstBytes", value: 4097, make: sniffing(4097) },
+    { option: "firstBytes", value: 1.5, make: sniffing(1.5) },
+  ])("refuses $option at $value, naming the option", ({ option, make }) => {
+    expect(make).toThrow(expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringContaining(option) }));
   });
 
   it("refuses a per-file metadata limit on a route without the schema it limits", () => {

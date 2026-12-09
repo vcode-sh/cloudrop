@@ -19,8 +19,8 @@ const KEY = "0123456789abcdef0123456789abcdef";
 const MISMATCH = { declared: "image/png", detected: "image/jpeg", reason: "mismatch" };
 const PAGE_REFUSED = { declared: "text/html", reason: "refused", kind: "web-page" };
 
-function setup() {
-  const fixture = clientFixture({ files }, { plugins: [contentChecks()] });
+function setup(options?: Parameters<typeof contentChecks>[0]) {
+  const fixture = clientFixture({ files }, { plugins: [contentChecks(options)] });
   const client = createCloudropClient({ basePath: fixture.basePath, fetch: fixture.fetch, persist: false });
   return { fixture, client };
 }
@@ -53,8 +53,23 @@ describe("a file contentChecks() refuses at /complete", () => {
 });
 
 describe("a request contentChecks() refuses at /upload", () => {
+  it("fails every file with the job's error, which names the refused type", async () => {
+    const { fixture, client } = setup();
+    const job = client.start("files", [photo(PNG), page()]);
+    const { data, error } = await job.done;
+    const expected = { code: "FILE_TYPE_NOT_ALLOWED", file: undefined, content: PAGE_REFUSED };
+
+    expect({
+      data,
+      job: read(error),
+      files: job.getSnapshot().files.map((file) => read(file.error)),
+      requests: fixture.requests,
+    }).toEqual({ data: null, job: expected, files: [expected, expected], requests: ["POST /upload"] });
+  });
+
+  // The plugin's `uploadRefusal: "file"` (M14-S3): the refusal arrives as that file's rejected ticket.
   it("fails the refused file alone, with `content` on its error, while the other file is stored", async () => {
-    const { client } = setup();
+    const { client } = setup({ uploadRefusal: "file" });
     const job = client.start("files", [photo(PNG), page()]);
     const { data, error } = await job.done;
     const refused = { code: "FILE_TYPE_NOT_ALLOWED", file: "page.html", content: PAGE_REFUSED };

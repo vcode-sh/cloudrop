@@ -101,21 +101,24 @@ made them, behaves as it did.
 
 - **Decision:** `sqlStore`, `drizzleStore` and `prismaStore` take `usageTracking?: "internal" | "external"`, default
   `"internal"`. With `"external"` no statement of the store names the usage table, the schema check reads the files
-  table alone, and the table need not exist. `reserve` with an owner and a non-null `limit` throws `INVALID_CONFIG`
-  and writes nothing. `usage(owner)` answers the counters counted from the owner's rows at the time of the call, with
+  table alone, and the table need not exist. The store carries the value as the optional readonly property
+  `usageTracking` of `CloudropStore`, and `createCloudrop` refuses `quota` with a store that says `"external"`, at
+  construction, with an `INVALID_CONFIG` naming both options. As the second line, `reserve` with an owner and a
+  non-null `limit` throws `INVALID_CONFIG` and writes nothing. `usage(owner)` answers the counters counted from the owner's rows at the time of the call, with
   no erase mark. `reconcile` answers false and `owners` an empty page. Any other value throws `INVALID_CONFIG` at
   construction.
 - **Why:** An app with its own ledger pays for a second set of counters and a usage-row lock per upload and
-  completion. A limit silently ignored would be a quota that is configured and not enforced, so it is refused where
-  it arrives; the store cannot refuse it at `createCloudrop`, which does not know how the store was built. Counting
-  from the rows keeps `api.usage` true at the cost of a read; zeros would look like an answer.
+  completion. A limit silently ignored would be a quota that is configured and not enforced. Refused only where it
+  arrives, the mistake surfaced at a user's `/upload` as a retryable `SERVER_ERROR`; a property on the store lets
+  `createCloudrop` see how it was built and refuse at start, and being optional it leaves a hand-written store as it
+  was. Counting from the rows keeps `api.usage` true at the cost of a read; zeros would look like an answer.
 - **If wrong:** `api.usage` reads every row of the owner, slow for an owner with very many, and not what `quota`
   would have been held to at that instant under concurrent uploads. An app that wants both its own ledger and
   cloudrop's quota keeps `"internal"`.
 - **Status:** in force.
 - **Visible in:** `src/store/sql/store.ts`, `src/store/sql/untracked.ts`, `src/store/sql/postgres-reserve.ts`,
-  `src/store/sql/sqlite.ts`, `src/adapters/drizzle.ts`, `src/adapters/prisma.ts`,
-  `src/testing/store-contract/transaction.ts`.
+  `src/store/sql/sqlite.ts`, `src/adapters/drizzle.ts`, `src/adapters/prisma.ts`, `src/server/store.ts`,
+  `src/server/store-config.ts`, `src/testing/store-contract/transaction.ts`.
 
 ### M14-D7: with `usageTracking: "external"` there is no erase mark
 

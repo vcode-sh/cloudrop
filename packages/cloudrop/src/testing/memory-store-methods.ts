@@ -25,7 +25,7 @@ export interface Write {
 }
 
 export type Atomic = <T>(method: string, body: (write: Write) => T) => Promise<T>;
-type Methods = Required<Omit<CloudropStore<never>, "transaction">>;
+type Methods = Required<Omit<CloudropStore<never>, "transaction" | "usageTracking">>;
 
 /** The counters alone, without the erase mark. */
 export type Counters = Omit<OwnerUsage, "erasure">;

@@ -30,6 +30,10 @@ function urlLifetime(token: UploadTokenPayload, route: Lifetimes): number | null
   return seconds > 0 ? seconds : null;
 }
 
+/** Whether the token's signing time is over, so that no URL can be signed for it any more. */
+export const signingTimeOver = (token: UploadTokenPayload, route: Lifetimes): boolean =>
+  urlLifetime(token, route) === null;
+
 function toWire(signed: PresignedRequest): SignedRequest {
   return { url: signed.url, headers: signed.headers, expiresAt: signed.expiresAt.toISOString() };
 }

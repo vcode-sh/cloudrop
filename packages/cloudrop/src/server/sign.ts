@@ -7,9 +7,9 @@ import { countParts } from "../plan.ts";
 import { PARTS_PER_SIGN, type SignResponse } from "../protocol/types.ts";
 import type { EndpointConfig, EndpointInput } from "./config.ts";
 import { storageFailure } from "./http.ts";
-import { presignParts, presignSingle } from "./presign.ts";
+import { presignParts, presignSingle, signingTimeOver } from "./presign.ts";
 import type { FileRecord } from "./store.ts";
-import { invalidToken, type UploadTokenPayload } from "./token.ts";
+import { invalidToken, type UploadTokenPayload, uploadExpired } from "./token.ts";
 import { readTokenRequest } from "./token-request.ts";
 
 const isPartList = (parts: unknown, count: number): parts is number[] =>
@@ -62,6 +62,9 @@ export async function handleSign({ body, config }: EndpointInput): Promise<Resul
   if (!isPartList(parts, count)) {
     return fail(invalidInput(`Ask for 1 to ${PARTS_PER_SIGN} different part numbers, each from 1 to ${count}.`));
   }
+  // Before the upload id, which a deferred token's first /sign creates: nothing is opened for a token that can no
+  // longer be signed for.
+  if (signingTimeOver(token, route)) return fail(uploadExpired());
   const uploadId = await uploadIdOf(config, token, row.data);
   if (uploadId.error) return uploadId;
   const signed = await presignParts(config.storage, { ...token, uploadId: uploadId.data, partSize }, parts, route);

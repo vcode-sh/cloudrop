@@ -118,7 +118,8 @@ export async function attachUpload(
 /**
  * The upload id of a deferred multipart upload (M14-S12): the row's, or that of an upload created now and recorded on
  * the row. `attach` takes an id only for a pending row that has none, so of two first `/sign`s at once one is refused:
- * it aborts the upload it created and signs for the row's, and the storage keeps one upload per file.
+ * it aborts the upload it created and signs for the row's, and the storage keeps one upload per file. An `attach` that
+ * throws may have written, so the upload it was given is aborted only when the row, read again, holds another or none.
  */
 export async function deferredUpload(
   config: ServerConfig,
@@ -136,14 +137,20 @@ export async function deferredUpload(
     store.attach(token.id, uploadId, new Date()),
   );
   if (attached.data) return ok(uploadId);
-  // Not recorded on the row, so nothing could ever abort it: it must not stay open in the bucket.
-  const aborted = await storage.abortMultipart(token.key, uploadId);
-  if (aborted.error) logger.error(`cloudrop: could not abort the unrecorded upload of ${what}.`, aborted.error);
-  if (attached.error) return attached;
+  // attach refused the id, or threw, though its write may have landed: the row says which upload it holds.
   const current = await storeCall(logger, `get ${what}`, () => store.get(token.id));
+  // After a throw, a row that holds this upload, or cannot be read, keeps it: the sweep ends it with the row.
+  const kept = attached.error && (current.error || current.data?.uploadId === uploadId);
+  if (!kept) {
+    // Not recorded on the row, so nothing could ever abort it: it must not stay open in the bucket.
+    const aborted = await storage.abortMultipart(token.key, uploadId);
+    if (aborted.error) logger.error(`cloudrop: could not abort the unrecorded upload of ${what}.`, aborted.error);
+  }
   if (current.error) return current;
   // A row that is no longer pending was cancelled or revoked meanwhile.
-  return current.data?.status === "pending" && current.data.uploadId ? ok(current.data.uploadId) : fail(cancelled());
+  if (current.data?.status !== "pending") return fail(cancelled());
+  if (current.data.uploadId) return ok(current.data.uploadId);
+  return attached.error ? attached : fail(cancelled());
 }
 
 /** Ends the rows of reserved files whose uploads could not start, as failed, best effort. */

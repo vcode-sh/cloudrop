@@ -35,7 +35,8 @@ function readOutcomes(route: RouteConfig, given: unknown, count: number): readon
   const fits =
     Array.isArray(given) &&
     given.length === count &&
-    given.every((one) => (one?.ok === true && "data" in one) || (one?.ok === false && isCloudropError(one.error)));
+    // { ok: true } without data is a result of undefined, as an onComplete that returns nothing.
+    given.every((one) => one?.ok === true || (one?.ok === false && isCloudropError(one.error)));
   if (fits) return given;
   throw new TypeError(
     `Route "${route.name}": onCompleteBatch must return one outcome per item, in the order given, each { ok: true, data } or { ok: false, error } with a CloudropError (it was given ${count} items).`,

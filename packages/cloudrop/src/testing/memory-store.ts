@@ -35,7 +35,7 @@ export type MemoryWrite =
   | "erased"
   | "reopen";
 
-export interface MemoryStore extends Required<CloudropStore<MemoryTx>> {
+export interface MemoryStore extends Required<Omit<CloudropStore<MemoryTx>, "usageTracking">> {
   /** The tables, read past the store. */
   readonly raw: RawTables;
   /**

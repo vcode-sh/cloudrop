@@ -147,7 +147,11 @@ export function sqlStore<TTx = never>(executor: SqlExecutor<TTx>, options: SqlSt
     return true;
   };
   // The store's code travels on the store object, so a copy with spread, the transaction's below included, keeps it.
-  const store: CloudropStore<TTx> = defineStore(deferred(methodSets(base, executor), serving, onceMoreAfterConflict));
+  // It says how it counts, so createCloudrop can refuse a quota no counter would hold (M14-D6).
+  const store: CloudropStore<TTx> = defineStore({
+    ...deferred(methodSets(base, executor), serving, onceMoreAfterConflict),
+    usageTracking,
+  });
   if (!options.transaction) return store;
   if (dialect !== "postgres") throw configError(NEEDS_POSTGRES);
   if (!executor.transaction) throw configError(NEEDS_TRANSACTION);

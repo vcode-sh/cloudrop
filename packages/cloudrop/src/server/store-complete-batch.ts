@@ -82,6 +82,8 @@ async function settleState(completion: Completion, state: Exclude<State, { kind:
 
 /** Phase 3 on a route with `onCompleteBatch`: the unit, then each file's answer and what its outcome leaves to do. */
 async function settleTogether(batch: BatchInput, store: Store, ready: readonly Completion[]): Promise<Settled[]> {
+  // Every file was settled by its row or its verification: no transaction to open and no row to claim.
+  if (ready.length === 0) return [];
   const states = await completeTogether({ ...batch, ready, claim: crypto.randomUUID() }, store);
   const settledById = new Map<string, Settled>();
   const refused: Refusal[] = [];

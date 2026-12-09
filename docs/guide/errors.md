@@ -60,12 +60,25 @@ The server fills it on its own refusals:
 | `BODY_TOO_LARGE` | `{ limit, unit: "bytes" }`: what the endpoint reads. |
 | `INVALID_INPUT` for a `/complete-batch` with too many tokens | `{ limit, actual, unit: "files" }`: the route's `maxFiles` and the number sent. |
 
+The client fills it on two of its own:
+
+| Error | `details` |
+| --- | --- |
+| `ABORTED` for a file `prepareFile` or `beforeStart` skipped | `{ reason: "skipped" }`: the file's status is `skipped`, and its `skip` holds the reason you gave. |
+| `INVALID_INPUT` from `resume(upload)` without a file | `{ reason: "no_local_source" }`: no kept file for this upload; ask the user to pick it. |
+
 A refusal of your own carries what you give it, from `authorize`, `admit`, a plugin, `onComplete` or `onDelete`:
 
 ```ts
 return new CloudropError("QUOTA_EXCEEDED", "This album is full.", {
   details: { reason: "album_quota_exceeded", limit: album.maxBytes, unit: "bytes", scope: "container" },
 });
+```
+
+`unauthorized()` and `forbidden()` take it as their second argument:
+
+```ts
+return forbidden("This album is locked.", { details: { reason: "album_locked:exported" } });
 ```
 
 Each field is sent only when it fits its form, and nothing else of the object is: a `reason` with a space or a dot, a
@@ -112,7 +125,7 @@ These come from the handler, in answer to `/upload`, `/sign`, `/complete`, `/com
 | `INVALID_METADATA` | 400 | No | The metadata failed the route's schema, is over 2 KiB as JSON, is nested more than 32 levels deep, or was sent to a route without a schema. The message names the first problem. A file's own metadata that fails the route's [`fileMetadata`](server.md#metadata-of-each-file) the same ways refuses that file only. | Fix the metadata the page sends, in a new `start()` or `upload()`: `retry()` asks `/upload` again with the same metadata. |
 | `TOO_MANY_FILES` | 400 | No | More files than the route's `maxFiles` in one `/upload`. Refuses the whole job. | Send fewer files at once, or raise `maxFiles`. `job.retry()` asks for the same files again; `retry()` of one file asks for that file alone. |
 | `FILE_TOO_LARGE` | 400 | No | A file is over the route's `maxSize`. Refuses that file only. | Ask the user for a smaller file. `retry()` asks `/upload` again and is refused again unless `maxSize` was raised. |
-| `FILE_TYPE_NOT_ALLOWED` | 400 | No | At `/upload`: a file's type is not in `accept`, is not a valid MIME type, or its extension does not match its type. Refuses that file only. With [`contentChecks()`](plugins.md#contentchecks), also at `/upload` for a file sent as a web page, a program, a script or an XML type the route does not name (refusing that file only), and at `/complete` when the file's content contradicts its type or is such a type, or a file sent as `application/octet-stream` turns out to be a type `accept` does not take; the object is deleted. A `contentChecks()` refusal carries [`content`](plugins.md#what-a-refusal-carries); the route's own `accept` refusal carries none. | Show the message, or your own words built from `error.content`. Ask the user for another file, or to rename it so the extension matches. `retry()` asks `/upload` for a new ticket (after a refusal at `/complete`, it gives the old one up first) and sends the same file, which is refused again unless the server's rules changed. |
+| `FILE_TYPE_NOT_ALLOWED` | 400 | No | At `/upload`: a file's type is not in `accept`, is not a valid MIME type, or its extension does not match its type. Refuses that file only. With [`contentChecks()`](plugins.md#contentchecks), also at `/upload` for a file sent as a web page, a program, a script or an XML type the route does not name (refusing the whole request, or that file only with its `uploadRefusal: "file"`), and at `/complete` when the file's content contradicts its type or is such a type, or a file sent as `application/octet-stream` turns out to be a type `accept` does not take; the object is deleted. A `contentChecks()` refusal carries [`content`](plugins.md#what-a-refusal-carries); the route's own `accept` refusal carries none. | Show the message, or your own words built from `error.content`. Ask the user for another file, or to rename it so the extension matches. `retry()` asks `/upload` for a new ticket (after a refusal at `/complete`, it gives the old one up first) and sends the same file, which is refused again unless the server's rules changed. |
 | `ACCOUNT_CHANGED` | 409 | No | With a database store and a route with `owner`: the client's [`account`](client.md#guard-against-a-changed-account) names another user than `owner` returns for the request's session, as after a sign-in as someone else in another tab. Refuses the whole `/upload`, before any plugin or reservation. | Show the message: the person reloads the page, which then shows the account signed in now, and uploads again. `retry()` asks `/upload` again and is refused until the client's `account` names the session's user. |
 | `QUOTA_EXCEEDED` | 403 | No | With a database store and `quota`: the file would take its owner past their storage limit (reserved plus stored bytes). Refuses that file only; the others of the same `/upload` may fit. | Show the message. The user frees space or the app raises their `quota`; then `retry()`, which asks `/upload` again. |
 | `FORBIDDEN` (account being erased) | 403 | No | With a database store and a route with `owner`: the owner was marked by [`api.eraseOwner`](store.md#erasing-an-owner), so each of their files is refused with "This account is being erased, so it can no longer upload files.", also an `/upload` whose `authorize` passed before the mark. | Show the message; the account is going away. `retry()` is refused the same way until the app calls `api.reopenOwner` for that owner. |

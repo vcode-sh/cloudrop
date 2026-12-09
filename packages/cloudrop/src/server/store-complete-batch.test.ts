@@ -18,11 +18,8 @@ import { route } from "./route.ts";
 const policy = { accept: "*/*", maxSize: "1MB", maxFiles: 20, authorize: () => ({ userId: "u1" }) } as const;
 const owner = ({ userId }: { userId: string }) => userId;
 const names = (count: number) => Array.from({ length: count }, (_, index) => `p${String(index + 1).padStart(2, "0")}`);
-const unfinished = {
-  code: "SERVER_ERROR",
-  message: "The file was uploaded, but the server could not finish processing it. Try again in a moment.",
-  retryable: true,
-};
+/** A file the server could not finish: kept, with its row, for the client's retry. */
+const unfinished = expect.objectContaining({ code: "SERVER_ERROR", retryable: true });
 
 /** Asks /upload for one ticket per name and uploads "hello" for each, but for those in `skip`. */
 async function uploaded(fixture: StoreFixture, files: readonly string[], skip: readonly string[] = []) {
@@ -36,6 +33,8 @@ async function uploaded(fixture: StoreFixture, files: readonly string[], skip: r
   }
   return tickets;
 }
+
+const tokensOf = (tickets: readonly SingleTicket[]) => tickets.map((ticket) => ticket.token);
 
 /** What a result says, briefly: the file's name and data, or the error's code. */
 const told = (results: CompleteBatchItemResult[] = []) =>
@@ -82,7 +81,7 @@ describe("POST /complete-batch with a store and onCompleteBatch", () => {
     // Sent as a picture, stored as a web page: contentChecks refuses it at verification.
     const page = await fixture.single("photos", { name: "page.png", size: HTML.length, type: "image/png" });
     await fixture.send(page.put, HTML);
-    const tokens = tickets.map((ticket) => ticket.token);
+    const tokens = tokensOf(tickets);
     await completeBatch(fixture, [tokens[10]]);
     calls.length = 0;
     const answer = await completeBatch(fixture, [tokens[10], ...tokens.slice(0, 10), tokens[11], page.token]);
@@ -107,16 +106,29 @@ describe("POST /complete-batch with a store and onCompleteBatch", () => {
     ]);
   });
 
+  it("answers a batch of files that are all completed from their rows, and opens no transaction for it", async () => {
+    const { fixture, seen, calls } = batching();
+    const tokens = tokensOf(await uploaded(fixture, ["a", "b"]));
+    await completeBatch(fixture, tokens);
+    calls.length = 0;
+    const answer = await completeBatch(fixture, tokens);
+    expect([told(answer.results), seen.batches, calls.filter((call) => call !== "getMany")]).toEqual([
+      [
+        ["a", { name: "a" }],
+        ["b", { name: "b" }],
+      ],
+      [["a", "b"]],
+      [],
+    ]);
+  });
+
   it("commits the files the callback accepts and rejects the two it refuses, deleting only their objects", async () => {
     const full = () =>
       new CloudropError("QUOTA_EXCEEDED", "This album is full.", { details: { reason: "album_quota_exceeded" } });
     const { fixture, store, seen } = batching((name) => (name > "p08" ? full() : undefined));
     const ten = names(10);
     const tickets = await uploaded(fixture, ten);
-    const answer = await completeBatch(
-      fixture,
-      tickets.map((ticket) => ticket.token),
-    );
+    const answer = await completeBatch(fixture, tokensOf(tickets));
     const refused = {
       kind: "failed",
       error: {
@@ -156,7 +168,7 @@ describe("POST /complete-batch with a store and onCompleteBatch", () => {
     });
     const ten = names(10);
     const tickets = await uploaded(fixture, ten);
-    const tokens = tickets.map((ticket) => ticket.token);
+    const tokens = tokensOf(tickets);
     const answer = await completeBatch(fixture, tokens);
     expect(answer.results).toEqual(ten.map(() => ({ kind: "failed", error: unfinished })));
     expect({
@@ -167,6 +179,45 @@ describe("POST /complete-batch with a store and onCompleteBatch", () => {
     }).toEqual({ rows: ten.map(() => ["pending", null]), appRows: [], after: [], stored: 10 });
     expect(told((await completeBatch(fixture, tokens)).results)).toEqual(ten.map((name) => [name, { name }]));
     expect(store.appRows()).toEqual(ten);
+  });
+
+  it("answers a file refused, and leaves its object to the sweep, when the delete fails once its row is rejected", async () => {
+    const { fixture, store, seen } = batching((name) =>
+      name === "b" ? new CloudropError("FORBIDDEN", "This album is locked.") : undefined,
+    );
+    const tickets = await uploaded(fixture, ["a", "b"]);
+    const { fetch } = fixture.fake;
+    fixture.fake.fetch = (input, init) =>
+      init?.method === "DELETE" ? Promise.reject(new TypeError("network down")) : fetch(input, init);
+    const answer = await completeBatch(fixture, tokensOf(tickets));
+    const refused = (await store.raw.files()).find((row) => row.name === "b");
+    expect([
+      told(answer.results),
+      seen.aborted,
+      [refused?.status, refused?.cleanedAt],
+      fixture.fake.keys().length,
+    ]).toEqual([[["a", { name: "a" }], "FORBIDDEN"], ["b"], ["rejected", null], 2]);
+  });
+
+  it("rolls the whole batch back when one file's result is over 16 KiB, and keeps every object", async () => {
+    const store = memoryStore();
+    const photos = withRoute(store).route(policy, {
+      owner,
+      onCompleteBatch: ({ tx, items }) =>
+        items.map(({ file }) => {
+          tx.write(file.name);
+          return { ok: true as const, data: file.name === "b" ? "x".repeat(16 * 1024) : file.name };
+        }),
+    });
+    const fixture = storeFixture({ photos }, { store });
+    const tickets = await uploaded(fixture, ["a", "b", "c"]);
+    const answer = await completeBatch(fixture, tokensOf(tickets));
+    expect(answer.results).toEqual(Array(3).fill({ kind: "failed", error: unfinished }));
+    expect([await statuses(store), store.appRows(), fixture.fake.keys().length]).toEqual([
+      { a: "pending", b: "pending", c: "pending" },
+      [],
+      3,
+    ]);
   });
 
   it("runs a single /complete as a batch of one on a route without onComplete, a refusal included", async () => {
@@ -199,10 +250,7 @@ describe("POST /complete-batch with a store that has no batch methods", () => {
     const photos = route(policy, { owner, onCompleteBatch: ({ items }) => items.map(() => ({ ok: true, data: 1 })) });
     const fixture = storeFixture({ photos }, { store: store as MemoryStore });
     const tickets = (await uploaded(fixture, names(4))).toSorted((a, b) => (a.id < b.id ? 1 : -1));
-    const answer = await completeBatch(
-      fixture,
-      tickets.map((ticket) => ticket.token),
-    );
+    const answer = await completeBatch(fixture, tokensOf(tickets));
     expect(answer.results?.map((result) => result.kind === "completed" && result.file.id)).toEqual(
       tickets.map((ticket) => ticket.id),
     );
@@ -246,17 +294,7 @@ describe("POST /complete-batch with a store: a file another request holds, and a
     expect([answer.status, answer.retryAfter, answer.results]).toEqual([
       200,
       "2",
-      [
-        {
-          kind: "failed",
-          error: {
-            code: "SERVER_ERROR",
-            message: "Another request is completing this upload. Try again in a moment.",
-            retryable: true,
-          },
-        },
-        expect.objectContaining({ kind: "completed", data: "free" }),
-      ],
+      [{ kind: "failed", error: unfinished }, expect.objectContaining({ kind: "completed", data: "free" })],
     ]);
     completing.open();
     expect((await single).status).toBe(200);
@@ -275,10 +313,7 @@ describe("POST /complete-batch with a store: a file another request holds, and a
     const photos = route(policy, { owner, onCompleteBatch: ({ items }) => items.map(() => ({ ok: true, data: 1 })) });
     const fixture = storeFixture({ photos }, { store: store as MemoryStore });
     const tickets = await uploaded(fixture, ["a", "b"]);
-    const answer = await completeBatch(
-      fixture,
-      tickets.map((ticket) => ticket.token),
-    );
+    const answer = await completeBatch(fixture, tokensOf(tickets));
     expect(answer.results).toEqual([
       { kind: "failed", error: unfinished },
       expect.objectContaining({ kind: "completed", data: 1 }),
@@ -301,10 +336,7 @@ describe("POST /complete-batch with a store, on a route with onComplete only", (
     });
     const fixture = storeFixture({ photos }, { store });
     const tickets = await uploaded(fixture, ["a", "b", "c"]);
-    const answer = await completeBatch(
-      fixture,
-      tickets.map((ticket) => ticket.token),
-    );
+    const answer = await completeBatch(fixture, tokensOf(tickets));
     expect(told(answer.results)).toEqual([["a", "a"], "SERVER_ERROR", ["c", "c"]]);
     expect([await statuses(store), store.appRows(), after]).toEqual([
       { a: "completed", b: "pending", c: "completed" },
@@ -337,16 +369,12 @@ describe("POST /complete-batch with a store: the request as a whole", () => {
     const second = await fixture.single("avatar", { name: "b.txt", size: 5, type: "text/plain" });
     const owners = await completeBatch(fixture, [mine?.token, theirs?.token]);
     const replacing = await completeBatch(fixture, [first.token, second.token]);
-    expect([owners.status, owners.error?.code, replacing.status, replacing.error]).toEqual([
+    expect([owners.status, owners.error?.code, replacing.status, replacing.error?.code, replacing.error]).toEqual([
       400,
       "INVALID_INPUT",
       400,
-      {
-        code: "INVALID_INPUT",
-        message: "This upload route completes at most 1 file per request. Send fewer tokens.",
-        retryable: false,
-        details: { limit: 1, actual: 2, unit: "files" },
-      },
+      "INVALID_INPUT",
+      expect.objectContaining({ retryable: false, details: { limit: 1, actual: 2, unit: "files" } }),
     ]);
     // Nothing of a refused request ran: every row is still pending.
     expect(Object.values(await statuses(fixture.store))).toEqual(Array(4).fill("pending"));

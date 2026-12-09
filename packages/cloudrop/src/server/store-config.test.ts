@@ -11,6 +11,9 @@ const files = route({ accept: "*/*", maxSize: "1MB", authorize: allowAnyone });
 const { storage } = serverFixture({ files });
 const SECRET = "test-secret-0123456789abcdef0123456789";
 
+/** A node-postgres pool that answers no rows: enough to build a sqlStore, which reads nothing until its first call. */
+const pool = { query: async () => ({ rows: [] }), connect: async () => ({ ...pool, release() {} }) };
+
 /** createCloudrop with sound defaults and the given options, called the way plain JavaScript may call it. */
 function create(options: Record<string, unknown>) {
   return () =>
@@ -40,6 +43,20 @@ describe("createCloudrop with a store: configuration errors", () => {
   });
 });
 
+// A quota is held to the store's usage counters, and a store built to keep none says so (M14-D6).
+describe("createCloudrop with a store: quota and usageTracking", () => {
+  it('refuses quota with a store built with usageTracking: "external", naming both options', () => {
+    const quota = () => 1024;
+    const store = sqlStore(pgExecutor(pool), { usageTracking: "external" });
+    expect(create({ store, quota })).toThrow(
+      expect.objectContaining({ code: "INVALID_CONFIG", message: expect.stringMatching(/quota.*usageTracking/) }),
+    );
+    // Each alone is fine: the store without a quota, and a quota on a store that counts usage itself.
+    expect(create({ store })).not.toThrow();
+    expect(create({ store: sqlStore(pgExecutor(pool)), quota })).not.toThrow();
+  });
+});
+
 describe("createCloudrop with a store: branded routes", () => {
   it("accepts a route from a store's own route() and plain routes beside it", () => {
     const store = withRoute(memoryStore());
@@ -49,7 +66,6 @@ describe("createCloudrop with a store: branded routes", () => {
 
   // The store guide's logging wrapper (M12-R1): a spread copy with one method replaced, its own route(), passed itself.
   it("accepts a spread copy of a transactional sqlStore with routes from the copy's route()", () => {
-    const pool = { query: async () => ({ rows: [] }), connect: async () => ({ ...pool, release() {} }) };
     const store = sqlStore(pgExecutor(pool), { transaction: true });
     const logged = { ...store, get: (id: string) => store.get(id) };
     const branded = logged.route({ accept: "*/*", maxSize: 1, authorize: allowAnyone });

@@ -3,12 +3,13 @@
 // Oracle: the bucket's open uploads and keys, the row's upload id, the token's payload and the upload id each signed
 // URL names.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DeferredMultipartTicket, SignedPart } from "../protocol/types.ts";
 import { MiB } from "../rules.ts";
 import { complete, completeBatch } from "../testing/complete-fixture.ts";
+import { type MemoryStore, memoryStore } from "../testing/memory-store.ts";
 import { tokenPayload } from "../testing/server-fixture.ts";
-import { type StoreFixture, storeFixture, TEXT } from "../testing/store-fixture.ts";
+import { NOW, type StoreFixture, storeFixture, TEXT } from "../testing/store-fixture.ts";
 import { route } from "./route.ts";
 
 const queued = route(
@@ -91,5 +92,94 @@ describe("deferMultipart", () => {
       0,
       "aborted",
     ]);
+  });
+
+  it("creates no upload for a /sign that comes after the token's signing time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    onTestFinished(() => void vi.useRealTimers());
+    const brief = route(
+      {
+        accept: "*/*",
+        maxSize: "1GB",
+        deferMultipart: true,
+        tokenTtlSeconds: 600,
+        urlTtlSeconds: 120,
+        authorize: () => ({}),
+      },
+      { owner: () => "u1" },
+    );
+    const fixture = storeFixture({ queued: brief }, { multipartThreshold: 1024 });
+    const ticket = await deferred(fixture);
+    // The signing time ends one URL's life, 120 seconds, before the token's 600.
+    vi.setSystemTime(NOW.getTime() + 480_000);
+    const response = await fixture.post("sign", { token: ticket.token, parts: [1] });
+    const body = (await response.json()) as { error?: { code: string } };
+    expect([body.error?.code, fixture.fake.pendingUploads(), await rowUpload(fixture), fixture.storageCalls]).toEqual([
+      "UPLOAD_EXPIRED",
+      0,
+      null,
+      [],
+    ]);
+  });
+});
+
+// The first /sign has created the upload when `attach` runs, so what `attach` does decides whether the bucket keeps it.
+describe("deferMultipart: the first /sign's attach does not record the upload", () => {
+  type Attach = Parameters<MemoryStore["attach"]>;
+  const lost = () => Promise.reject(new Error("connection lost"));
+
+  /** A first /sign on a store whose `attach` runs `instead`; `cutOff` makes every later read of a row fail. */
+  async function signing(instead: (base: MemoryStore, args: Attach, cutOff: () => void) => Promise<boolean>) {
+    const base = memoryStore();
+    let connected = true;
+    const cutOff = () => {
+      connected = false;
+    };
+    const store: MemoryStore = {
+      ...base,
+      attach: (...args) => instead(base, args, cutOff),
+      get: (id) => (connected ? base.get(id) : lost()),
+    };
+    const fixture = storeFixture({ queued }, { store, multipartThreshold: 1024 });
+    const ticket = await deferred(fixture);
+    const response = await fixture.post("sign", { token: ticket.token, parts: [1] });
+    const body = (await response.json()) as { parts?: SignedPart[]; error?: { code: string; retryable: boolean } };
+    return {
+      signedFor: body.parts ? uploadIdOf(body.parts[0]) : null,
+      refused: body.error ? [body.error.code, body.error.retryable] : null,
+      open: fixture.fake.pendingUploads(),
+      row: (await base.raw.files())[0],
+    };
+  }
+
+  it("keeps the upload and signs for it when attach threw after its write landed", async () => {
+    const { signedFor, open, row } = await signing(async (base, args) => {
+      await base.attach(...args);
+      return lost();
+    });
+    expect(row?.uploadId).toEqual(expect.any(String));
+    expect([open, signedFor]).toEqual([1, row?.uploadId]);
+  });
+
+  it("aborts the upload and asks for a retry when attach threw before writing", async () => {
+    const { refused, open, row } = await signing(lost);
+    expect([refused, open, row?.uploadId]).toEqual([["SERVER_ERROR", true], 0, null]);
+  });
+
+  it("keeps the upload for the sweep when attach threw and the row cannot be read either", async () => {
+    const { refused, open } = await signing(async (base, args, cutOff) => {
+      await base.attach(...args);
+      cutOff();
+      return lost();
+    });
+    expect([refused, open]).toEqual([["SERVER_ERROR", true], 1]);
+  });
+
+  it("aborts the upload and answers the cancelled upload when an /abort ended the row meanwhile", async () => {
+    const { refused, open, row } = await signing(async (base, args) => {
+      await base.end(args[0], "pending", "aborted", args[2]);
+      return base.attach(...args);
+    });
+    expect([refused, open, row?.status]).toEqual([["UPLOAD_EXPIRED", false], 0, "aborted"]);
   });
 });

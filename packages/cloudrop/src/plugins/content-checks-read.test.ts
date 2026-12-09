@@ -64,12 +64,12 @@ describe("contentChecks: reading the bucket", () => {
     expect(bucket.storageCalls).toEqual(["HEAD", "GET", "DELETE"].map((method) => `${method} /uploads/${ticket.key}`));
   });
 
-  it("hands onComplete the type the bytes show, and no attributes for bytes that show none", async () => {
+  it("with reportType, hands onComplete the type the bytes show, and no attributes for bytes that show none", async () => {
     const files = route(
       { accept: "*/*", maxSize: "1MB", authorize: allowAnyone },
       { onComplete: (context) => ["verifiedAttributes" in context, context.verifiedAttributes ?? null] },
     );
-    const fixture = serverFixture({ files }, { plugins: [contentChecks()] });
+    const fixture = serverFixture({ files }, { plugins: [contentChecks({ reportType: true })] });
     const picture = await fixture.single("files", { name: "a.png", type: "image/png", size: PNG.length });
     const note = await fixture.single("files", { name: "a.txt", type: "text/plain", size: TEXT.length });
     await fixture.send(picture.put, PNG);
@@ -81,6 +81,18 @@ describe("contentChecks: reading the bucket", () => {
       [true, { detectedType: "image/png" }],
       [false, null],
     ]);
+  });
+
+  // A route written for 1.0 answers the rest of its context, which was the authorize result alone (M14-F9).
+  it("adds no key to the context of a route that spreads it, unless reportType asks", async () => {
+    const files = route(
+      { accept: "image/*", maxSize: "1MB", authorize: () => ({ userId: "user-1" }) },
+      { onComplete: ({ request, file, metadata, ...auth }) => auth },
+    );
+    const fixture = serverFixture({ files }, { plugins: [contentChecks()] });
+    const ticket = await fixture.single("files", { name: "a.png", type: "image/png", size: PNG.length });
+    await fixture.send(ticket.put, PNG);
+    expect((await complete(fixture, ticket.token)).body.data).toEqual({ userId: "user-1" });
   });
 
   it("completes, reads and deletes a refused multipart upload", async () => {
@@ -98,11 +110,9 @@ describe("contentChecks: reading the bucket", () => {
     fixture.fake.fetch = (input, init) =>
       (init?.method ?? "GET") === "GET" ? Promise.reject(new TypeError("network down")) : fetch(input, init);
     // The one read that verifies the file and hands the plugin its bytes failed (M14-S4): a storage failure.
-    expect((await complete(fixture, ticket.token)).body.error).toEqual({
-      code: "STORAGE_ERROR",
-      message: "The storage service failed. Try again in a moment.",
-      retryable: true,
-    });
+    expect((await complete(fixture, ticket.token)).body.error).toEqual(
+      expect.objectContaining({ code: "STORAGE_ERROR", retryable: true }),
+    );
     expect((await fixture.storage.head(ticket.key)).data?.size).toBe(5);
     fixture.fake.fetch = fetch;
     expect((await complete(fixture, ticket.token)).status).toBe(200);

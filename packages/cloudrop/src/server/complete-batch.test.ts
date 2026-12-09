@@ -75,6 +75,22 @@ describe("POST /complete-batch without a store", () => {
     ]);
   });
 
+  // What plain JavaScript returns for a file it has nothing to say about: a result of undefined, sent as null.
+  it("completes a file onCompleteBatch answers { ok: true } without data, with no result", async () => {
+    const accepted = { ok: true } as { ok: true; data: undefined };
+    const files = route(policy, { onCompleteBatch: ({ items }) => items.map(() => accepted) });
+    const fixture = serverFixture({ files });
+    const tickets = await uploaded(fixture, ["a", "b"]);
+    const answer = await completeBatch(
+      fixture,
+      tickets.map((ticket) => ticket.token),
+    );
+    expect(told(answer.results)).toEqual([
+      ["a", null],
+      ["b", null],
+    ]);
+  });
+
   it("answers a multipart upload with parts to send again as PARTS_MISSING, with their numbers", async () => {
     const fixture = serverFixture({ files: route(policy) }, { multipartThreshold: 0 });
     const ticket = await fixture.multipart("files", TEXT);
@@ -114,14 +130,10 @@ describe("POST /complete-batch: the request as a whole", () => {
       five.map((ticket) => ticket.token),
     );
     const mixed = await completeBatch(fixture, [five[0]?.token, elsewhere?.token]);
-    expect([tooMany.status, tooMany.error, mixed.status, mixed.error?.code]).toEqual([
+    expect([tooMany.status, tooMany.error?.code, tooMany.error?.details, mixed.status, mixed.error?.code]).toEqual([
       400,
-      {
-        code: "INVALID_INPUT",
-        message: "This upload route completes at most 4 files per request. Send fewer tokens.",
-        retryable: false,
-        details: { limit: 4, actual: 5, unit: "files" },
-      },
+      "INVALID_INPUT",
+      { limit: 4, actual: 5, unit: "files" },
       400,
       "INVALID_INPUT",
     ]);

@@ -19,7 +19,9 @@ Every entry here is additive under [stability.md](../guide/stability.md): a 1.0.
   `QUOTA_EXCEEDED` from the store's quota
   (`{ reason: "quota_exceeded", limit, actual, unit: "bytes", scope: "account" }`), `BODY_TOO_LARGE`
   (`{ limit, unit: "bytes" }`) and the `FORBIDDEN` of an owner being erased (`{ reason: "account_erasing" }`). A
-  refusal a route or a plugin returns keeps its own `details` through `uploadRefusal` and `completeRefusal`.
+  refusal a route or a plugin returns keeps its own `details` through `uploadRefusal` and `completeRefusal`, and
+  `unauthorized()` and `forbidden()` take them as a second argument, `{ details }`, carried on the `Refusal` into the
+  error the client is sent.
 - **Why:** `error.message` may be reworded in any release, so an app that words errors in its users' language needs
   the limit and the measured value as data, and needs to tell one `FORBIDDEN` or `QUOTA_EXCEEDED` from another without
   a new error code per reason.
@@ -121,7 +123,8 @@ Every entry here is additive under [stability.md](../guide/stability.md): a 1.0.
   `claimBatch(ids, claim, now, leaseMs)` (rows locked in byte order of id), `completeBatch(items, claim, now)` (one
   usage write per owner, no `replace`) and `retryUntil(id, until, now)`. `NewFile` gains `fileMetadata?` and a record
   gains `fileMetadata?` and `confirmRetryUntil?`, all optional. A store with `retryUntil` also answers overdue rows
-  from `stale({ kind: "expire" })`. Without a method the server calls the per-file one; only
+  from `stale({ kind: "expire" })`. The store also gains the optional readonly property
+  `usageTracking?: "internal" | "external"`, by which it says who counts its owners' bytes (`M14-D6`). Without a method the server calls the per-file one; only
   `confirmationRetryWindowMs` needs `retryUntil` and answers `INVALID_CONFIG` without it.
 - **Why:** An interface an app implements gains optional members only in a minor release (stability guide, tier 2).
 - **If wrong:** A hand-written store that ignores `NewFile.fileMetadata` keeps no copy of it in the row; `onComplete`
@@ -135,13 +138,15 @@ Every entry here is additive under [stability.md](../guide/stability.md): a 1.0.
   and `AfterCompleteContext` each gain the per-file metadata as a type parameter appended after the existing ones, with
   a default. The context fields 1.1 adds (`fileMetadata`, `verifiedAttributes`, and `files` in `admit`) are not added
   to `ReservedName`. In the types, an authorize result's field of one of those names is left out of that context. At
-  runtime `fileMetadata` is set only on a route with the schema and `verifiedAttributes` only when a plugin reported
-  something. `CompleteData` leaves a `CloudropError` out of what `onComplete` returns. `RoutePolicy` and
+  runtime `fileMetadata` is set only on a route with the schema, and `verifiedAttributes` only for a file whose
+  `afterVerify` hooks answered at least one attribute. No plugin does so unasked: `contentChecks()` answers
+  `detectedType` only with `reportType: true` (`M14-S3`), so installing it changes no route's context. `CompleteData` leaves a `CloudropError` out of what `onComplete` returns. `RoutePolicy` and
   `RouteCallbacks` move to files of their own.
 - **Why:** An explicit type argument list written for 1.0 must keep compiling, and so must an authorize result that
   happens to use one of the names. A 1.0 route that spreads the rest of its context
   (`({ request, file, metadata, ...auth }) => auth`) must get the keys it always got: the first draft set
-  `verifiedAttributes: {}` on every completion and changed that route's `data`.
+  `verifiedAttributes: {}` on every completion and changed that route's `data`, and the second still did so for every
+  recognised file on a server with `contentChecks()`, which reported the type by default.
 - **If wrong:** On a route that declares `fileMetadata`, an authorize result's own `fileMetadata` field is replaced in
   the context by the file's; rename the field.
 - **Status:** in force.

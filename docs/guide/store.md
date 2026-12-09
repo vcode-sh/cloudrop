@@ -292,7 +292,8 @@ a store without counters and erase marks holds, or says which call needs the met
 A method your store has is kept, so add any of these when you need its call. A thrown `INVALID_CONFIG` is logged with
 the method's name, and the `api` call answers a retryable `SERVER_ERROR`, as for any store failure. Two things stay
 yours. `reserve` is given the `quota`'s `limit`: enforce it, or throw when it is not null, so a quota is never
-ignored silently. And `reserve` may be given `fileMetadata` with each file: keep it or leave it, since `onComplete`
+ignored silently. A store may also set the optional property `usageTracking: "external"`, as an adapter's store
+built with that option does, and `createCloudrop` then refuses `quota` when the server starts. And `reserve` may be given `fileMetadata` with each file: keep it or leave it, since `onComplete`
 gets the value from the upload token either way. `defineStore` is unchanged, for a store with all 18 methods.
 
 ## Create the tables
@@ -625,6 +626,12 @@ own, and the record of a retry deadline. Each fails with `INVALID_CONFIG` in the
 your dialect and table names, and the client gets a retryable `SERVER_ERROR`. So run the migration before you add
 `fileMetadata` or `confirmationRetryWindowMs` to a route. The other order works too: 1.0 ignores the new columns.
 
+**An app that reads the cloudrop tables through its own Drizzle or Prisma queries migrates first.** The store's own
+statements fit the table they find; your queries do not. From 1.1, `cloudropPgTables()` and `cloudropSqliteTables()`
+declare the two columns, so a query of yours over those table objects, such as `db.select().from(files)`, names them
+and fails on a table without them. A Prisma query does the same once your `CloudropFile` model has the two fields. So
+such an app runs the migration before it deploys 1.1, not after.
+
 The store reads which columns the table has on its first call, and again when a call needs one it did not find, so a
 running server picks the migration up without a restart, at its first upload that needs it. Until then that process
 still reads rows without the two columns.
@@ -785,7 +792,7 @@ completed file, `replace`, `revokeUploads`, `deleteFile`, the listings and the s
 
 | | With `usageTracking: "external"` |
 | --- | --- |
-| `quota` | Refused. An `/upload` whose owner has a limit fails with `INVALID_CONFIG` in the log and a retryable `SERVER_ERROR` for the client, rather than pass a limit nothing enforces. Remove `quota`, and admit or refuse files in the route's `admit` and `onComplete`, inside your own transaction. |
+| `quota` | Refused when the server starts: `createCloudrop` throws `INVALID_CONFIG` naming `quota` and `usageTracking`, rather than pass a limit nothing enforces. The store says how it counts in its `usageTracking` property, which a spread copy keeps; its `reserve` refuses a limit too, should one still reach it, with `INVALID_CONFIG` in the log and a retryable `SERVER_ERROR` for the client. Remove `quota`, and admit or refuse files in the route's `admit` and `onComplete`, inside your own transaction. |
 | `api.usage(owner)` | Counted from the owner's rows on every call: exact, and as slow as reading every row the owner ever had. No erase mark. |
 | `api.reconcile()` | Repairs nothing and answers `{ checked: 0, repaired: 0 }`: there is no counter to drift. |
 | `api.eraseOwner(owner)` | Refused the same way as `quota`: the erase mark lives in the usage table. Refuse the owner's uploads in `authorize`, then call `api.revokeUploads(owner)` and `api.deleteFile` for each file `api.files` lists. `api.reopenOwner` answers `reopened: false`, and the sweep's erase pass finds no owner. |

@@ -29,6 +29,16 @@ export interface ContentCheckOptions {
    * type it was sent as: ["video/*"] does not refuse a recording sent as audio/webm.
    */
   deny?: readonly string[];
+  /**
+   * What a file sent as a refused type does to its `/upload` request. "request", the default, refuses the whole
+   * request, so none of its files is signed. "file" refuses that file alone, and the request's other files go on.
+   */
+  uploadRefusal?: "request" | "file";
+  /**
+   * Whether the route's `onComplete` and `onCompleteBatch` get the type a file's first bytes show, as
+   * `verifiedAttributes.detectedType`, when they show one. Default false: those callbacks get what they got without it.
+   */
+  reportType?: boolean;
 }
 
 /** How much of a file is read: enough for every signature and an XML document's root element. */
@@ -105,6 +115,17 @@ function readList(list: readonly string[] | undefined): readonly string[] {
   return list;
 }
 
+/** An option with two values: `value`, or the first of `choices` when it is left out. Anything else is refused. */
+function readChoice<T>(name: string, value: T | undefined, choices: readonly [T, T]): T {
+  if (value === undefined) return choices[0];
+  if (choices.includes(value)) return value;
+  const [first, second] = choices.map((choice) => JSON.stringify(choice));
+  throw new CloudropError(
+    "INVALID_CONFIG",
+    `contentChecks: ${name} must be ${first} or ${second}. Set it to one of them, or leave it out for ${first}.`,
+  );
+}
+
 /**
  * Whether `type`, sent as or found in a file sent as `declared`, is refused whatever else matches. `names` are the
  * types `allow` lets it through by: its kind's, and for content, every type that content can be here.
@@ -137,13 +158,14 @@ const refusal = (message: string, content: ContentRefusal) =>
 const notAccepted = (what: string, content: ContentRefusal) =>
   refusal(`${what}, which this upload does not accept. Pick another file.`, content);
 
+/** The refusal of a declared type. No byte decided, so `detected` is left out whatever the bytes show (M11-K2). */
+const sentAs = (subject: string, type: string) =>
+  notAccepted(`${subject} was sent as ${type}`, { declared: type, reason: "refused", kind: kindOf(type) });
+
 /** The refusal of a file sent as `declared` whose first bytes show `sniffed`, or undefined when it may be kept. */
 function checkContent(declared: string, sniffed: Sniffed | null, accept: readonly string[], lists: Lists) {
-  // /upload refused these already; a token signed before the plugin or its lists changed was not judged there. The
-  // declared type decides, so `detected` is left out whatever the bytes show (M11-K2).
-  if (isRefused(declared, declared, accept, lists)) {
-    return notAccepted(`This file was sent as ${declared}`, { declared, reason: "refused", kind: kindOf(declared) });
-  }
+  // /upload refused these already; a token signed before the plugin or its lists changed was not judged there.
+  if (isRefused(declared, declared, accept, lists)) return sentAs("This file", declared);
   if (!sniffed) return undefined;
   const detected = sniffed.type;
   const what = `This file is ${sniffed.name}`;
@@ -192,34 +214,33 @@ async function firstBytes({ storage, file, firstBytes: read }: AfterVerifyContex
 }
 
 /**
- * Refuses, at /upload, each file sent as a web page, program, script, or XML or SVG type the route does not name, while
- * the request's other files go on; and at /complete, a file whose first bytes show such a type, a type other than the
- * one it was sent as, or, for a file the browser could not type, a type the route does not accept. A file whose bytes
- * show no known type passes as sent. The route's `onComplete` gets the type the bytes show as
- * `verifiedAttributes.detectedType`, when they show one.
+ * Refuses, at /upload, a request with a file sent as a web page, program, script, or XML or SVG type the route does not
+ * name (with `uploadRefusal: "file"`, that file alone); and at /complete, a file whose first bytes show such a type, a
+ * type other than the one it was sent as, or, for a file the browser could not type, a type the route does not accept.
+ * A file whose bytes show no known type passes as sent.
  */
 export function contentChecks(options?: ContentCheckOptions): CloudropPlugin {
   const lists = { allow: readList(options?.allow), deny: readList(options?.deny) };
+  const uploadRefusal = readChoice("uploadRefusal", options?.uploadRefusal, ["request", "file"]);
+  const reportType = readChoice("reportType", options?.reportType, [false, true]);
   return {
     id: "content-checks",
     server: {
       firstBytes: SNIFF_BYTES,
-      // Each refused file is refused alone, before anything is signed, so no such file reaches the bucket (M14-S3).
+      // Refused before anything is signed, so no such file reaches the bucket: the whole request, as 1.0 did, or
+      // each refused file alone when the app asked for that (M14-S3).
       beforeUpload({ files, accept }) {
         const refused = files.filter(({ type }) => isRefused(type, type, accept, lists));
-        return new Map(
-          refused.map(({ id, type }) => [
-            id,
-            notAccepted(`This file was sent as ${type}`, { declared: type, reason: "refused", kind: kindOf(type) }),
-          ]),
-        );
+        if (uploadRefusal === "file") return new Map(refused.map(({ id, type }) => [id, sentAs("This file", type)]));
+        return refused[0] && sentAs("One of the files", refused[0].type);
       },
       async afterVerify(context) {
         const { file, accept } = context;
         const sniffed = sniff(await firstBytes(context), file.size);
         const refused = checkContent(file.type, sniffed, accept, lists);
         if (refused) return refused;
-        return sniffed ? { attributes: { detectedType: sniffed.type } } : undefined;
+        // Only on request: attributes change what a 1.0 route that spreads its context is handed (M14-F9).
+        return reportType && sniffed ? { attributes: { detectedType: sniffed.type } } : undefined;
       },
     },
   };

@@ -71,6 +71,12 @@ type RecordPage = { records: FileRecord[]; cursor: string | null };
  */
 export interface CloudropStore<TTx = never> extends StoreErasure, StoreBatch {
   /**
+   * Who counts each owner's bytes. `"internal"`, or left out: this store, in its usage counters. `"external"`: the app,
+   * in its own tables, and this store keeps none; `createCloudrop` then refuses `quota`, which is held to those
+   * counters. The adapters' stores set it from their `usageTracking` option.
+   */
+  readonly usageTracking?: "internal" | "external";
+  /**
    * Writes the accepted files of one `/upload` as `pending` rows of one owner, adding each reserved file's size to the
    * owner's reserved bytes. With an owner and a `limit`, each file in order is reserved only when the owner's
    * `reservedBytes + activeBytes + size <= limit` (counting the files reserved before it in this call); otherwise it is

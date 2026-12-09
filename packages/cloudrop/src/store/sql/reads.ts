@@ -22,7 +22,7 @@ export interface SqlContext {
 }
 
 /** Every method the SQL core has: the store's, with the optional ones. */
-export type StoreMethods = Required<Omit<CloudropStore<never>, "transaction">>;
+export type StoreMethods = Required<Omit<CloudropStore<never>, "transaction" | "usageTracking">>;
 
 type SingleStatementMethods = Pick<
   StoreMethods,

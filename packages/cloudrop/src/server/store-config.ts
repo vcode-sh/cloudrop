@@ -179,6 +179,12 @@ export function readStoreConfig(options: StoreOptions, routes: readonly RouteCon
   if (quota !== undefined && !isFunction(quota)) {
     throw configError("quota must be a function from an owner to their limit in bytes, or null for no limit.");
   }
+  // The store's own reserve refuses a limit too; here the mistake is reported before any upload meets it (M14-D6).
+  if (quota !== undefined && store?.usageTracking === "external") {
+    throw configError(
+      "quota needs the store's usage counters, and the store was built with usageTracking: \"external\", which keeps none. Remove quota from createCloudrop and enforce your limits in the route's admit and onComplete, or build the store without usageTracking.",
+    );
+  }
   const leaseMs = completionLeaseMs ?? DEFAULT_LEASE_MS;
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > MAX_LEASE_MS) {
     throw configError(

@@ -355,6 +355,9 @@ authorize: async ({ request }) => {
   upload files here."
 - `forbidden()` refuses a signed-in user who may not upload (a quota, a plan, a role) with `FORBIDDEN`. The default
   message is "You are not allowed to upload files here. Ask the site owner for access if you think this is wrong."
+- Both take `{ details }` as a second argument, since 1.1: data the client reads as
+  [`error.details`](errors.md#details), to word the refusal itself or to branch on why, such as
+  `forbidden("This album is locked.", { details: { reason: "album_locked:exported" } })`.
 - A public route must say so: `authorize: allowAnyone`. Public uploads are never a default.
 - `prefix`, `key` and `onComplete` go in `route()`'s second argument. TypeScript types their context from what
   `authorize` returns, in whatever order the options are written.
@@ -613,25 +616,50 @@ it runs once per file, and on a store built with `transaction: true` its writes 
 `owner`, `afterComplete` and `onDelete` are store callbacks, described there.
 
 **Refuse a file.** `authorize` and `admit` decide before a byte is uploaded, and things change meanwhile: the album
-fills up, the post is deleted. `onComplete` refuses a file by returning a `CloudropError`, as `onDelete` does:
-
-```ts
-onComplete: async ({ tx, file, metadata }) => {
-  const album = await lockAlbum(tx, metadata.albumId); // your app's row lock
-  if (album.photos >= 20) {
-    return new CloudropError("QUOTA_EXCEEDED", "This album is full.", { details: { reason: "album_full" } });
-  }
-  await insertPhoto(tx, album, file);
-},
-```
+fills up, the post is deleted. `onComplete` refuses a file by returning a `CloudropError`, as `onDelete` does.
 
 A refusal that is not retryable ends the upload: what `onComplete` wrote through `tx` rolls back, the file's row ends
 `rejected`, its object is deleted, the plugins' `onAbort` hears `"rejected"`, and the client gets the error with its
 [`details`](errors.md#details). A retryable one, such as `rateLimited(5)`, rolls back too, but keeps the object and the
 upload, and the client sends `/complete` again after the wait. A throw stays what it was: a failure, answered as a
 retryable `SERVER_ERROR`. The codes it may return are the ones `/complete` may send
-([Errors](errors.md#upload-endpoint-errors)). Without a transaction nothing is rolled back for you: refuse before you
-write.
+([Errors](errors.md#upload-endpoint-errors)).
+
+Outside a transaction, `onComplete` may run more than once for a `file.id`: without a store, and with a store that has
+no transaction, a run the app accepted can be followed by another when its answer was lost on the way to the client,
+when the completion could not be recorded, or when the lease passed. A second run must answer what the first one
+answered. A rule that counts this very file, such as "the album is full", would otherwise refuse it, and the server
+would delete the object of a photo your app has recorded. So look the file up by `file.id` first, and return its result
+before any rule that could refuse. Nothing is rolled back for you either: refuse before you write.
+
+```ts
+// Without a transaction: the same file may come again, so the app's own record answers first.
+onComplete: async ({ file, metadata }) => {
+  const saved = await findPhoto(file.id); // your app's lookup, by the stable file.id
+  if (saved) return { photoId: saved.id };
+  const album = await getAlbum(metadata.albumId);
+  if (album.photos >= 20) {
+    return new CloudropError("QUOTA_EXCEEDED", "This album is full.", { details: { reason: "album_full" } });
+  }
+  const photo = await insertPhoto(album, file); // with file.id as a unique key
+  return { photoId: photo.id };
+},
+```
+
+On a store built with `transaction: true`, a route from `store.route()` needs no lookup: what `onComplete` writes
+through `tx` commits with the completion or not at all, so a run that recorded the photo is never followed by another.
+
+```ts
+// With a transaction: the photo and the completion commit together, so no run meets a photo it recorded.
+onComplete: async ({ tx, file, metadata }) => {
+  const album = await lockAlbum(tx, metadata.albumId); // your app's row lock
+  if (album.photos >= 20) {
+    return new CloudropError("QUOTA_EXCEEDED", "This album is full.", { details: { reason: "album_full" } });
+  }
+  const photo = await insertPhoto(tx, album, file);
+  return { photoId: photo.id };
+},
+```
 
 ### Completing many files at once
 
@@ -655,13 +683,21 @@ const photo = store.route(
   {
     owner: ({ userId }) => userId,
     onCompleteBatch: async ({ tx, items }) => {
-      const album = await lockAlbum(tx, items[0].metadata.albumId); // one lock for the whole batch
-      const room = album.limit - album.photos;
-      await insertPhotos(tx, album, items.slice(0, room)); // one insert of many rows
-      return items.map((item, index) =>
-        index < room
-          ? { ok: true, data: { id: item.file.id } }
-          : { ok: false, error: new CloudropError("QUOTA_EXCEEDED", "This album is full.") },
+      // Each item has its own metadata: one batch may hold photos for several albums.
+      const byAlbum = Map.groupBy(items, (item) => item.metadata.albumId);
+      const refused = new Set<string>();
+      // In one order, so two batches never wait for each other's albums in a circle.
+      for (const albumId of [...byAlbum.keys()].sort()) {
+        const photos = byAlbum.get(albumId) ?? [];
+        const album = await lockAlbum(tx, albumId); // one lock per album
+        const room = Math.max(0, album.limit - album.photos);
+        await insertPhotos(tx, album, photos.slice(0, room)); // one insert of many rows
+        for (const { file } of photos.slice(room)) refused.add(file.id);
+      }
+      return items.map(({ file }) =>
+        refused.has(file.id)
+          ? { ok: false, error: new CloudropError("QUOTA_EXCEEDED", "This album is full.") }
+          : { ok: true, data: { id: file.id } },
       );
     },
     afterCompleteBatch: async ({ items }) => {
@@ -674,9 +710,15 @@ const photo = store.route(
 `onCompleteBatch` answers one outcome per item, in the order given. A file it refuses with `{ ok: false, error }` is
 refused as `onComplete` refuses one, alone: the others commit. A throw rolls the whole batch back, keeps every object
 and answers each file a retryable `SERVER_ERROR`. Each item carries its own `auth`, the authorize snapshot of its
-token, since the files may come from several `/upload` calls. A route with `onCompleteBatch` and no `onComplete` gets a
-single `/complete` as a batch of one, and one with both gets each endpoint's own; the same holds for
-`afterCompleteBatch` and `afterComplete`. A `replace` route completes one file per request.
+token, since the files may come from several `/upload` calls. Its `metadata` is its own for the same reason: a batch is
+the files of one route and, with a store and an `owner`, of one owner, never of one `/upload` request. So group the
+items by what each one says, as the example does by `albumId`, and never read `items[0]` for the others; on a route
+without `owner`, or without a store, the items may be different users' files too. Outside a transaction the callback
+may be handed a file it accepted before, as [`onComplete`](#oncomplete) may: answer such a file what it was answered
+then, before any rule that could refuse it. An item answered `{ ok: true }` without `data` has no result, and the
+client is sent `null`. A route with `onCompleteBatch` and no `onComplete` gets a single `/complete` as a batch of one,
+and one with both gets each endpoint's own; the same holds for `afterCompleteBatch` and `afterComplete`. A `replace`
+route completes one file per request.
 
 The request is refused as a whole, with `INVALID_INPUT`, when it has no tokens or more than 100, more than the route's
 `maxFiles` (the error's `details` carry the `limit`), tokens of different routes or owners, or tokens with a row in the
